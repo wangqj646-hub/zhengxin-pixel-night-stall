@@ -1,5 +1,6 @@
 /**
- * High-craft Dual-Layer 2D Canvas Renderer for 《正新鸡排：像素深夜摊》 v4.0.
+ * High-craft Dual-Layer 2D Canvas Renderer for 《正新鸡排：像素深夜摊》 v5.0
+ * ("Balatro × Raccoon Coin Pusher" Overhaul).
  *
  * Architecture — True Dual-Layer Pipeline:
  *   Layer 1 (`pixelCanvas`, 640x360 landscape or 360x640 portrait):
@@ -8,22 +9,24 @@
  *   Layer 2 (`this.canvas`, native CSS × DPR physical resolution):
  *     1. Nearest-neighbor blit of `pixelCanvas` (with centered Bullet-Time zoom when active).
  *     2. Switch to `imageSmoothingEnabled = true` and flush z-sorted HD UI / Chinese typography,
- *        Oil Overheat gauge & Cool-Oil CTA, Hardcore Circuit Breaker panel, Inspection Audit badge,
- *        Boss Phase-2 Enrage Cut-in, Dual Rascals, Takeout Overflow FX, and Bullet-Time Cinema!
+ *        Wave Queue Counter, Evolving On-Fire Revenue Bar (Gold / Blue Flame / Purple-Gold Lightning),
+ *        Speed Toggle (`1x`/`1.5x`), Positive Frenzy Overclock Gauge, 4 Full-Screen Pixel Spectacles,
+ *        Boss Rule-Rewrite Bar, Sealed Card Talisman 「封」, Manual Close-Shift Banner & Bullet-Time Cinema!
  */
 
+import { formatCNDelta, formatCNMoney, formatMult } from '../config/format';
 import {
   BOSS_DEFINITIONS,
   FOODS,
   ROGUE_CARD_MAP,
   SEASONINGS,
   SEASONING_LIST,
+  SPECTACLE_DEFINITIONS,
 } from '../config/gameData';
 import type {
   BossId,
   BossState,
   BulletTimeState,
-  CircuitBreakerState,
   CustomerEntity,
   FoodKind,
   FryerSlot,
@@ -33,6 +36,7 @@ import type {
   PlatedItem,
   RogueArchetype,
   SeasoningKind,
+  SpectacleState,
   TacticalItemId,
   VisualEffectEvent,
 } from '../types/game';
@@ -63,19 +67,23 @@ import {
 } from './palette';
 import {
   drawAutoFryerArmSprite,
+  drawBluePixelFlames,
   drawChickenKingMascot,
-  drawCircuitBreakerPanelSprite,
   drawConveyorBeltSprite,
   drawCustomerSprite,
   drawDeliveryBag,
-  drawElectricSparks,
+  drawDivingPigeonSprite,
   drawFlourBowl,
   drawFoodSprite,
+  drawGoldenCutletTowerTile,
   drawHudIcon,
-  drawOilCoolIcon,
+  drawMiniLanternSprite,
   drawPigeonSprite,
+  drawPurpleGoldLightning,
   drawPurpleGrudgeAura,
   drawRascalMischiefSprite,
+  drawSealedTalismanSprite,
+  drawSpinningCoinSprite,
   drawSwingingLantern,
   drawTakeoutScooterBag,
   drawWorkerPigeonSprite,
@@ -96,6 +104,22 @@ interface PixelParticle {
   drag: number;
   kind: 'dot' | 'star' | 'smoke' | 'feather' | 'coin' | 'ring' | 'spark';
   phase: number;
+}
+
+interface PhysicsCoin {
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  bounces: number;
+  maxBounces: number;
+  age: number;
+  vacuumDelay: number;
+  vacuumSpeed: number;
+  spinPhase: number;
+  spinRate: number;
+  floorY: number;
+  scale: number;
 }
 
 interface FloatingTextItem {
@@ -202,7 +226,13 @@ interface HdDrawOp {
 const BOSS_ICONS: Record<BossId, string> = {
   college_horde: '🎓',
   overtime_workers: '💼',
-  rascal_frenzy: '😜',
+  rascal_frenzy: '😈',
+};
+
+const BOSS_COMPACT_RULES: Record<BossId, string> = {
+  college_horde: '🎓 散单×0.5 · 套餐/连击×2.5',
+  overtime_workers: '💼 非完美¥0 · 完美金脆×3.0',
+  rascal_frenzy: '😈 每4单贴封条禁卡 · 改口',
 };
 
 const TACTICAL_BADGES: Record<
@@ -270,18 +300,6 @@ function seededRand(seed: number): () => number {
     s = (s * 1664525 + 1013904223) >>> 0;
     return s / 0xffffffff;
   };
-}
-
-function formatClock(sec: number): string {
-  const safe = Math.max(0, Math.ceil(sec));
-  const m = Math.floor(safe / 60);
-  const s = safe % 60;
-  return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
-}
-
-function formatBossProgress(val: number): string {
-  const rounded = Math.round(val * 10) / 10;
-  return Number.isInteger(rounded) ? String(rounded) : rounded.toFixed(1);
 }
 
 function canItemSatisfyReq(
@@ -414,12 +432,14 @@ export class PixelRenderer {
   private hoverHitboxId: string | null = null;
   private time = 0;
   private ambientTimer = 0;
+  private walletPulseTimer = 0;
 
   private readonly hdOps: HdDrawOp[] = [];
   private hdSeq = 0;
 
   private readonly pendingEffects: VisualEffectEvent[] = [];
   private readonly particles: PixelParticle[] = [];
+  private readonly physicsCoins: PhysicsCoin[] = [];
   private readonly floatingTexts: FloatingTextItem[] = [];
   private readonly serveArcs: ServeArcItem[] = [];
   private readonly takeoutArcs: TakeoutArcItem[] = [];
@@ -686,19 +706,16 @@ export class PixelRenderer {
 
     // === LAYER 1: PURE RETRO PIXEL ART (ZERO TEXT ON pixelCanvas) ===
 
-    // 1. Rainy Night Sky, Distant Pixel City & Street Neon Boxes
+    // 1. Rainy Night Sky, Distant Pixel City (with Chili Street Takeover redness & Aurora curtains!)
     this.drawNightSkyAndCity(pCtx, layout, snapshot);
 
     // 2. Back-layer Rain Streaks
     this.drawRainLayer(pCtx, layout, snapshot.rainIntensity, 0);
 
-    // 3. Power Flicker OR Hardcore Circuit Overload Blackout Dimming on Alley Backdrop
-    const breakerActive = Boolean(snapshot.circuitBreaker?.active);
-    if (snapshot.powerDim > 0 || breakerActive) {
+    // 3. Power Flicker Dimming on Alley Backdrop
+    if (snapshot.powerDim > 0) {
       const flickerPulse = 0.85 + 0.15 * Math.sin(this.time * 28);
-      const baseDim = breakerActive
-        ? Math.max(0.56, snapshot.powerDim * 0.78)
-        : snapshot.powerDim * 0.78;
+      const baseDim = snapshot.powerDim * 0.78;
       pCtx.fillStyle = rgba('#040716', Math.min(0.84, baseDim * flickerPulse));
       pCtx.fillRect(0, 0, width, layout.counterY);
     }
@@ -706,7 +723,9 @@ export class PixelRenderer {
     // 4. Stall Backframe, Signboard, Awning, Bulbs, Lanterns & Helper Mascot
     this.drawStallStructureAndSign(pCtx, layout, zones, snapshot, isTitle);
 
-    // 5. Title Showcase OR Active Gameplay Window + Counter + v3/v4 Chain Bar
+    const spectacleActive = Boolean(!isTitle && snapshot.spectacle?.active);
+
+    // 5. Title Showcase OR Active Gameplay Window + Counter + Chain Bar
     if (isTitle) {
       this.drawTitleShowcase(pCtx, layout, zones, snapshot);
     } else {
@@ -716,10 +735,10 @@ export class PixelRenderer {
       // Customer Window
       this.drawCustomers(pCtx, layout, snapshot);
 
-      // Stainless Steel Counter & All 4 Gameplay Zones + Automation God-Gear + Oil Overheat Gauge
+      // Stainless Steel Counter & All 4 Gameplay Zones + Automation God-Gear + Positive Frenzy Gauge
       this.drawCounterWorkspace(pCtx, layout, zones, snapshot);
 
-      // Build 连锁触发栏 + Live Multiplier Pills + Active Tactical Badges + Smart Space Cue
+      // Build 连锁触发栏 (with Boss 3 Crimson Sealed Talisman!) + Live Multiplier Pills + Smart Space Cue
       this.renderChainBar(pCtx, layout, zones, snapshot);
 
       // Helper Mascot speech bubble (queued onto Layer 2 so nothing bleeds through)
@@ -727,7 +746,7 @@ export class PixelRenderer {
         (snapshot.upgrades.helper_king ?? 0) >= 1 ||
         (snapshot.cards?.side_king_turbo ?? 0) >= 1 ||
         (snapshot.cards?.side_chaos_tamer ?? 0) >= 1;
-      if (hasHelper && snapshot.helperAnimTimer > 0 && snapshot.helperSpeech) {
+      if (hasHelper && snapshot.helperAnimTimer > 0 && snapshot.helperSpeech && !spectacleActive) {
         this.queueHelperSpeech(zones.helperSpot, snapshot.helperSpeech, layout.width);
       }
 
@@ -739,11 +758,6 @@ export class PixelRenderer {
       // Boss 3 Dual Simultaneous Rascal Mischief Kids (highest-priority foreground threats!)
       this.drawRascals(pCtx, layout, zones, snapshot);
 
-      // Hardcore Circuit Overload Electric Breaker Panel (highest-priority interactive overlay!)
-      if (breakerActive && snapshot.circuitBreaker) {
-        this.drawCircuitBreakerOverlay(pCtx, zones.breakerOverlay, snapshot.circuitBreaker);
-      }
-
       // Hover feedback crisp pixel border
       if (this.hoverHitboxId) {
         const hovered = layout.hitboxes.find((h) => h.id === this.hoverHitboxId);
@@ -751,7 +765,7 @@ export class PixelRenderer {
           hovered &&
           hovered.action.type !== 'shoo_pigeon' &&
           hovered.action.type !== 'flick_rascal' &&
-          hovered.action.type !== 'repair_breaker'
+          hovered.action.type !== 'close_shift'
         ) {
           pCtx.fillStyle = rgba(PALETTE.zxYellowLight, 0.12);
           pCtx.fillRect(hovered.x + 1, hovered.y + 1, hovered.w - 2, hovered.h - 2);
@@ -771,7 +785,7 @@ export class PixelRenderer {
     // 6. Foreground Rain Streaks & Awning Splashes
     this.drawRainLayer(pCtx, layout, snapshot.rainIntensity, 1);
 
-    // 7. v3/v4 Dopamine Chain FX (Aroma Waves, Oil Arcs, Energy Beams), Takeout & Serve Arcs, Particles
+    // 7. Dopamine Chain FX (Aroma Waves, Oil Arcs, Energy Beams), Takeout & Serve Arcs, Particles
     this.drawAromaWaves(pCtx);
     this.drawOilChainArcs(pCtx);
     this.drawChainBeams(pCtx);
@@ -781,7 +795,13 @@ export class PixelRenderer {
     this.queueFloatingTexts();
     this.queueMultiplierAvalanches();
 
-    // 8. Boss Progress Bar / Boss Cut-ins / Inspection Audit / Tutorial Ribbon / Event Banner / Golden Time / Top HUD
+    // 7B. Full-Screen Pixel Spectacle Ultimate Stage Takeover (Layer 1 Pixel Art + Layer 2 HD Multiplier/Cards!)
+    if (spectacleActive && snapshot.spectacle) {
+      this.drawSpectacleLayer1(pCtx, layout, zones, snapshot, snapshot.spectacle);
+      this.queueSpectacleLayer2(layout, zones, snapshot, snapshot.spectacle);
+    }
+
+    // 8. Boss Rule-Rewrite Bar / Cut-ins / Inspection / Tutorial / Event / Close-Shift CTA / Top HUD
     if (!isTitle) {
       const hasEventBanner = Boolean(snapshot.activeEvent && snapshot.activeEvent.bannerTimer > 0);
       const hasBoss = snapshot.boss !== null;
@@ -789,13 +809,13 @@ export class PixelRenderer {
 
       if (hasBoss && snapshot.boss) {
         this.queueBossProgressBar(zones.bossBar, snapshot.boss, snapshot);
-        if (snapshot.boss.introTimer > 0) {
+        if (snapshot.boss.introTimer > 0 && !spectacleActive) {
           this.queueBossIntroCutIn(layout, snapshot.boss, snapshot.day);
         }
-        if ((snapshot.boss.phase2BannerTimer ?? 0) > 0) {
+        if ((snapshot.boss.phase2BannerTimer ?? 0) > 0 && !spectacleActive) {
           this.queueBossPhase2CutIn(layout, snapshot.boss);
         }
-      } else if (snapshot.tutorialHint && !hasEventBanner && !hasInspection) {
+      } else if (snapshot.tutorialHint && !hasEventBanner && !hasInspection && !spectacleActive && !snapshot.shiftReadyToClose) {
         this.queueTutorialRibbon(zones.tutorialBar, snapshot.tutorialHint);
       }
 
@@ -804,7 +824,7 @@ export class PixelRenderer {
           snapshot.boss &&
           (snapshot.boss.introTimer > 0 || (snapshot.boss.phase2BannerTimer ?? 0) > 0),
       );
-      if (hasInspection && snapshot.inspection && !hasBossCutIn) {
+      if (hasInspection && snapshot.inspection && !hasBossCutIn && !spectacleActive) {
         this.queueInspectionBadge(
           layout,
           zones.inspectionBadge,
@@ -813,21 +833,33 @@ export class PixelRenderer {
         );
       }
 
-      if (hasEventBanner) {
+      if (hasEventBanner && !spectacleActive) {
         this.queueEventBanner(layout, snapshot);
       }
 
-      if ((snapshot.ultActiveTimer ?? 0) > 0) {
+      if ((snapshot.ultActiveTimer ?? 0) > 0 && !spectacleActive) {
         this.queueGoldenUltBanner(layout, snapshot.ultActiveTimer ?? 0);
       }
 
-      // Top HUD Bar (Layer 1 pixel frame & icons + Layer 2 crisp HD text, hearts, quota gauge, ult & 6-slot build button)
+      // Manual Close-Shift Lantern CTA Banner (when wave cleared & no spectacle running!)
+      if (snapshot.shiftReadyToClose && !spectacleActive) {
+        this.drawCloseShiftBanner(pCtx, zones.closeShiftRect, snapshot);
+      }
+
+      // Top HUD Bar (Wave Queue Counter, Evolving On-Fire Revenue Bar, Speed Toggle, Spectacle Ult, 6-Slot Build)
       this.drawTopHud(pCtx, layout, zones, snapshot);
     }
 
-    // 9. Golden Time Ultimate Border OR Fever Mode Neon Border & Hitstop Flash
-    if ((snapshot.ultActiveTimer ?? 0) > 0) {
+    // 8B. Physical Bouncing Pixel Coin Waterfall (bounces on counter & vacuums right into Top HUD wallet!)
+    this.drawPhysicsCoins(pCtx);
+
+    // 9. Spectacle / Golden Ult / Overclock / Fever Border & Hitstop Flash
+    if (spectacleActive && snapshot.spectacle) {
+      this.drawSpectacleBorder(pCtx, width, height, snapshot.spectacle);
+    } else if ((snapshot.ultActiveTimer ?? 0) > 0) {
       this.drawGoldenUltBorder(pCtx, width, height);
+    } else if ((snapshot.overclockTimer ?? 0) > 0) {
+      this.drawOverclockBorder(pCtx, width, height);
     } else if (snapshot.feverTimer > 0) {
       this.drawFeverBorder(pCtx, width, height);
     }
@@ -883,8 +915,12 @@ export class PixelRenderer {
     }
     this.hdOps.sort((a, b) => a.z - b.z || a.seq - b.seq);
     for (let i = 0; i < this.hdOps.length; i++) {
-      if (this.hdOps[i].z >= 95) break;
-      this.hdOps[i].draw(displayCtx, metrics);
+      const op = this.hdOps[i];
+      if (op.z >= 95) break;
+      // During a Full-Screen Pixel Spectacle takeover, suppress lower-layer station/signboard/customer
+      // HD text (`z < 50`) so the spectacle owns center stage cleanly while Top HUD (`z >= 55`) stays crisp!
+      if (spectacleActive && op.z < 50) continue;
+      op.draw(displayCtx, metrics);
     }
     displayCtx.restore();
 
@@ -1189,25 +1225,26 @@ export class PixelRenderer {
         // === NEW v2 VISUAL FX ===
 
         case 'coin_shower': {
-          // Joyful fountain of spinning gold pixel coins + radiant stars!
+          // Physical bouncing pixel coin fountain + radiant gold stars!
           const cx = Math.max(24, Math.min(layout.width - 24, ev.xNorm * layout.width));
-          const cy = Math.max(44, Math.min(layout.height - 24, ev.yNorm * layout.height));
-          const count = Math.max(12, Math.min(36, ev.count || 18));
-          for (let i = 0; i < count; i++) {
-            const spread = (Math.random() - 0.5) * 140;
-            const lift = -72 - Math.random() * 88;
+          const cy = Math.max(44, Math.min(layout.counterY - 6, ev.yNorm * layout.height));
+          const count = Math.max(10, Math.min(48, ev.count || 18));
+          this.spawnPhysicsCoins(cx, cy, count, layout);
+          for (let i = 0; i < Math.min(14, count); i++) {
+            const spread = (Math.random() - 0.5) * 120;
+            const lift = -58 - Math.random() * 72;
             this.particles.push({
               x: cx + (Math.random() - 0.5) * 18,
               y: cy + (Math.random() - 0.5) * 10,
               vx: spread,
               vy: lift,
-              life: 0.8 + Math.random() * 0.45,
-              maxLife: 1.25,
-              size: 3,
-              color: i % 4 === 0 ? PALETTE.zxWhite : i % 2 === 0 ? PALETTE.zxYellow : PALETTE.neonGold,
-              gravity: 215,
-              drag: 0.985,
-              kind: i % 5 === 0 ? 'star' : 'coin',
+              life: 0.52 + Math.random() * 0.3,
+              maxLife: 0.82,
+              size: 2,
+              color: i % 2 === 0 ? PALETTE.zxWhite : PALETTE.zxYellowLight,
+              gravity: 120,
+              drag: 0.96,
+              kind: 'star',
               phase: Math.random() * Math.PI * 2,
             });
           }
@@ -1663,11 +1700,11 @@ export class PixelRenderer {
           break;
         }
 
-        // === NEW v4.0 OIL COOL MIST & TAKEOUT OVERFLOW FX ===
+        // === NEW v5.0 POSITIVE OVERCLOCK, COIN WATERFALL, CARD SEAL & TAKEOUT OVERFLOW FX ===
 
-        case 'oil_cool_mist': {
-          // Refreshing cyan-white pixel steam burst & ice sparkles rising across ALL oil vats!
-          const fZone = zones.fryerZone;
+        case 'overclock_burst': {
+          // Joyful golden fryer supercharge burst across ALL unlocked oil vats!
+          // (Note: GameEngine.igniteOverclock already emits the single overclock toast!)
           for (let fIdx = 0; fIdx < layout.fryerRects.length; fIdx++) {
             const rect = layout.fryerRects[fIdx];
             const cx = rect.x + rect.w * 0.5;
@@ -1677,42 +1714,116 @@ export class PixelRenderer {
               y: cy,
               vx: 0,
               vy: 0,
-              life: 0.44,
-              maxLife: 0.44,
-              size: 24,
-              color: PALETTE.oilCoolCyan,
+              life: 0.46,
+              maxLife: 0.46,
+              size: 28,
+              color: PALETTE.frenzyGold,
               gravity: 0,
               drag: 1,
               kind: 'ring',
               phase: fIdx,
             });
-            for (let i = 0; i < 10; i++) {
+            for (let i = 0; i < 12; i++) {
+              const ang = -Math.PI * 0.1 - Math.random() * Math.PI * 0.8;
+              const spd = 34 + Math.random() * 56;
               this.particles.push({
                 x: rect.x + 6 + Math.random() * (rect.w - 12),
-                y: rect.y + rect.h * 0.65 - Math.random() * 14,
-                vx: (Math.random() - 0.5) * 34,
-                vy: -32 - Math.random() * 44,
-                life: 0.58 + Math.random() * 0.34,
-                maxLife: 0.92,
+                y: rect.y + rect.h * 0.52,
+                vx: Math.cos(ang) * spd,
+                vy: Math.sin(ang) * spd - 14,
+                life: 0.55 + Math.random() * 0.35,
+                maxLife: 0.9,
                 size: i % 3 === 0 ? 3 : 2,
                 color:
                   i % 3 === 0
                     ? PALETTE.zxWhite
                     : i % 2 === 0
-                      ? PALETTE.oilCoolCyan
-                      : PALETTE.iceLight,
-                gravity: -16,
+                      ? PALETTE.frenzyGold
+                      : PALETTE.frenzyOrange,
+                gravity: 65,
                 drag: 0.95,
-                kind: i % 3 === 0 ? 'star' : 'smoke',
+                kind: i % 2 === 0 ? 'star' : 'spark',
                 phase: Math.random() * 6,
               });
             }
           }
+          break;
+        }
+
+        case 'coin_waterfall': {
+          const cx = Math.max(20, Math.min(layout.width - 20, ev.xNorm * layout.width));
+          const cy = Math.max(36, Math.min(layout.counterY - 4, ev.yNorm * layout.height));
+          const count = Math.max(8, Math.min(72, ev.count || 24));
+          this.spawnPhysicsCoins(cx, cy, count, layout);
+          // Add extra celebratory golden sparkles
+          for (let i = 0; i < Math.min(16, Math.ceil(count * 0.45)); i++) {
+            const ang = -Math.PI * 0.1 - Math.random() * Math.PI * 0.8;
+            const spd = 48 + Math.random() * 88;
+            this.particles.push({
+              x: cx + (Math.random() - 0.5) * 24,
+              y: cy + (Math.random() - 0.5) * 10,
+              vx: Math.cos(ang) * spd,
+              vy: Math.sin(ang) * spd,
+              life: 0.45 + Math.random() * 0.25,
+              maxLife: 0.7,
+              size: i % 2 === 0 ? 3 : 2,
+              color: i % 2 === 0 ? PALETTE.zxWhite : PALETTE.zxYellowLight,
+              gravity: 110,
+              drag: 0.95,
+              kind: 'star',
+              phase: Math.random() * 6,
+            });
+          }
+          break;
+        }
+
+        case 'card_sealed_fx': {
+          const barCards = snapshot.chain?.barCards ?? [];
+          const cardIdx = barCards.findIndex((c) => c.id === ev.cardId);
+          let sx = zones.chainBar.x + 48;
+          let sy = zones.chainBar.y + zones.chainBar.h * 0.5;
+          if (cardIdx >= 0 && cardIdx < 6) {
+            const tile = getChainCardTileRect(zones.chainBar, cardIdx, this.orientation);
+            sx = tile.x + tile.w * 0.5;
+            sy = tile.y + tile.h * 0.5;
+          }
+          this.particles.push({
+            x: sx,
+            y: sy,
+            vx: 0,
+            vy: 0,
+            life: 0.48,
+            maxLife: 0.48,
+            size: 24,
+            color: PALETTE.talismanRed,
+            gravity: 0,
+            drag: 1,
+            kind: 'ring',
+            phase: 0,
+          });
+          for (let i = 0; i < 16; i++) {
+            const ang = (Math.PI * 2 * i) / 16 + Math.random() * 0.2;
+            const spd = 34 + Math.random() * 52;
+            this.particles.push({
+              x: sx,
+              y: sy,
+              vx: Math.cos(ang) * spd,
+              vy: Math.sin(ang) * spd - 12,
+              life: 0.42 + Math.random() * 0.25,
+              maxLife: 0.67,
+              size: i % 2 === 0 ? 3 : 2,
+              color: i % 2 === 0 ? PALETTE.talismanRed : PALETTE.talismanYellow,
+              gravity: 85,
+              drag: 0.93,
+              kind: i % 3 === 0 ? 'star' : 'spark',
+              phase: Math.random() * 6,
+            });
+          }
           this.pushFloatingText(
-            fZone.x + fZone.w * 0.5,
-            fZone.y + 18,
-            '🧊 换油降温 · 油锅清爽!',
-            PALETTE.oilCoolCyan,
+            sx,
+            Math.max(54, sy - 14),
+            '📜 封条禁卡!',
+            PALETTE.talismanYellow,
             true,
             zones,
             snapshot.boss !== null,
@@ -1757,7 +1868,7 @@ export class PixelRenderer {
           this.pushFloatingText(
             startX,
             startY - 8,
-            `🛵顺风外卖 +¥${ev.payout}`,
+            `🛵顺风外卖 ${formatCNDelta(ev.payout, true)}`,
             PALETTE.neonCyan,
             false,
             zones,
@@ -1771,8 +1882,43 @@ export class PixelRenderer {
   }
 
   /**
-   * Push a floating text with Boss-bar clearance, duplicate suppression, and arcade vertical
-   * de-stacking so simultaneous fryer/chain bursts never pile on the exact same pixel line.
+   * Spawn physical bouncing pixel coins (capped cleanly at 140 active coins for silky 60fps!)
+   * that arc upward, bounce 1-2 times off the stainless counter, and then magnetically vacuum
+   * straight into the Top HUD wallet badge!
+   */
+  private spawnPhysicsCoins(cx: number, cy: number, count: number, layout: StallLayout): void {
+    const MAX_PHYSICS_COINS = 140;
+    const spawnN = Math.max(1, Math.min(80, Math.round(count)));
+    if (this.physicsCoins.length + spawnN > MAX_PHYSICS_COINS) {
+      const drop = this.physicsCoins.length + spawnN - MAX_PHYSICS_COINS;
+      this.physicsCoins.splice(0, Math.min(this.physicsCoins.length, drop));
+    }
+
+    const baseFloorY = layout.counterY + 2;
+    for (let i = 0; i < spawnN; i++) {
+      const spreadVx = (Math.random() - 0.5) * 185;
+      const launchVy = -115 - Math.random() * 145;
+      this.physicsCoins.push({
+        x: Math.max(12, Math.min(layout.width - 12, cx + (Math.random() - 0.5) * 26)),
+        y: Math.max(32, Math.min(baseFloorY - 4, cy + (Math.random() - 0.5) * 14)),
+        vx: spreadVx,
+        vy: launchVy,
+        bounces: 0,
+        maxBounces: Math.random() < 0.58 ? 2 : 1,
+        age: 0,
+        vacuumDelay: 0.55 + Math.random() * 0.3,
+        vacuumSpeed: 120,
+        spinPhase: Math.random() * 4,
+        spinRate: 13 + Math.random() * 10,
+        floorY: baseFloorY + (Math.random() - 0.5) * 8,
+        scale: 1,
+      });
+    }
+  }
+
+  /**
+   * Push a floating text with Boss-bar clearance, duplicate/prefix suppression, wide Chinese
+   * collision checking, and a strict 4-toast cap so mobile viewports never pile up overlapping bursts.
    */
   private pushFloatingText(
     rawX: number,
@@ -1785,48 +1931,60 @@ export class PixelRenderer {
     layout: StallLayout,
   ): void {
     if (!text) return;
-    const x = Math.max(40, Math.min(layout.width - 40, rawX));
-    let y = Math.max(46, Math.min(layout.height - 20, rawY));
+    const isPortrait = this.orientation === 'portrait';
+    const marginX = Math.min(84, Math.floor(layout.width * 0.24));
+    const x = Math.max(marginX, Math.min(layout.width - marginX, rawX));
+    let y = Math.max(48, Math.min(layout.height - 24, rawY));
 
-    // Keep floating text strictly clear of Boss progress bar (`0 / 10`)!
+    // Keep floating text strictly clear of Boss progress bar!
     if (hasBoss) {
       const bTop = zones.bossBar.y - 6;
       const bBot = zones.bossBar.y + zones.bossBar.h + 6;
       if (y >= bTop && y <= bBot) {
-        y = zones.bossBar.y + zones.bossBar.h + 11;
+        y = zones.bossBar.y + zones.bossBar.h + 12;
       }
     }
 
-    // Suppress identical rapid duplicate at virtually the same spot
+    // Suppress/replace rapid duplicate or same-prefix burst (e.g. twin 连环爆锅! / 超频 toasts)
+    const prefix = Array.from(text).slice(0, 4).join('');
     for (let i = 0; i < this.floatingTexts.length; i++) {
       const ft = this.floatingTexts[i];
-      if (
-        ft.text === text &&
-        ft.maxLife - ft.life < 0.25 &&
-        Math.abs(ft.x - x) < 36 &&
-        Math.abs(ft.y - y) < 22
-      ) {
+      const elapsed = ft.maxLife - ft.life;
+      if (ft.text === text && elapsed < 0.35) {
+        return;
+      }
+      if (prefix.length >= 3 && ft.text.startsWith(prefix) && elapsed < 0.38) {
+        ft.text = text;
+        ft.color = color;
+        ft.big = ft.big || big;
+        ft.life = ft.big ? 1.15 : 0.92;
+        ft.maxLife = ft.life;
         return;
       }
     }
 
-    // Vertically de-stack nearby bursts by 13px increments
-    const step = 13;
-    const minY = hasBoss ? zones.bossBar.y + zones.bossBar.h + 9 : 48;
-    for (let attempt = 0; attempt < 6; attempt++) {
+    // Wide horizontal collision check & generous vertical de-stacking for Chinese toasts!
+    const horizThreshold = isPortrait ? 155 : 195;
+    const step = isPortrait ? 18 : 16;
+    const minY = hasBoss ? zones.bossBar.y + zones.bossBar.h + 10 : 50;
+    const maxY = layout.height - 22;
+    for (let attempt = 0; attempt < 8; attempt++) {
       const collides = this.floatingTexts.some(
-        (ft) => Math.abs(ft.x - x) < 56 && Math.abs(ft.y - y) < step,
+        (ft) => Math.abs(ft.x - x) < horizThreshold && Math.abs(ft.y - y) < step,
       );
       if (!collides) break;
       if (y - step >= minY) {
         y -= step;
       } else {
-        y = Math.min(layout.height - 20, y + step);
+        y = Math.min(maxY, y + step);
       }
     }
 
-    while (this.floatingTexts.length >= 8) {
-      this.floatingTexts.shift();
+    // Strict cap of 4 simultaneous floating toasts: evict oldest non-big toast first!
+    const maxActive = 4;
+    while (this.floatingTexts.length >= maxActive) {
+      const nonBigIdx = this.floatingTexts.findIndex((ft) => !ft.big);
+      this.floatingTexts.splice(nonBigIdx >= 0 ? nonBigIdx : 0, 1);
     }
 
     const life = big ? 1.15 : 0.92;
@@ -1907,50 +2065,36 @@ export class PixelRenderer {
       }
     }
 
-    // Continuous ambient fryer steam, drink cold mist, fever & Golden Time sparkles
+    if (this.walletPulseTimer > 0) {
+      this.walletPulseTimer = Math.max(0, this.walletPulseTimer - dt);
+    }
+
+    // Continuous ambient fryer steam, positive overclock embers, drink cold mist, fever & Golden Time sparkles
     this.ambientTimer += dt;
     if (this.ambientTimer >= 0.14) {
       this.ambientTimer = 0;
 
-      // Active fryer rising steam wisps & Oil Overheat / Lockout thick black pixel smoke!
-      const oilHeat = snapshot.oilHeat ?? 0;
-      const oilLocked = (snapshot.oilLockTimer ?? 0) > 0;
+      // Active fryer rising steam wisps & joyful golden Overclock embers!
+      const overclockActive = (snapshot.overclockTimer ?? 0) > 0;
+      const frenzyHeat = snapshot.frenzyHeat ?? 0;
       for (let i = 0; i < snapshot.fryers.length; i++) {
         const f = snapshot.fryers[i];
         const rect = layout.fryerRects[i];
         if (!f || !f.unlocked || !rect) continue;
-        if (oilLocked) {
-          // Thick rising black smoke clouds during oil lockout!
-          for (let s = 0; s < 2; s++) {
-            this.particles.push({
-              x: rect.x + 8 + Math.random() * (rect.w - 16),
-              y: rect.y + rect.h * 0.52,
-              vx: (Math.random() - 0.5) * 14,
-              vy: -24 - Math.random() * 24,
-              life: 0.72 + Math.random() * 0.3,
-              maxLife: 1.02,
-              size: 4 + Math.floor(Math.random() * 3),
-              color: s === 0 ? '#181518' : '#382F32',
-              gravity: -10,
-              drag: 0.96,
-              kind: 'smoke',
-              phase: Math.random() * 6,
-            });
-          }
-        } else if (oilHeat >= 75 && Math.random() < 0.7) {
-          // Overheating danger dark-amber smoke wisps!
+        if (overclockActive) {
+          // Blazing golden overclock spark embers lifting off fryer rims!
           this.particles.push({
-            x: rect.x + 10 + Math.random() * (rect.w - 20),
+            x: rect.x + 8 + Math.random() * (rect.w - 16),
             y: rect.y + rect.h * 0.45,
-            vx: (Math.random() - 0.5) * 12,
-            vy: -20 - Math.random() * 18,
-            life: 0.65,
-            maxLife: 0.65,
-            size: 3,
-            color: Math.random() < 0.5 ? '#362626' : PALETTE.oilDangerRed,
-            gravity: -8,
-            drag: 0.97,
-            kind: 'smoke',
+            vx: (Math.random() - 0.5) * 20,
+            vy: -26 - Math.random() * 24,
+            life: 0.52 + Math.random() * 0.28,
+            maxLife: 0.8,
+            size: Math.random() < 0.4 ? 3 : 2,
+            color: Math.random() < 0.35 ? PALETTE.zxWhite : Math.random() < 0.7 ? PALETTE.frenzyGold : PALETTE.frenzyOrange,
+            gravity: -12,
+            drag: 0.96,
+            kind: Math.random() < 0.55 ? 'star' : 'spark',
             phase: Math.random() * 6,
           });
         } else if (f.food && Math.random() < 0.75) {
@@ -1963,31 +2107,14 @@ export class PixelRenderer {
             life: 0.65,
             maxLife: 0.65,
             size: isBurnt ? 3 : 2,
-            color: isBurnt ? '#3A3131' : PALETTE.zxCream,
+            color: isBurnt
+              ? '#3A3131'
+              : frenzyHeat >= 70
+                ? PALETTE.frenzyHotWhite
+                : PALETTE.zxCream,
             gravity: -6,
             drag: 0.98,
-            kind: 'smoke',
-            phase: Math.random() * 6,
-          });
-        }
-      }
-
-      // Crackling electric sparks emitting from tripped circuit breaker panel
-      if (snapshot.circuitBreaker?.active) {
-        const bo = zones.breakerOverlay;
-        for (let e = 0; e < 2; e++) {
-          this.particles.push({
-            x: bo.x + Math.random() * bo.w,
-            y: bo.y + Math.random() * bo.h,
-            vx: (Math.random() - 0.5) * 68,
-            vy: -18 - Math.random() * 38,
-            life: 0.28 + Math.random() * 0.16,
-            maxLife: 0.44,
-            size: 2,
-            color: e === 0 ? PALETTE.breakerSparkCyan : PALETTE.breakerHazardYellow,
-            gravity: 110,
-            drag: 0.92,
-            kind: 'spark',
+            kind: frenzyHeat >= 75 && Math.random() < 0.35 ? 'star' : 'smoke',
             phase: Math.random() * 6,
           });
         }
@@ -2016,8 +2143,11 @@ export class PixelRenderer {
         });
       }
 
-      // Golden Time Ultimate floating golden sparkles & stars!
-      if ((snapshot.ultActiveTimer ?? 0) > 0) {
+      // Golden Time / Spectacle floating sparkles & stars!
+      if (snapshot.spectacle?.active || (snapshot.ultActiveTimer ?? 0) > 0) {
+        const specDef = snapshot.spectacle
+          ? SPECTACLE_DEFINITIONS[snapshot.spectacle.kind]
+          : null;
         for (let g = 0; g < 2; g++) {
           this.particles.push({
             x: 12 + Math.random() * (layout.width - 24),
@@ -2027,7 +2157,7 @@ export class PixelRenderer {
             life: 0.85,
             maxLife: 0.85,
             size: g === 0 ? 3 : 2,
-            color: g === 0 ? PALETTE.ultGold : PALETTE.zxWhite,
+            color: g === 0 ? (specDef?.accentColor ?? PALETTE.ultGold) : PALETTE.zxWhite,
             gravity: -10,
             drag: 0.99,
             kind: 'star',
@@ -2058,30 +2188,13 @@ export class PixelRenderer {
       const arc = this.serveArcs[i];
       arc.progress += dt / arc.duration;
       if (arc.progress >= 1) {
-        const coinCount = arc.perfect ? 10 : 6;
-        for (let c = 0; c < coinCount; c++) {
-          const ang = -Math.PI * 0.15 - Math.random() * Math.PI * 0.7;
-          const spd = 34 + Math.random() * 48;
-          this.particles.push({
-            x: arc.endX,
-            y: arc.endY,
-            vx: Math.cos(ang) * spd,
-            vy: Math.sin(ang) * spd - 16,
-            life: 0.55 + Math.random() * 0.25,
-            maxLife: 0.8,
-            size: 3,
-            color: c % 3 === 0 ? PALETTE.zxWhite : PALETTE.zxYellow,
-            gravity: 130,
-            drag: 0.96,
-            kind: 'coin',
-            phase: Math.random() * 6,
-          });
-        }
+        const coinCount = arc.perfect ? 8 : 5;
+        this.spawnPhysicsCoins(arc.endX, arc.endY, coinCount, layout);
         if (arc.reward > 0) {
           this.pushFloatingText(
             arc.endX,
             arc.endY - 8,
-            `+¥${arc.reward}${arc.perfect ? ' ★' : ''}`,
+            `${formatCNDelta(arc.reward, true)}${arc.perfect ? ' ★' : ''}`,
             arc.perfect ? PALETTE.zxYellow : PALETTE.neonGreen,
             arc.perfect || arc.combo >= 3,
             zones,
@@ -2093,7 +2206,95 @@ export class PixelRenderer {
       }
     }
 
-    // Update v4.0 Takeout Overflow Fly-out Arcs (顺风外卖单 zipping off right edge!)
+    // Update Physical Bouncing Pixel Coins (gravity -> counter bounce -> magnetic vacuum to Top HUD wallet!)
+    const walletTargetX = zones.hudWalletRect.x + Math.min(18, zones.hudWalletRect.w * 0.35);
+    const walletTargetY = zones.hudWalletRect.y + zones.hudWalletRect.h * 0.5;
+    for (let i = this.physicsCoins.length - 1; i >= 0; i--) {
+      const c = this.physicsCoins[i];
+      c.age += dt;
+      c.spinPhase += c.spinRate * dt;
+
+      if (c.age < c.vacuumDelay) {
+        // Phase 1: Parabolic launch + gravity + elastic counter bounce!
+        c.vy += 420 * dt;
+        c.x += c.vx * dt;
+        c.y += c.vy * dt;
+
+        if (c.x < 8) {
+          c.x = 8;
+          c.vx = Math.abs(c.vx) * 0.65;
+        } else if (c.x > layout.width - 8) {
+          c.x = layout.width - 8;
+          c.vx = -Math.abs(c.vx) * 0.65;
+        }
+
+        if (c.y >= c.floorY && c.vy > 0) {
+          c.y = c.floorY;
+          if (c.bounces < c.maxBounces) {
+            c.vy = -Math.abs(c.vy) * 0.52;
+            c.vx *= 0.82;
+            c.bounces++;
+            if (this.particles.length < 340 && Math.random() < 0.55) {
+              this.particles.push({
+                x: c.x,
+                y: c.y + 1,
+                vx: (Math.random() - 0.5) * 32,
+                vy: -14 - Math.random() * 18,
+                life: 0.18,
+                maxLife: 0.18,
+                size: 1,
+                color: PALETTE.zxYellowLight,
+                gravity: 60,
+                drag: 0.94,
+                kind: 'dot',
+                phase: 0,
+              });
+            }
+          } else {
+            c.vy = 0;
+            c.vx *= Math.pow(0.84, dt * 60);
+          }
+        }
+      } else {
+        // Phase 2: Accelerating magnetic vacuum curving smoothly straight into Top HUD wallet!
+        const dx = walletTargetX - c.x;
+        const dy = walletTargetY - c.y;
+        const dist = Math.hypot(dx, dy);
+
+        if (dist < 10 || c.age > 2.35) {
+          this.physicsCoins.splice(i, 1);
+          this.walletPulseTimer = 0.16;
+          if (this.particles.length < 360) {
+            this.particles.push({
+              x: walletTargetX + (Math.random() - 0.5) * 6,
+              y: walletTargetY + (Math.random() - 0.5) * 4,
+              vx: (Math.random() - 0.5) * 38,
+              vy: (Math.random() - 0.5) * 28,
+              life: 0.24,
+              maxLife: 0.24,
+              size: 2,
+              color: Math.random() < 0.45 ? PALETTE.zxWhite : PALETTE.zxYellowLight,
+              gravity: 0,
+              drag: 0.9,
+              kind: 'star',
+              phase: 0,
+            });
+          }
+          continue;
+        }
+
+        c.vacuumSpeed = Math.min(760, c.vacuumSpeed + 1080 * dt);
+        const desiredVx = (dx / dist) * c.vacuumSpeed;
+        const desiredVy = (dy / dist) * c.vacuumSpeed;
+        const blend = Math.min(1, dt * 11);
+        c.vx += (desiredVx - c.vx) * blend;
+        c.vy += (desiredVy - c.vy) * blend;
+        c.x += c.vx * dt;
+        c.y += c.vy * dt;
+      }
+    }
+
+    // Update Takeout Overflow Fly-out Arcs (顺风外卖单 zipping off right edge!)
     for (let i = this.takeoutArcs.length - 1; i >= 0; i--) {
       const arc = this.takeoutArcs[i];
       arc.progress += dt / arc.duration;
@@ -2119,27 +2320,17 @@ export class PixelRenderer {
       }
 
       if (arc.progress >= 1) {
-        for (let c = 0; c < 4; c++) {
-          this.particles.push({
-            x: layout.width - 6,
-            y: Math.max(40, Math.min(layout.height - 20, arc.endY)),
-            vx: -24 - Math.random() * 34,
-            vy: -18 - Math.random() * 28,
-            life: 0.45,
-            maxLife: 0.45,
-            size: 2,
-            color: c % 2 === 0 ? PALETTE.zxYellow : PALETTE.neonCyan,
-            gravity: 110,
-            drag: 0.95,
-            kind: 'coin',
-            phase: Math.random() * 6,
-          });
-        }
+        this.spawnPhysicsCoins(
+          layout.width - 14,
+          Math.max(40, Math.min(layout.counterY - 10, arc.endY)),
+          4,
+          layout,
+        );
         this.takeoutArcs.splice(i, 1);
       }
     }
 
-    // Update v3.0 Chain Energy Beams
+    // Update Chain Energy Beams
     for (let i = this.chainBeams.length - 1; i >= 0; i--) {
       this.chainBeams[i].life -= dt;
       if (this.chainBeams[i].life <= 0) {
@@ -2150,7 +2341,7 @@ export class PixelRenderer {
       this.chainBeams.splice(0, this.chainBeams.length - 10);
     }
 
-    // Update v3.0 Oil Splash Arcs (emitting sizzling gold droplets along flight!)
+    // Update Oil Splash Arcs (emitting sizzling gold droplets along flight!)
     for (let i = this.oilArcs.length - 1; i >= 0; i--) {
       const arc = this.oilArcs[i];
       arc.life -= dt;
@@ -2179,7 +2370,7 @@ export class PixelRenderer {
       }
     }
 
-    // Update v3.0 Spice Aroma Waves
+    // Update Spice Aroma Waves
     for (let i = this.aromaWaves.length - 1; i >= 0; i--) {
       const wave = this.aromaWaves[i];
       wave.life -= dt;
@@ -2211,7 +2402,7 @@ export class PixelRenderer {
       }
     }
 
-    // Update v3.0 Multiplier Avalanche Equation Popups (strictly <= 2 simultaneous lanes)
+    // Update Multiplier Avalanche Equation Popups (strictly <= 2 simultaneous lanes)
     for (let i = this.avalanches.length - 1; i >= 0; i--) {
       const av = this.avalanches[i];
       av.life -= dt;
@@ -2262,6 +2453,7 @@ export class PixelRenderer {
 
   // ==========================================================================
   // 1. NIGHT SKY, DITHERED HORIZON, PIXEL SKYLINE & NEON STREET SIGNS
+  //    (with v5.0 Chili Street Takeover Redness & Aurora Curtains!)
   // ==========================================================================
 
   private drawNightSkyAndCity(
@@ -2270,14 +2462,20 @@ export class PixelRenderer {
     snapshot: HudSnapshot,
   ): void {
     const { width, counterY } = layout;
+    const spec = snapshot.spectacle?.active ? snapshot.spectacle : null;
+    const chiliRedness =
+      spec && spec.kind === 'chili_street_takeover'
+        ? Math.max(0, Math.min(1, spec.streetRedness ?? 0))
+        : 0;
+    const auroraActive = Boolean(spec && spec.kind === 'aurora_chip_nuke');
 
     // Banded midnight indigo pixel sky gradient with subtle pixel dithering
     const skyH = counterY;
     const bands = [
-      { y: 0, h: Math.floor(skyH * 0.28), color: PALETTE.skyTop },
-      { y: Math.floor(skyH * 0.28), h: Math.floor(skyH * 0.26), color: PALETTE.skyUpper },
-      { y: Math.floor(skyH * 0.54), h: Math.floor(skyH * 0.24), color: PALETTE.skyMid },
-      { y: Math.floor(skyH * 0.78), h: skyH - Math.floor(skyH * 0.78), color: PALETTE.skyHorizon },
+      { y: 0, h: Math.floor(skyH * 0.28), color: chiliRedness > 0.2 ? lerpColor(PALETTE.skyTop, '#2B0414', chiliRedness * 0.85) : PALETTE.skyTop },
+      { y: Math.floor(skyH * 0.28), h: Math.floor(skyH * 0.26), color: chiliRedness > 0.2 ? lerpColor(PALETTE.skyUpper, '#470820', chiliRedness * 0.85) : PALETTE.skyUpper },
+      { y: Math.floor(skyH * 0.54), h: Math.floor(skyH * 0.24), color: chiliRedness > 0.2 ? lerpColor(PALETTE.skyMid, '#690D29', chiliRedness * 0.85) : PALETTE.skyMid },
+      { y: Math.floor(skyH * 0.78), h: skyH - Math.floor(skyH * 0.78), color: chiliRedness > 0.2 ? lerpColor(PALETTE.skyHorizon, '#961538', chiliRedness * 0.85) : PALETTE.skyHorizon },
     ];
     for (let b = 0; b < bands.length; b++) {
       ctx.fillStyle = bands[b].color;
@@ -2291,11 +2489,38 @@ export class PixelRenderer {
       }
     }
 
-    // Distant warm horizon street haze (tinted subtly for Boss atmosphere!)
-    const hazeColor = snapshot.boss
-      ? BOSS_DEFINITIONS[snapshot.boss.id].color
-      : PALETTE.neonPink;
-    ctx.fillStyle = rgba(hazeColor, snapshot.boss ? 0.12 : 0.08);
+    // Rippling Plum-Purple & Iced-Lemon-Cyan Pixel Aurora Curtains across upper night sky (`aurora_chip_nuke`)!
+    if (auroraActive) {
+      const colW = 4;
+      for (let x = 0; x < width; x += colW) {
+        const wave1 = Math.sin(x * 0.032 + this.time * 3.8);
+        const wave2 = Math.cos(x * 0.018 - this.time * 2.4);
+        const ribbonTop = Math.floor(18 + (wave1 * 0.5 + 0.5) * 26);
+        const ribbonH = Math.floor(38 + (wave2 * 0.5 + 0.5) * 58);
+        const useCyan = wave1 + wave2 > 0;
+        const primary = useCyan ? PALETTE.auroraCyan : PALETTE.auroraPurple;
+        const secondary = useCyan ? PALETTE.auroraPurple : PALETTE.auroraCyan;
+
+        ctx.fillStyle = rgba(primary, 0.32 + (wave2 * 0.5 + 0.5) * 0.26);
+        ctx.fillRect(x, ribbonTop, colW, ribbonH);
+        ctx.fillStyle = rgba(secondary, 0.24);
+        ctx.fillRect(x, ribbonTop + Math.floor(ribbonH * 0.45), colW, Math.floor(ribbonH * 0.55));
+        // Shimmering white-cyan pixel aurora crest
+        if (((x / colW) + Math.floor(this.time * 12)) % 3 === 0) {
+          ctx.fillStyle = rgba(PALETTE.zxWhite, 0.78);
+          ctx.fillRect(x, ribbonTop + 2, 2, 4);
+        }
+      }
+    }
+
+    // Distant warm horizon street haze (tinted vividly for Chili Takeover or Boss atmosphere!)
+    const hazeColor =
+      chiliRedness > 0.05
+        ? PALETTE.chiliCrimson
+        : snapshot.boss
+          ? BOSS_DEFINITIONS[snapshot.boss.id].color
+          : PALETTE.neonPink;
+    ctx.fillStyle = rgba(hazeColor, chiliRedness > 0.05 ? 0.2 + chiliRedness * 0.35 : snapshot.boss ? 0.12 : 0.08);
     ctx.fillRect(0, counterY - 26, width, 26);
 
     // City building silhouettes (layer 0 far, layer 1 near)
@@ -2308,17 +2533,28 @@ export class PixelRenderer {
         const bw = Math.max(22, Math.floor(bldg.wFrac * width));
         const bh = Math.floor(bldg.h * (layout.orientation === 'portrait' ? 1.15 : 1));
         const by = counterY - bh;
+        const bldgInfected = chiliRedness > 0.02 && (bx + bw * 0.4) / width <= chiliRedness * 1.06;
 
-        ctx.fillStyle = layer === 0 ? PALETTE.bldgFar : PALETTE.bldgMid;
+        ctx.fillStyle = bldgInfected
+          ? layer === 0
+            ? '#260814'
+            : '#380A1D'
+          : layer === 0
+            ? PALETTE.bldgFar
+            : PALETTE.bldgMid;
         ctx.fillRect(bx, by, bw, bh);
-        ctx.fillStyle = layer === 0 ? PALETTE.bldgMid : PALETTE.bldgEdge;
+        ctx.fillStyle = bldgInfected
+          ? PALETTE.chiliCrimson
+          : layer === 0
+            ? PALETTE.bldgMid
+            : PALETTE.bldgEdge;
         ctx.fillRect(bx, by, bw, 1);
 
         if (bldg.hasBeacon) {
-          ctx.fillStyle = PALETTE.bldgEdge;
+          ctx.fillStyle = bldgInfected ? PALETTE.chiliCrimson : PALETTE.bldgEdge;
           ctx.fillRect(bx + Math.floor(bw * 0.5), by - 8, 1, 8);
-          if (Math.floor(this.time * 2 + bx) % 2 === 0 && !flickerOff) {
-            ctx.fillStyle = PALETTE.zxRedLight;
+          if ((Math.floor(this.time * 2 + bx) % 2 === 0 || bldgInfected) && !flickerOff) {
+            ctx.fillStyle = bldgInfected ? PALETTE.zxYellow : PALETTE.zxRedLight;
             ctx.fillRect(bx + Math.floor(bw * 0.5) - 1, by - 9, 3, 2);
           }
         }
@@ -2330,49 +2566,71 @@ export class PixelRenderer {
             const wx = bx + 4 + win.col * 6;
             const wy = by + 5 + win.row * 8;
             if (wy + 4 >= counterY - 4) continue;
-            const dimBlink = Math.sin(this.time * 0.5 + win.blinkSeed) > 0.96;
-            if (dimBlink) continue;
-            ctx.fillStyle = win.warm
-              ? layer === 1
-                ? PALETTE.windowWarm
-                : PALETTE.windowAmber
-              : PALETTE.windowCool;
+            const winInfected = chiliRedness > 0.01 && wx / width <= chiliRedness * 1.08;
+            if (!winInfected) {
+              const dimBlink = Math.sin(this.time * 0.5 + win.blinkSeed) > 0.96;
+              if (dimBlink) continue;
+            }
+            if (winInfected) {
+              const chiliBlink = (Math.floor(this.time * 12) + win.col + win.row) % 3 === 0;
+              ctx.fillStyle = chiliBlink
+                ? PALETTE.zxYellow
+                : layer === 1
+                  ? PALETTE.chiliCrimson
+                  : PALETTE.chiliMagenta;
+            } else {
+              ctx.fillStyle = win.warm
+                ? layer === 1
+                  ? PALETTE.windowWarm
+                  : PALETTE.windowAmber
+                : PALETTE.windowCool;
+            }
             ctx.fillRect(wx, wy, 3, 4);
           }
         }
       }
     }
 
-    // Distant vertical street neon signs (夜市 / 24H / 宵夜 — box on Layer 1, crisp glyphs on Layer 2!)
+    // Distant vertical street neon signs (夜市 / 24H / 宵夜 — dye blazing chili-crimson as redness sweeps!)
     if (!flickerOff) {
       const neonPulse = 0.72 + 0.28 * Math.sin(this.time * 4.5);
       const dimAlpha = snapshot.powerDim > 0 ? Math.max(0.25, 1 - snapshot.powerDim * 0.65) : 1;
+      const signColor = (x: number, baseCol: string) =>
+        chiliRedness > 0.02 && x / width <= chiliRedness * 1.1 ? PALETTE.chiliCrimson : baseCol;
       if (layout.orientation === 'landscape') {
-        this.drawVerticalNeonSign(ctx, 18, 31, '夜市', PALETTE.neonCyan, neonPulse, dimAlpha);
-        this.drawVerticalNeonSign(ctx, 118, 30, '24H', PALETTE.neonPink, neonPulse, dimAlpha);
-        this.drawVerticalNeonSign(ctx, 502, 31, '宵夜', PALETTE.neonPink, neonPulse, dimAlpha);
-        this.drawVerticalNeonSign(ctx, 608, 31, '夜市', PALETTE.neonCyan, neonPulse, dimAlpha);
+        this.drawVerticalNeonSign(ctx, 18, 31, '夜市', signColor(18, PALETTE.neonCyan), neonPulse, dimAlpha);
+        this.drawVerticalNeonSign(ctx, 118, 30, '24H', signColor(118, PALETTE.neonPink), neonPulse, dimAlpha);
+        this.drawVerticalNeonSign(ctx, 502, 31, '宵夜', signColor(502, PALETTE.neonPink), neonPulse, dimAlpha);
+        this.drawVerticalNeonSign(ctx, 608, 31, '夜市', signColor(608, PALETTE.neonCyan), neonPulse, dimAlpha);
       } else {
-        this.drawVerticalNeonSign(ctx, 4, 45, '夜市', PALETTE.neonCyan, neonPulse, dimAlpha);
-        this.drawVerticalNeonSign(ctx, 341, 45, '宵夜', PALETTE.neonPink, neonPulse, dimAlpha);
+        this.drawVerticalNeonSign(ctx, 4, 45, '夜市', signColor(4, PALETTE.neonCyan), neonPulse, dimAlpha);
+        this.drawVerticalNeonSign(ctx, 341, 45, '宵夜', signColor(341, PALETTE.neonPink), neonPulse, dimAlpha);
       }
     }
 
     // Wet dark night asphalt road strip along window base with shimmering neon reflections
     const roadTop = counterY - 14;
-    ctx.fillStyle = PALETTE.asphalt;
+    ctx.fillStyle = chiliRedness > 0.1 ? lerpColor(PALETTE.asphalt, '#2B0614', chiliRedness * 0.75) : PALETTE.asphalt;
     ctx.fillRect(0, roadTop, width, 16);
-    ctx.fillStyle = PALETTE.asphaltWet;
+    ctx.fillStyle = chiliRedness > 0.1 ? lerpColor(PALETTE.asphaltWet, '#470A20', chiliRedness * 0.75) : PALETTE.asphaltWet;
     ctx.fillRect(0, roadTop + 2, width, 12);
 
     const neonLv = snapshot.upgrades.neon_sign ?? 0;
-    const reflectAlpha = (0.14 + neonLv * 0.06) * (flickerOff ? 0.2 : 1);
+    const reflectAlpha = (0.14 + neonLv * 0.06 + chiliRedness * 0.18) * (flickerOff ? 0.2 : 1);
     for (let i = 0; i < 16; i++) {
       const rx = Math.floor((((i * 47 + Math.sin(this.time * 2.3 + i) * 7) % width) + width) % width);
       const ry = roadTop + 3 + (i % 4) * 3;
       const rw = 10 + (i % 3) * 8;
       ctx.fillStyle = rgba(
-        i % 3 === 0 ? PALETTE.neonCyan : i % 3 === 1 ? PALETTE.neonPink : PALETTE.zxYellow,
+        chiliRedness > 0.1 && rx / width <= chiliRedness * 1.1
+          ? i % 2 === 0
+            ? PALETTE.chiliCrimson
+            : PALETTE.zxYellow
+          : i % 3 === 0
+            ? PALETTE.neonCyan
+            : i % 3 === 1
+              ? PALETTE.neonPink
+              : PALETTE.zxYellow,
         reflectAlpha,
       );
       ctx.fillRect(rx, ry, rw, 1);
@@ -2675,7 +2933,6 @@ export class PixelRenderer {
         snapshot.boss.phase === 2 &&
         (snapshot.boss.phase2Timer ?? 0) > 0,
     );
-    const breakerTripped = Boolean(snapshot.circuitBreaker?.active);
 
     if (!isTitle && helperLv >= 1) {
       const hs = zones.helperSpot;
@@ -2691,13 +2948,10 @@ export class PixelRenderer {
         my,
         mScale,
         this.time,
-        fever && !boss2Paralyzed && !breakerTripped,
-        boss2Paralyzed || breakerTripped ? 0 : snapshot.helperAnimTimer,
+        fever && !boss2Paralyzed,
+        boss2Paralyzed ? 0 : snapshot.helperAnimTimer,
         helperLv,
       );
-      if (breakerTripped) {
-        drawElectricSparks(ctx, hs.x - 2, hs.y - 2, hs.w + 4, hs.h + 4, this.time, 5);
-      }
     } else if (!isTitle && layout.orientation === 'landscape') {
       // Cozy decorative left stall pillar menu strip when helper not yet unlocked
       drawPixelBox(ctx, 11, 100, 40, 74, PALETTE.zxRedDeep, PALETTE.zxYellowDark);
@@ -2866,7 +3120,7 @@ export class PixelRenderer {
     }
 
     // Brief celebratory floating badge when worker pigeon / 金冠鸽王 drops snack or coin rain!
-    if ((squad.actionFlashTimer ?? 0) > 0 && squad.lastActionText) {
+    if (!snapshot.spectacle?.active && (squad.actionFlashTimer ?? 0) > 0 && squad.lastActionText) {
       const hasLeadingIcon = /^(👑|🕊️|🕊)/.test(squad.lastActionText);
       const displayText = hasLeadingIcon
         ? squad.lastActionText
@@ -3676,49 +3930,21 @@ export class PixelRenderer {
     this.drawPlatingZone(ctx, layout, zones, snapshot);
     this.drawSidesZone(ctx, zones, snapshot);
 
-    // v3/v4 Smart Conveyor Belt linking Prep -> Fryers (`smart_conveyor >= 1`)
+    // Smart Conveyor Belt linking Prep -> Fryers (`smart_conveyor >= 1`)
     const conveyorLv = snapshot.upgrades.smart_conveyor ?? 0;
     if (conveyorLv >= 1) {
-      const breakerTripped = Boolean(snapshot.circuitBreaker?.active);
-      const animPhase = breakerTripped ? (snapshot.conveyorAnimPhase ?? 0) : (snapshot.conveyorAnimPhase ?? 0) + this.time * 0.4;
+      const animPhase = (snapshot.conveyorAnimPhase ?? 0) + this.time * 0.4;
       const turbo = conveyorLv >= 2;
       const cx = layout.orientation === 'landscape' ? 74 : 88;
       const cy = layout.orientation === 'landscape' ? 199 : 336;
       const cw = layout.orientation === 'landscape' ? 60 : 142;
       const ch = 9;
       drawConveyorBeltSprite(ctx, cx, cy, cw, ch, animPhase, turbo);
-      if (breakerTripped) {
-        drawElectricSparks(ctx, cx - 2, cy - 2, cw + 4, ch + 4, this.time, 3);
-        const pulse = Math.floor(this.time * 10) % 2 === 0;
-        this.queueHdDraw(48, (hdCtx, metrics) => {
-          drawHdBox(
-            hdCtx,
-            cx + cw / 2 - 24,
-            cy - 2,
-            48,
-            13,
-            metrics,
-            pulse ? '#4A101D' : '#181C33',
-            pulse ? PALETTE.breakerHazardYellow : PALETTE.breakerSparkCyan,
-          );
-          drawHdText(hdCtx, '⚡停摆!', cx + cw / 2, cy + 4.5, metrics, {
-            size: 7.5,
-            minCssSize: 11,
-            maxLogicalHeight: 11,
-            maxWidth: 44,
-            color: PALETTE.breakerHazardYellow,
-            outlineColor: '#0A0B14',
-            outlineWidth: 2.0,
-            align: 'center',
-            baseline: 'middle',
-          });
-        });
-      }
     }
   }
 
   /**
-   * v3.0 Build 连锁触发栏 (`chainBar`) + Live Multiplier Pills + Active Tactical Badges + Smart Space Cue
+   * Build 连锁触发栏 (`chainBar`) + Boss 3 Sealed Card Talisman 「封」 + Live Multiplier Pills + Smart Space Cue
    */
   private renderChainBar(
     ctx: CanvasRenderingContext2D,
@@ -3728,7 +3954,7 @@ export class PixelRenderer {
   ): void {
     const bar = zones.chainBar;
     const isPortrait = layout.orientation === 'portrait';
-    const isUlt = (snapshot.ultActiveTimer ?? 0) > 0;
+    const isUlt = Boolean(snapshot.spectacle?.active || (snapshot.ultActiveTimer ?? 0) > 0);
 
     // Sleek recessed metallic arcade rail frame
     drawPixelBox(
@@ -3772,8 +3998,9 @@ export class PixelRenderer {
         if (!def) continue;
 
         const baseTile = getChainCardTileRect(bar, i, layout.orientation);
+        const isSealed = Boolean(entry.sealed);
         const isGold = entry.level >= 3;
-        const isGlowing = (entry.glowTimer ?? 0) > 0;
+        const isGlowing = !isSealed && (entry.glowTimer ?? 0) > 0;
         const glowPulse = isGlowing && Math.floor(this.time * 16) % 2 === 0;
         const colors = getArchetypeColors(def.archetype);
 
@@ -3794,21 +4021,25 @@ export class PixelRenderer {
           ty,
           tw,
           th,
-          isGlowing
-            ? glowPulse
-              ? '#5C3B08'
-              : '#133C4D'
-            : isGold
-              ? PALETTE.goldCardFill
-              : colors.bg,
-          isGlowing
-            ? glowPulse
-              ? PALETTE.zxYellowLight
-              : PALETTE.neonCyan
-            : isGold
-              ? PALETTE.goldCardBorder
-              : colors.border,
-          isGold || isGlowing ? PALETTE.zxYellowLight : undefined,
+          isSealed
+            ? '#2B080D'
+            : isGlowing
+              ? glowPulse
+                ? '#5C3B08'
+                : '#133C4D'
+              : isGold
+                ? PALETTE.goldCardFill
+                : colors.bg,
+          isSealed
+            ? PALETTE.talismanRed
+            : isGlowing
+              ? glowPulse
+                ? PALETTE.zxYellowLight
+                : PALETTE.neonCyan
+              : isGold
+                ? PALETTE.goldCardBorder
+                : colors.border,
+          !isSealed && (isGold || isGlowing) ? PALETTE.zxYellowLight : undefined,
         );
 
         const stars = entry.level >= 3 ? '★★★' : entry.level === 2 ? '★★' : '★';
@@ -3818,12 +4049,67 @@ export class PixelRenderer {
           minCssSize: 10.5,
           maxLogicalHeight: th - 2,
           maxWidth: tw - 3,
-          color: isGold || isGlowing ? PALETTE.zxYellowLight : colors.accent,
+          color: isSealed ? '#6E3842' : isGold || isGlowing ? PALETTE.zxYellowLight : colors.accent,
           outlineColor: '#070914',
           outlineWidth: 1.8,
           align: 'center',
           baseline: 'middle',
+          alpha: isSealed ? 0.5 : 1,
         });
+
+        // Boss 3 Rule Rewrite: Diagonal bright crimson paper talisman (`#D91E2A` / `#FFE44D`) + bold HD 「封」 (`z = 46`)!
+        if (isSealed) {
+          drawSealedTalismanSprite(ctx, tx, ty, tw, th, this.time);
+          const sealPulse = Math.floor(this.time * 8) % 2 === 0;
+          const sealW = Math.min(tw - 1, 18);
+          const sealH = Math.min(th + 2, 15);
+          const sealX = tx + (tw - sealW) / 2;
+          const sealY = ty + (th - sealH) / 2;
+          this.queueHdDraw(46, (hdCtx, metrics) => {
+            // Diagonal bright crimson ribbon bar on Layer 2 for crisp legibility over dimmed icon
+            const rx = Math.round((tx + metrics.shakeX) * metrics.scaleX);
+            const ry = Math.round((ty + metrics.shakeY) * metrics.scaleY);
+            const rw = Math.round(tw * metrics.scaleX);
+            const rh = Math.round(th * metrics.scaleY);
+            hdCtx.save();
+            hdCtx.beginPath();
+            hdCtx.moveTo(rx + 1, ry + 1);
+            hdCtx.lineTo(rx + Math.max(7, rw * 0.3), ry + 1);
+            hdCtx.lineTo(rx + rw - 1, ry + rh - 1);
+            hdCtx.lineTo(rx + Math.min(rw - 7, rw * 0.7), ry + rh - 1);
+            hdCtx.closePath();
+            hdCtx.fillStyle = '#D91E2A';
+            hdCtx.fill();
+            hdCtx.strokeStyle = sealPulse ? '#FFE44D' : '#F2C529';
+            hdCtx.lineWidth = Math.max(1.2, 1.3 * metrics.dpr);
+            hdCtx.stroke();
+            hdCtx.restore();
+
+            drawHdBox(
+              hdCtx,
+              sealX,
+              sealY,
+              sealW,
+              sealH,
+              metrics,
+              '#D91E2A',
+              sealPulse ? '#FFE44D' : '#F2C529',
+              '#FFE44D',
+              1.3,
+            );
+            drawHdText(hdCtx, '封', tx + tw / 2, ty + th / 2, metrics, {
+              size: isPortrait ? 10 : 9,
+              minCssSize: 12.5,
+              maxLogicalHeight: sealH - 1,
+              maxWidth: sealW - 2,
+              color: '#FFE44D',
+              outlineColor: '#3B0408',
+              outlineWidth: 2.4,
+              align: 'center',
+              baseline: 'middle',
+            });
+          });
+        }
 
         cardsEndX = baseTile.x + baseTile.w + 3;
       }
@@ -4243,7 +4529,7 @@ export class PixelRenderer {
     }
   }
 
-  // --- ZONE 2: 滚油炸锅区 (v4.0 Oil Overheat Gauge + Cool-Oil Button + Lockout Veil) ---
+  // --- ZONE 2: 滚油炸锅区 (v5.0 Positive 「🔥 狂热升温槽」 + 「⚡超频爆金」 Golden Rim Sparks) ---
   private drawFryerZone(
     ctx: CanvasRenderingContext2D,
     layout: StallLayout,
@@ -4256,172 +4542,137 @@ export class PixelRenderer {
     const hasPhoenix = (snapshot.cards?.blaze_phoenix_oil ?? 0) >= 1;
     const hasRazorEdge = (snapshot.cards?.blaze_razor_edge ?? 0) === 1;
     const antiBurnActive = Boolean(snapshot.activeTacticals?.includes('anti_burn_gel'));
-    const oilHeat = Math.max(0, Math.min(100, snapshot.oilHeat ?? 0));
-    const oilLockTimer = Math.max(0, snapshot.oilLockTimer ?? 0);
-    const oilLocked = oilLockTimer > 0;
-    const oilDanger = oilHeat >= 75 || oilLocked;
-    const oilWarm = oilHeat >= 45 && !oilDanger;
-    const breakerTripped = Boolean(snapshot.circuitBreaker?.active);
+    const frenzyHeat = Math.max(0, Math.min(100, snapshot.frenzyHeat ?? 0));
+    const overclockTimer = Math.max(0, snapshot.overclockTimer ?? 0);
+    const overclockActive = overclockTimer > 0;
     const rascals = getSnapshotRascals(snapshot);
-    const dangerPulse = Math.floor(this.time * 10) % 2 === 0;
+    const goldPulse = Math.floor(this.time * 12) % 2 === 0;
 
-    // Red Digital LED Temperature Readout (thermo_basket lv 1+)
+    // Digital LED Temperature Readout (thermo_basket lv 1+) — climbs excitedly in Overclock!
     if (thermoLv >= 1) {
       const ledW = 50;
       const ledX = zones.fryerZone.x + zones.fryerZone.w - ledW - 4;
       const ledY = zones.fryerZone.y + 1;
-      ctx.fillStyle = '#140808';
+      ctx.fillStyle = overclockActive ? '#382004' : '#140808';
       ctx.fillRect(ledX, ledY, ledW, 11);
-      ctx.fillStyle = '#591616';
+      ctx.fillStyle = overclockActive ? PALETTE.frenzyGold : '#591616';
       ctx.fillRect(ledX, ledY, ledW, 1);
-      const temp = Math.round(180 + oilHeat * 0.65) + (Math.floor(this.time * 2) % 2);
+      const temp =
+        (overclockActive ? 248 : Math.round(180 + frenzyHeat * 0.55)) + (Math.floor(this.time * 2) % 2);
       this.queueHdText(31, `${temp}°C`, ledX + ledW / 2, ledY + 5.5, {
         size: 7.5,
         minCssSize: 11,
         maxLogicalHeight: 10,
         maxWidth: ledW - 4,
-        color: oilDanger ? PALETTE.oilDangerRed : antiBurnActive ? PALETTE.neonCyan : '#FF4646',
-        outlineColor: antiBurnActive ? '#072436' : '#3B0000',
+        color: overclockActive
+          ? PALETTE.frenzyGold
+          : antiBurnActive
+            ? PALETTE.neonCyan
+            : '#FF6B3D',
+        outlineColor: overclockActive ? '#3D1A02' : antiBurnActive ? '#072436' : '#3B0000',
         align: 'center',
         baseline: 'middle',
         mono: true,
       });
     }
 
-    // 1. Segmented Oil Overheat Gauge (`zones.oilGaugeRect`)
-    const og = zones.oilGaugeRect;
-    const ogBorder = oilDanger
-      ? dangerPulse
-        ? PALETTE.zxYellow
-        : PALETTE.oilDangerRed
-      : oilWarm
-        ? PALETTE.oilWarmAmber
-        : '#2C7B99';
+    // 1. Sleek Full-Width Positive 「🔥 狂热升温槽」 (`zones.frenzyGaugeRect`) — auto-ignites at 100%!
+    const fg = zones.frenzyGaugeRect;
+    const isHot = frenzyHeat >= 65 || overclockActive;
+    if (overclockActive) {
+      ctx.fillStyle = rgba(goldPulse ? PALETTE.frenzyHotWhite : PALETTE.frenzyGold, 0.32);
+      ctx.fillRect(fg.x - 1, fg.y - 1, fg.w + 2, fg.h + 2);
+    }
+
+    const fgBg = overclockActive
+      ? goldPulse
+        ? '#5E3405'
+        : '#422004'
+      : '#12172B';
+    const fgBorder = overclockActive
+      ? goldPulse
+        ? PALETTE.zxWhite
+        : PALETTE.frenzyGold
+      : isHot
+        ? PALETTE.frenzyGold
+        : PALETTE.frenzyOrange;
     drawPixelBox(
       ctx,
-      og.x,
-      og.y,
-      og.w,
-      og.h,
-      oilDanger ? (dangerPulse ? '#380C12' : '#24090E') : '#0C1629',
-      ogBorder,
-      oilDanger ? PALETTE.oilDangerRed : PALETTE.oilCoolDeep,
+      fg.x,
+      fg.y,
+      fg.w,
+      fg.h,
+      fgBg,
+      fgBorder,
+      overclockActive ? PALETTE.zxWhite : PALETTE.frenzyGold,
     );
 
-    // 10 crisp segmented heat bars across bottom half of gauge!
-    const segCount = 10;
+    // Warm orange -> blazing gold segmented frenzy bar along bottom half!
+    const segCount = isPortrait ? 18 : 14;
     const segGap = 2;
-    const segAreaX = og.x + 4;
-    const segAreaW = og.w - 8;
+    const segAreaX = fg.x + 4;
+    const segAreaW = fg.w - 8;
     const segW = Math.max(4, Math.floor((segAreaW - (segCount - 1) * segGap) / segCount));
-    const segY = og.y + og.h - 7;
+    const segY = fg.y + fg.h - 6;
     const segH = 4;
-    const filledSegs = oilLocked ? segCount : Math.ceil((oilHeat / 100) * segCount);
+    const fillRatio = overclockActive ? Math.max(0.08, Math.min(1, overclockTimer / 8)) : frenzyHeat / 100;
+    const filledSegs = Math.ceil(fillRatio * segCount);
+    const sweepIdx = Math.floor(this.time * 16) % segCount;
+
     for (let s = 0; s < segCount; s++) {
       const sx = segAreaX + s * (segW + segGap);
       if (s < filledSegs) {
-        const segCol =
-          s >= 8
-            ? dangerPulse
-              ? PALETTE.zxYellowLight
-              : PALETTE.oilDangerRed
-            : s >= 5
-              ? PALETTE.oilWarmAmber
-              : PALETTE.oilCoolCyan;
+        const frac = s / Math.max(1, segCount - 1);
+        const isSweep = s === sweepIdx && (overclockActive || frenzyHeat >= 35);
+        const segCol = overclockActive
+          ? isSweep || goldPulse
+            ? PALETTE.zxWhite
+            : PALETTE.frenzyGold
+          : isSweep
+            ? PALETTE.frenzyHotWhite
+            : lerpColor(PALETTE.frenzyOrange, PALETTE.frenzyGold, frac);
         ctx.fillStyle = segCol;
       } else {
-        ctx.fillStyle = '#18243D';
+        ctx.fillStyle = '#1D223B';
       }
       ctx.fillRect(sx, segY, segW, segH);
     }
 
-    const heatTitle = oilLocked
-      ? `🔥锁锅 ${oilLockTimer.toFixed(1)}s!`
-      : oilDanger
-        ? isPortrait
-          ? `🔥 油温过热危险! ${Math.round(oilHeat)}%`
-          : `🔥过热 ${Math.round(oilHeat)}%`
-        : isPortrait
-          ? `🔥 油温负荷 ${Math.round(oilHeat)}%`
-          : `油温 ${Math.round(oilHeat)}%`;
-    this.queueHdText(31, heatTitle, og.x + og.w / 2, og.y + 7.5, {
-      size: isPortrait ? 9.5 : 7.2,
-      minCssSize: 11.5,
-      maxLogicalHeight: 11,
-      maxWidth: og.w - 6,
-      color: oilDanger
-        ? dangerPulse
-          ? PALETTE.zxYellow
-          : PALETTE.oilDangerRed
-        : oilWarm
-          ? PALETTE.oilWarmAmber
-          : PALETTE.oilCoolCyan,
-      outlineColor: '#070A17',
-      outlineWidth: 2.0,
-      align: 'center',
-      baseline: 'middle',
-    });
-
-    // 2. Clickable Cool-Oil Button (`zones.coolOilBtn`, id: 'cool_oil')
-    const cb = zones.coolOilBtn;
-    const cbHover = this.hoverHitboxId === 'cool_oil';
-    const cbUrgent = oilDanger || oilLocked;
-    const cbHot = oilHeat >= 45 || oilLocked;
-
-    if (cbUrgent) {
-      ctx.fillStyle = rgba(dangerPulse ? PALETTE.zxYellow : PALETTE.oilCoolCyan, 0.28);
-      ctx.fillRect(cb.x - 1, cb.y - 1, cb.w + 2, cb.h + 2);
+    // Animated golden corner sparks on gauge during Overclock!
+    if (overclockActive) {
+      const sparkX = fg.x + 4 + Math.floor((this.time * 95) % Math.max(10, fg.w - 10));
+      ctx.fillStyle = PALETTE.zxWhite;
+      ctx.fillRect(sparkX, fg.y, 4, 2);
+      ctx.fillRect(fg.x + fg.w - 6, fg.y + (goldPulse ? 2 : 5), 2, 2);
     }
 
-    const cbFill = cbUrgent
-      ? dangerPulse
-        ? '#126985'
-        : '#0C4861'
-      : cbHot
-        ? '#104966'
-        : cbHover
-          ? '#1E3A5C'
-          : '#122238';
-    const cbBorder = cbHover
-      ? PALETTE.zxYellowLight
-      : cbUrgent
-        ? dangerPulse
-          ? PALETTE.zxYellow
-          : PALETTE.oilCoolCyan
-        : cbHot
-          ? PALETTE.oilCoolCyan
-          : '#3D6B8C';
+    const frenzyLabel = overclockActive
+      ? isPortrait
+        ? `⚡超频爆金 ${overclockTimer.toFixed(1)}s · 炸速&收益狂飙!`
+        : `⚡超频爆金 ${overclockTimer.toFixed(1)}s`
+      : isPortrait
+        ? `🔥 狂热升温槽 ${Math.round(frenzyHeat)}% · 满100%自动超频爆金!`
+        : `🔥 狂热升温槽 ${Math.round(frenzyHeat)}%`;
 
-    drawPixelBox(
-      ctx,
-      cb.x,
-      cb.y,
-      cb.w,
-      cb.h,
-      cbFill,
-      cbBorder,
-      cbHot ? PALETTE.zxYellowLight : PALETTE.iceMid,
-    );
-    drawOilCoolIcon(ctx, cb.x + 10, cb.y + cb.h / 2, cbUrgent, this.time);
-
-    const cbLabel = isPortrait
-      ? cbUrgent
-        ? '换油救急[C]'
-        : '换油降火[C]'
-      : '换油[C]';
-    this.queueHdText(31, cbLabel, cb.x + 16 + (cb.w - 18) / 2, cb.y + cb.h / 2, {
-      size: isPortrait ? 10 : 7.4,
+    this.queueHdText(31, frenzyLabel, fg.x + fg.w / 2, fg.y + 7.5, {
+      size: isPortrait ? 9.8 : 7.6,
       minCssSize: 12,
-      maxLogicalHeight: cb.h - 5,
-      maxWidth: cb.w - 18,
-      color: cbHot ? PALETTE.zxYellowLight : PALETTE.iceLight,
-      outlineColor: '#061826',
-      outlineWidth: 2.1,
+      maxLogicalHeight: 11,
+      maxWidth: fg.w - 8,
+      color: overclockActive
+        ? goldPulse
+          ? PALETTE.zxWhite
+          : PALETTE.frenzyGold
+        : isHot
+          ? PALETTE.frenzyHotWhite
+          : PALETTE.frenzyGold,
+      outlineColor: overclockActive ? '#361402' : '#090C1C',
+      outlineWidth: 2.2,
       align: 'center',
       baseline: 'middle',
     });
 
-    // 3. Individual Oil Vats (with >=75% glowing danger border + breaker auto-arm sparks)
+    // 2. Individual Oil Vats (glowing golden rim & sparks during ⚡超频爆金!)
     for (let i = 0; i < layout.fryerRects.length; i++) {
       const rect = layout.fryerRects[i];
       const slot = snapshot.fryers[i];
@@ -4436,8 +4687,6 @@ export class PixelRenderer {
             (r.phase === 'incoming' || r.phase === 'mischief'),
         );
         const armDipPhase =
-          !breakerTripped &&
-          !oilLocked &&
           autoArmLv >= 1 &&
           (snapshot.autoArmAnimTimer ?? 0) > 0 &&
           snapshot.autoArmTargetFryer === i
@@ -4456,154 +4705,9 @@ export class PixelRenderer {
           autoArmLv,
           armDipPhase,
           antiBurnActive,
-          oilHeat,
-          oilLocked,
-          breakerTripped,
+          overclockActive,
         );
       }
-    }
-
-    // 4. Black-Smoke Oil Lockout Veil & Crisp HD Alert Banner over Fryers (`oilLockTimer > 0`)
-    if (oilLocked && layout.fryerRects.length > 0) {
-      const first = layout.fryerRects[0];
-      const last = layout.fryerRects[layout.fryerRects.length - 1];
-      const lx = first.x;
-      const ly = first.y;
-      const lw = last.x + last.w - first.x;
-      const lh = first.h;
-
-      // Dark smoky veil + billowing pixel black-smoke clouds on Layer 1
-      ctx.fillStyle = rgba(PALETTE.oilSmokeDark, 0.68);
-      ctx.fillRect(lx, ly, lw, lh);
-      for (let c = 0; c < 10; c++) {
-        const cx = lx + 12 + ((c * 29 + Math.floor(this.time * 18)) % Math.max(16, lw - 24));
-        const cy = ly + lh - 14 - ((c * 19 + Math.floor(this.time * 26)) % Math.max(14, lh - 20));
-        const sz = 10 + (c % 3) * 5;
-        ctx.fillStyle = rgba(c % 2 === 0 ? '#120F12' : '#2E2528', 0.65);
-        ctx.fillRect(cx - Math.floor(sz / 2), cy - Math.floor(sz / 2), sz, sz);
-      }
-      // Pulsing danger frame around locked fryer block
-      drawPixelBox(
-        ctx,
-        lx,
-        ly,
-        lw,
-        lh,
-        'rgba(0,0,0,0)',
-        dangerPulse ? PALETTE.zxYellow : PALETTE.oilDangerRed,
-      );
-
-      // Crisp opaque HD alert banner on Layer 2 (`z = 48`) — repositioned clear of any active Fryer Rascal!
-      const fryerRascal = rascals.find(
-        (r) =>
-          r.active &&
-          r.targetStation === 'fryer' &&
-          (r.phase === 'incoming' || r.phase === 'mischief'),
-      );
-      let bw = Math.min(lw - 6, isPortrait ? 286 : 184);
-      let bh = isPortrait ? 26 : 30;
-      let bx = lx + (lw - bw) / 2;
-      let by = ly + (lh - bh) / 2;
-
-      if (fryerRascal) {
-        if (isPortrait) {
-          if (fryerRascal.targetFryerIndex === 2) {
-            bw = Math.min(224, lw - 120);
-            bh = 24;
-            bx = lx + 4;
-            by = ly + (lh - bh) / 2;
-          } else if (fryerRascal.targetFryerIndex === 0) {
-            bw = Math.min(224, lw - 120);
-            bh = 24;
-            bx = lx + lw - bw - 4;
-            by = ly + (lh - bh) / 2;
-          } else {
-            // Center fryer occupied: dock compact strip cleanly below Rascal feet (`y: 444..459`)!
-            bw = Math.min(lw - 8, 286);
-            bh = 15;
-            bx = lx + (lw - bw) / 2;
-            by = ly + lh - bh - 1;
-          }
-        } else {
-          // Landscape: dock compact 2-line lockout strip cleanly at bottom of fryers (`y: 325..351`, below Rascal `y <= 321`)!
-          bw = Math.min(lw - 4, 184);
-          bh = 26;
-          bx = lx + (lw - bw) / 2;
-          by = ly + lh - bh - 2;
-        }
-      }
-
-      this.queueHdDraw(48, (hdCtx, metrics) => {
-        drawHdBox(
-          hdCtx,
-          bx,
-          by,
-          bw,
-          bh,
-          metrics,
-          rgba('#2B070E', 0.96),
-          dangerPulse ? PALETTE.zxYellow : PALETTE.oilDangerRed,
-          PALETTE.oilDangerRed,
-          1.3,
-        );
-        if (isPortrait) {
-          drawHdText(
-            hdCtx,
-            `🔥黑烟锁锅 ${oilLockTimer.toFixed(1)}s · 点[C]换油!`,
-            bx + bw / 2,
-            by + bh / 2,
-            metrics,
-            {
-              size: bh <= 18 ? 9.5 : 10.5,
-              minCssSize: 12,
-              maxLogicalHeight: bh - 4,
-              maxWidth: bw - 10,
-              color: dangerPulse ? PALETTE.zxYellowLight : PALETTE.zxWhite,
-              outlineColor: '#120205',
-              outlineWidth: 2.3,
-              align: 'center',
-              baseline: 'middle',
-            },
-          );
-        } else {
-          drawHdText(
-            hdCtx,
-            `🔥黑烟锁锅 ${oilLockTimer.toFixed(1)}s`,
-            bx + bw / 2,
-            by + bh * 0.32,
-            metrics,
-            {
-              size: 8.2,
-              minCssSize: 12.5,
-              maxLogicalHeight: bh * 0.44,
-              maxWidth: bw - 10,
-              color: dangerPulse ? PALETTE.zxYellow : PALETTE.oilDangerRed,
-              outlineColor: '#120205',
-              outlineWidth: 2.4,
-              align: 'center',
-              baseline: 'middle',
-            },
-          );
-          drawHdText(
-            hdCtx,
-            '点上方 🧊换油 [C] 立刻解锁!',
-            bx + bw / 2,
-            by + bh * 0.72,
-            metrics,
-            {
-              size: 7.3,
-              minCssSize: 11.5,
-              maxLogicalHeight: bh * 0.4,
-              maxWidth: bw - 10,
-              color: PALETTE.oilCoolCyan,
-              outlineColor: '#061521',
-              outlineWidth: 2.0,
-              align: 'center',
-              baseline: 'middle',
-            },
-          );
-        }
-      });
     }
   }
 
@@ -4647,28 +4751,25 @@ export class PixelRenderer {
     autoArmLv: number,
     armDipPhase: number,
     antiBurnActive: boolean,
-    oilHeat: number,
-    oilLocked: boolean,
-    breakerTripped: boolean,
+    overclockActive: boolean,
   ): void {
     const isPerfect = slot.food !== null && slot.quality === 'perfect';
     const isGood = slot.food !== null && slot.quality === 'good';
     const isBurnt = slot.food !== null && slot.quality === 'burnt';
     const isOver = slot.food !== null && slot.quality === 'overcooked';
     const hasChainFlash = Boolean(slot.chainFlash && slot.chainFlash > 0);
-    const oilDanger = oilHeat >= 75 || oilLocked;
     const pulse = Math.floor(this.time * 10) % 2 === 0;
 
-    // Glowing red danger pulse halo around fryer vat when oilHeat >= 75!
-    if (oilDanger) {
-      ctx.fillStyle = rgba(PALETTE.oilDangerRed, pulse ? 0.34 : 0.16);
+    // Radiant golden aura around fryer vat during ⚡超频爆金!
+    if (overclockActive) {
+      ctx.fillStyle = rgba(pulse ? PALETTE.frenzyHotWhite : PALETTE.frenzyGold, pulse ? 0.34 : 0.2);
       ctx.fillRect(rect.x - 1, rect.y - 1, rect.w + 2, rect.h + 2);
     }
 
-    const frameBorder = oilDanger
+    const frameBorder = overclockActive
       ? pulse
-        ? PALETTE.oilDangerRed
-        : PALETTE.zxYellow
+        ? PALETTE.zxWhite
+        : PALETTE.frenzyGold
       : hasChainFlash
         ? pulse
           ? PALETTE.zxWhite
@@ -4697,19 +4798,19 @@ export class PixelRenderer {
       rect.y,
       rect.w,
       rect.h,
-      oilDanger ? '#291016' : hasChainFlash ? '#361B0A' : PALETTE.uiPanel,
+      overclockActive ? '#2E1B07' : hasChainFlash ? '#361B0A' : PALETTE.uiPanel,
       frameBorder,
-      oilDanger
-        ? PALETTE.oilDangerRed
-        : thermoLv >= 1 || hasChainFlash
-          ? PALETTE.zxYellowLight
-          : PALETTE.steelMid,
+      overclockActive || thermoLv >= 1 || hasChainFlash
+        ? PALETTE.zxYellowLight
+        : PALETTE.steelMid,
     );
 
     const fryerKeys = ['A', 'S', 'D'] as const;
     const fKey = fryerKeys[index] ?? String(index + 1);
     const statusText = !slot.food
-      ? `空锅[${fKey}]`
+      ? overclockActive
+        ? `⚡超频[${fKey}]`
+        : `空锅[${fKey}]`
       : isPerfect
         ? '★金脆!'
         : isGood
@@ -4720,9 +4821,13 @@ export class PixelRenderer {
               : '糊了!'
             : isOver
               ? '快糊!'
-              : '猛炸中';
+              : overclockActive
+                ? '⚡疾炸中'
+                : '猛炸中';
     const statusCol = !slot.food
-      ? PALETTE.uiMuted
+      ? overclockActive
+        ? PALETTE.frenzyGold
+        : PALETTE.uiMuted
       : isPerfect
         ? PALETTE.zxYellow
         : isGood
@@ -4733,19 +4838,19 @@ export class PixelRenderer {
               : PALETTE.zxRedLight
             : isOver
               ? PALETTE.patienceAmber
-              : PALETTE.neonCyan;
+              : overclockActive
+                ? PALETTE.frenzyHotWhite
+                : PALETTE.neonCyan;
 
-    if (!oilLocked) {
-      this.queueHdText(30, statusText, rect.x + rect.w / 2, rect.y + 8, {
-        size: 7.5,
-        minCssSize: 12.5,
-        maxLogicalHeight: 11,
-        maxWidth: rect.w - 6,
-        color: statusCol,
-        align: 'center',
-        baseline: 'middle',
-      });
-    }
+    this.queueHdText(30, statusText, rect.x + rect.w / 2, rect.y + 8, {
+      size: 7.5,
+      minCssSize: 12.5,
+      maxLogicalHeight: 11,
+      maxWidth: rect.w - 6,
+      color: statusCol,
+      align: 'center',
+      baseline: 'middle',
+    });
 
     // Golden Crisp Timing Bar
     const barX = rect.x + 4;
@@ -4770,58 +4875,65 @@ export class PixelRenderer {
     const vatW = rect.w - 8;
     const vatH = Math.max(24, rect.h - (vatY - rect.y) - 16);
 
-    if (powerDim || hasChainFlash || oilDanger) {
+    if (powerDim || hasChainFlash || overclockActive) {
       ctx.fillStyle = rgba(
-        oilDanger ? PALETTE.oilDangerRed : hasChainFlash ? PALETTE.ultGold : PALETTE.oilBright,
-        oilDanger ? (pulse ? 0.32 : 0.14) : hasChainFlash ? 0.28 : 0.16,
+        overclockActive ? PALETTE.frenzyGold : hasChainFlash ? PALETTE.ultGold : PALETTE.oilBright,
+        overclockActive ? (pulse ? 0.34 : 0.2) : hasChainFlash ? 0.28 : 0.16,
       );
       ctx.fillRect(vatX - 2, vatY - 2, vatW + 4, vatH + 4);
     }
 
-    const basketRim = oilDanger
+    const basketRim = overclockActive
       ? pulse
-        ? PALETTE.oilDangerRed
-        : PALETTE.zxYellow
+        ? PALETTE.zxWhite
+        : PALETTE.frenzyGold
       : thermoLv >= 1
         ? PALETTE.zxYellow
         : PALETTE.steelBright;
     drawPixelBox(ctx, vatX, vatY, vatW, vatH, PALETTE.oilDeep, basketRim, PALETTE.oilMid);
 
-    const oilCol = oilLocked
-      ? '#38251B'
-      : isBurnt
-        ? hasPhoenix
-          ? '#7A270B'
-          : '#5E2E14'
+    // Dancing golden sparks along the fryer rim during Overclock!
+    if (overclockActive) {
+      const sparkStep = Math.floor(this.time * 16 + index * 5) % 4;
+      ctx.fillStyle = sparkStep % 2 === 0 ? PALETTE.zxWhite : PALETTE.frenzyGold;
+      ctx.fillRect(vatX + 2 + sparkStep * Math.floor((vatW - 8) / 4), vatY - 1, 3, 2);
+      ctx.fillRect(vatX + vatW - 5 - sparkStep * Math.floor((vatW - 8) / 4), vatY + vatH - 1, 3, 2);
+    }
+
+    const oilCol = isBurnt
+      ? hasPhoenix
+        ? '#7A270B'
+        : '#5E2E14'
+      : overclockActive
+        ? '#FFD93B'
         : slot.food
-          ? oilDanger
-            ? '#FF8E24'
-            : PALETTE.oilBright
+          ? PALETTE.oilBright
           : PALETTE.oilMid;
     ctx.fillStyle = oilCol;
     ctx.fillRect(vatX + 2, vatY + 2, vatW - 4, vatH - 4);
-    ctx.fillStyle = oilDanger ? '#A8320D' : PALETTE.oilMid;
+    ctx.fillStyle = overclockActive ? PALETTE.frenzyOrange : PALETTE.oilMid;
     ctx.fillRect(vatX + 2, vatY + vatH - 7, vatW - 4, 5);
 
-    // Animated sizzling bubbles
-    const bubbleCount = oilDanger ? 9 : slot.food ? 7 : 3;
+    // Animated sizzling golden oil bubbles
+    const bubbleCount = overclockActive ? 9 : slot.food ? 7 : 3;
     for (let b = 0; b < bubbleCount; b++) {
       const seed = b * 17 + index * 31;
       const bx =
         vatX +
         4 +
-        ((seed * 13 + Math.floor(this.time * (slot.food || oilDanger ? 18 : 6))) % Math.max(4, vatW - 10));
+        ((seed * 13 + Math.floor(this.time * (slot.food || overclockActive ? 20 : 6))) %
+          Math.max(4, vatW - 10));
       const by =
         vatY +
         4 +
-        ((seed * 7 + Math.floor(this.time * (slot.food || oilDanger ? 24 : 9) + b * 5)) %
+        ((seed * 7 + Math.floor(this.time * (slot.food || overclockActive ? 26 : 9) + b * 5)) %
           Math.max(4, vatH - 10));
-      ctx.fillStyle = oilDanger && b % 3 === 0 ? PALETTE.oilDangerRed : b % 2 === 0 ? PALETTE.oilHighlight : PALETTE.zxWhite;
-      ctx.fillRect(bx, by, slot.food && b % 3 === 0 ? 3 : 2, 2);
+      ctx.fillStyle = b % 2 === 0 ? PALETTE.oilHighlight : PALETTE.zxWhite;
+      ctx.fillRect(bx, by, (slot.food || overclockActive) && b % 3 === 0 ? 3 : 2, 2);
     }
 
-    // Glowing red power LED indicator on fryer rim
-    ctx.fillStyle = slot.food || oilDanger ? '#FF3838' : '#731818';
+    // Glowing power LED indicator on fryer rim
+    ctx.fillStyle = overclockActive ? PALETTE.frenzyGold : slot.food ? '#FF3838' : '#731818';
     ctx.fillRect(vatX + vatW - 5, vatY + 2, 3, 2);
 
     // Frying Food Pixel Sprite inside oil vat!
@@ -4837,7 +4949,7 @@ export class PixelRenderer {
         {
           quality: slot.quality,
           scale: foodScale,
-          sparkleTime: isPerfect || (isBurnt && hasPhoenix) ? this.time : 0,
+          sparkleTime: isPerfect || overclockActive || (isBurnt && hasPhoenix) ? this.time : 0,
           phoenixCrisp: isBurnt && hasPhoenix,
         },
       );
@@ -4848,29 +4960,13 @@ export class PixelRenderer {
       }
     }
 
-    // v3/v4 Articulated Auto-Fryer Robotic Claw (crackles with sparks + ⚡停摆! when breaker tripped!)
+    // Articulated Auto-Fryer Robotic Claw
     if (autoArmLv >= 1) {
-      drawAutoFryerArmSprite(ctx, vatX + vatW / 2, vatY - 1, armDipPhase, autoArmLv >= 2);
-      if (breakerTripped) {
-        drawElectricSparks(ctx, vatX + vatW / 2 - 12, vatY - 4, 24, 16, this.time, index + 2);
-        if (index === 0 && !oilLocked) {
-          this.queueHdText(47, '⚡停摆!', vatX + vatW / 2, vatY + 8, {
-            size: 7.5,
-            minCssSize: 11.5,
-            maxLogicalHeight: 11,
-            maxWidth: vatW - 4,
-            color: PALETTE.breakerHazardYellow,
-            outlineColor: '#0A0B14',
-            outlineWidth: 2.2,
-            align: 'center',
-            baseline: 'middle',
-          });
-        }
-      }
+      drawAutoFryerArmSprite(ctx, vatX + vatW / 2, vatY - 1, armDipPhase, autoArmLv >= 2 || overclockActive);
     }
 
-    // Bottom action prompt pill (suppress if rascal currently overlaps this fryer or oil is locked)
-    if (rascalHere || oilLocked) return;
+    // Bottom action prompt pill (suppress if rascal currently overlaps this fryer)
+    if (rascalHere) return;
     const footerY = rect.y + rect.h - 14;
     if (isPerfect) {
       ctx.fillStyle = pulse ? PALETTE.zxYellow : PALETTE.neonGold;
@@ -4925,12 +5021,14 @@ export class PixelRenderer {
       this.queueHdText(
         30,
         slot.food
-          ? '热炸中…'
+          ? overclockActive
+            ? '⚡超频热炸…'
+            : '热炸中…'
           : autoArmLv >= 1
-            ? breakerTripped
-              ? '⚡臂停摆'
-              : '🦾自动臂就绪'
-            : '待下锅',
+            ? '🦾自动臂就绪'
+            : overclockActive
+              ? '⚡爆金待下锅'
+              : '待下锅',
         rect.x + rect.w / 2,
         footerY + 6,
         {
@@ -4938,8 +5036,8 @@ export class PixelRenderer {
           minCssSize: 11.5,
           maxLogicalHeight: 10.5,
           maxWidth: rect.w - 8,
-          color: breakerTripped
-            ? PALETTE.breakerHazardYellow
+          color: overclockActive
+            ? PALETTE.frenzyGold
             : autoArmLv >= 1 && !slot.food
               ? PALETTE.armJoint
               : PALETTE.uiMuted,
@@ -5718,11 +5816,17 @@ export class PixelRenderer {
           ctx.fillRect(rx + 4, ry + rh - 6, Math.round((rw - 8) * frac), 4);
         }
 
-        // High-visibility pulsing HD target badge on Layer 2 (`z = 62`), de-stacked cleanly!
+        // High-visibility pulsing HD target badge on Layer 2 (`z = 62`), strictly clear of chainBar & de-stacked!
         const tagW = 114;
         const tagH = 17;
         const tagX = Math.max(4, Math.min(layout.width - tagW - 4, cx - tagW / 2));
         let tagY = Math.max(44, ry - 19);
+        const hitsChainBar =
+          tagY < zones.chainBar.y + zones.chainBar.h + 2 &&
+          tagY + tagH > zones.chainBar.y - 2;
+        if (hitsChainBar) {
+          tagY = Math.min(layout.height - tagH - 4, ry + rh + 2);
+        }
         for (const prevTag of placedTags) {
           const overlaps =
             tagX < prevTag.x + prevTag.w + 2 &&
@@ -5776,197 +5880,7 @@ export class PixelRenderer {
   }
 
   /**
-   * ⚡ Hardcore Event 1: Interactive Electric Breaker Panel Overlay (`id: 'repair_breaker'`).
-   * Draws subtle glow on Layer 1 AND full opaque HD steel cabinet, hazard caution stripes,
-   * mechanical flip lever, targeting corners, readout & 4 progress pips on Layer 2 (`z = 63..64`)
-   * so ZERO underlying Layer-2 station labels (`烤肠·冰饮`, `酸梅`, `甘梅`, etc.) ever bleed through!
-   */
-  private drawCircuitBreakerOverlay(
-    ctx: CanvasRenderingContext2D,
-    rect: Rect,
-    cb: CircuitBreakerState,
-  ): void {
-    const clicksNeeded = Math.max(1, cb.clicksNeeded || 4);
-    const clicksDone = Math.max(0, Math.min(clicksNeeded, cb.clicksDone || 0));
-    const hovered = this.hoverHitboxId === 'repair_breaker';
-    const pulse = Math.floor(this.time * 12) % 2 === 0;
-    const urgent = cb.remaining <= 2.5;
-    const flash = hovered || cb.flashTimer > 0;
-    const frac = Math.max(0, Math.min(1, clicksDone / clicksNeeded));
-
-    // Layer 1 backing glow & sparks (keeps Layer 1 ambient consistency)
-    drawCircuitBreakerPanelSprite(
-      ctx,
-      rect.x,
-      rect.y,
-      rect.w,
-      rect.h,
-      clicksDone,
-      clicksNeeded,
-      this.time,
-      flash ? 1 : 0,
-    );
-
-    // Layer 2 (`z = 63`) FULL OPAQUE HD CABINET + HAZARD STRIPES + SWITCH LEVER
-    // Completely occludes all z=20..40 station text underneath `zones.breakerOverlay`!
-    this.queueHdDraw(63, (hdCtx, metrics) => {
-      const sx = metrics.scaleX;
-      const sy = metrics.scaleY;
-      const x = Math.round((rect.x + metrics.shakeX) * sx);
-      const y = Math.round((rect.y + metrics.shakeY) * sy);
-      const w = Math.round(rect.w * sx);
-      const h = Math.round(rect.h * sy);
-      const bw = Math.max(2, Math.round(2 * metrics.scale));
-
-      // Pulsing outer electric danger glow + dark drop shadow
-      hdCtx.fillStyle = rgba(
-        flash ? PALETTE.zxWhite : pulse ? PALETTE.breakerHazardYellow : PALETTE.breakerSparkCyan,
-        flash ? 0.42 : 0.24,
-      );
-      hdCtx.fillRect(x - bw * 2, y - bw * 2, w + bw * 4, h + bw * 4);
-
-      // 100% OPAQUE heavy steel cabinet backing (occludes every pixel of underlying text!)
-      hdCtx.fillStyle = '#070A17';
-      hdCtx.fillRect(x - bw, y - bw, w + bw * 2, h + bw * 2);
-
-      const frameCol = flash
-        ? PALETTE.zxWhite
-        : pulse
-          ? PALETTE.breakerHazardYellow
-          : PALETTE.breakerDangerRed;
-      hdCtx.fillStyle = frameCol;
-      hdCtx.fillRect(x, y, w, h);
-
-      hdCtx.fillStyle = PALETTE.breakerPanelBg;
-      hdCtx.fillRect(x + bw, y + bw, w - bw * 2, h - bw * 2);
-
-      // Top & bottom animated yellow-black hazard caution stripes
-      const stripeH = Math.max(3, Math.round(3.5 * sy));
-      const stripeW = Math.max(6, Math.round(8 * sx));
-      const shift = Math.floor((this.time * 24 * sx) % (stripeW * 2));
-      const innerLeft = x + bw;
-      const innerRight = x + w - bw;
-      for (let px = innerLeft; px < innerRight; px += stripeW) {
-        const idx = Math.floor((px + shift) / stripeW);
-        const segW = Math.min(stripeW, innerRight - px);
-        hdCtx.fillStyle = idx % 2 === 0 ? PALETTE.breakerHazardYellow : '#151822';
-        hdCtx.fillRect(px, y + bw, segW, stripeH);
-        hdCtx.fillRect(px, y + h - bw - stripeH, segW, stripeH);
-      }
-
-      // Left chunky mechanical breaker switch housing & progressive flip lever
-      const lx = Math.round((rect.x + 6 + metrics.shakeX) * sx);
-      const ly = Math.round((rect.y + 8 + metrics.shakeY) * sy);
-      const lw = Math.max(12, Math.round(18 * sx));
-      const lh = Math.max(18, Math.round((rect.h - 16) * sy));
-      const pad = Math.max(1, Math.round(1.5 * metrics.scale));
-
-      hdCtx.fillStyle = '#080C18';
-      hdCtx.fillRect(lx, ly, lw, lh);
-      hdCtx.fillStyle = PALETTE.steelMid;
-      hdCtx.fillRect(lx + pad, ly + pad, lw - pad * 2, lh - pad * 2);
-      hdCtx.fillStyle = '#0B1020';
-      hdCtx.fillRect(lx + pad * 3, ly + pad * 2, lw - pad * 6, lh - pad * 4);
-
-      const knobH = Math.max(6, Math.round(8 * sy));
-      const travel = Math.max(2, lh - pad * 4 - knobH);
-      const knobY = Math.round(ly + pad * 2 + travel * (1 - frac));
-      hdCtx.fillStyle = frac >= 0.75 ? PALETTE.neonGreen : PALETTE.breakerDangerRed;
-      hdCtx.fillRect(lx + pad * 2, knobY, lw - pad * 4, knobH);
-      hdCtx.fillStyle = PALETTE.zxWhite;
-      hdCtx.fillRect(lx + pad * 3, knobY + pad, lw - pad * 6, Math.max(1, Math.round(1.5 * sy)));
-
-      // Crisp animated L-shaped targeting corner brackets
-      const brLen = Math.max(8, Math.round(11 * metrics.scale));
-      const brThick = Math.max(2, Math.round(2 * metrics.scale));
-      hdCtx.fillStyle = pulse ? PALETTE.breakerHazardYellow : PALETTE.breakerSparkCyan;
-      hdCtx.fillRect(x - brThick, y - brThick, brLen, brThick);
-      hdCtx.fillRect(x - brThick, y - brThick, brThick, brLen);
-      hdCtx.fillRect(x + w + brThick - brLen, y - brThick, brLen, brThick);
-      hdCtx.fillRect(x + w, y - brThick, brThick, brLen);
-      hdCtx.fillRect(x - brThick, y + h, brLen, brThick);
-      hdCtx.fillRect(x - brThick, y + h + brThick - brLen, brThick, brLen);
-      hdCtx.fillRect(x + w + brThick - brLen, y + h, brLen, brThick);
-      hdCtx.fillRect(x + w, y + h + brThick - brLen, brThick, brLen);
-    });
-
-    // Layer 2 (`z = 64`) crisp HD labels + 4 segmented progress pips
-    const textLeft = rect.x + 28;
-    const textW = rect.w - 33;
-    const textCx = textLeft + textW / 2;
-
-    this.queueHdDraw(64, (hdCtx, metrics) => {
-      // Top warning + countdown row
-      drawHdText(
-        hdCtx,
-        `⚡电路跳闸! ${Math.max(0, cb.remaining).toFixed(1)}s`,
-        textCx,
-        rect.y + 13,
-        metrics,
-        {
-          size: 8.5,
-          minCssSize: 12.5,
-          maxLogicalHeight: 12,
-          maxWidth: textW - 2,
-          color: urgent && pulse ? PALETTE.breakerDangerRed : PALETTE.breakerHazardYellow,
-          outlineColor: '#070914',
-          outlineWidth: 2.5,
-          align: 'center',
-          baseline: 'middle',
-        },
-      );
-
-      // Middle CTA row
-      drawHdText(
-        hdCtx,
-        `连点抢修 (${clicksDone}/${clicksNeeded}) [V]`,
-        textCx,
-        rect.y + 25.5,
-        metrics,
-        {
-          size: 8.2,
-          minCssSize: 12.5,
-          maxLogicalHeight: 12,
-          maxWidth: textW - 2,
-          color: hovered || pulse ? PALETTE.zxWhite : PALETTE.breakerSparkCyan,
-          outlineColor: '#070914',
-          outlineWidth: 2.4,
-          align: 'center',
-          baseline: 'middle',
-        },
-      );
-
-      // Bottom 4 crisp segmented progress pips
-      const pipGap = 4;
-      const pipAreaW = textW - 6;
-      const pipW = Math.max(10, Math.floor((pipAreaW - (clicksNeeded - 1) * pipGap) / clicksNeeded));
-      const totalPipsW = clicksNeeded * pipW + (clicksNeeded - 1) * pipGap;
-      const pipStartX = textCx - totalPipsW / 2;
-      const pipY = rect.y + rect.h - 12.5;
-      const pipH = 6;
-
-      for (let p = 0; p < clicksNeeded; p++) {
-        const px = Math.round((pipStartX + p * (pipW + pipGap) + metrics.shakeX) * metrics.scaleX);
-        const py = Math.round((pipY + metrics.shakeY) * metrics.scaleY);
-        const pw = Math.max(6, Math.round(pipW * metrics.scaleX));
-        const ph = Math.max(4, Math.round(pipH * metrics.scaleY));
-        const done = p < clicksDone;
-
-        hdCtx.fillStyle = done
-          ? PALETTE.neonGreen
-          : p === clicksDone && pulse
-            ? rgba(PALETTE.breakerHazardYellow, 0.45)
-            : '#0C1224';
-        hdCtx.fillRect(px, py, pw, ph);
-        hdCtx.strokeStyle = done ? PALETTE.zxWhite : PALETTE.breakerHazardYellow;
-        hdCtx.lineWidth = Math.max(1, metrics.dpr);
-        hdCtx.strokeRect(px + 0.5, py + 0.5, pw - 1, ph - 1);
-      }
-    });
-  }
-
-  /**
-   * 🕵️ Hardcore Event 2: Midnight Food-Safety Inspection Audit official badge (`z = 44`).
+   * 🕵️ Midnight Food-Safety Inspection Audit official badge (`z = 44`).
    * Cleanly tucks above Boss Bar / Event Banner if active so it NEVER overlaps customers!
    */
   private queueInspectionBadge(
@@ -5983,8 +5897,8 @@ export class PixelRenderer {
 
     const bx = tuckAboveBar ? (isPortrait ? 14 : 152) : baseRect.x;
     const bw = tuckAboveBar ? (isPortrait ? 332 : 336) : baseRect.w;
-    const by = tuckAboveBar ? (isPortrait ? 78 : 59) : baseRect.y;
-    const bh = tuckAboveBar ? 15 : baseRect.h;
+    const by = tuckAboveBar ? (isPortrait ? 75 : 56) : baseRect.y;
+    const bh = tuckAboveBar ? 14 : baseRect.h;
 
     const bg = hasStrikes
       ? pulse
@@ -5998,8 +5912,8 @@ export class PixelRenderer {
       : PALETTE.auditGold;
 
     const text = hasStrikes
-      ? `🚨 食安突击考 ${rem}s · 违章 ${inspection.strikes}/${maxStrikes}${inspection.fineTotal > 0 ? ` (-¥${inspection.fineTotal})` : ''}`
-      : `🕵️ 食安突击考 ${rem}s · 违章 0/${maxStrikes} · 0失误奖¥95`;
+      ? `🚨 食安突击考 ${rem}s · 违章 ${inspection.strikes}/${maxStrikes}${inspection.fineTotal > 0 ? ` (-${formatCNMoney(inspection.fineTotal, true)})` : ''}`
+      : `🕵️ 食安突击考 ${rem}s · 违章 0/${maxStrikes} · 0失误奖${formatCNMoney(95, true)}`;
 
     this.queueHdDraw(44, (hdCtx, metrics) => {
       drawHdBox(
@@ -6033,7 +5947,7 @@ export class PixelRenderer {
   }
 
   // ==========================================================================
-  // 8. BOSS BATTLE HD PROGRESS BAR, PHASE-2 ENRAGE & DRAMATIC CUT-INS
+  // 8. BOSS BATTLE 2-ROW RULE-REWRITE BAR, PHASE-2 ENRAGE & DRAMATIC CUT-INS
   // ==========================================================================
 
   private queueBossProgressBar(bar: Rect, boss: BossState, snapshot: HudSnapshot): void {
@@ -6064,10 +5978,15 @@ export class PixelRenderer {
       ? pulse
         ? rgba('#360814', 0.97)
         : rgba(PALETTE.enrageDark, 0.97)
-      : rgba('#111229', 0.96);
+      : rgba('#111229', 0.97);
+
+    // Compact legible Boss Rule Pill text (full ruleTitle on Landscape, crisp compact summary on Portrait!)
+    const rulePillText = isPortrait
+      ? BOSS_COMPACT_RULES[boss.id]
+      : boss.ruleTitle || BOSS_COMPACT_RULES[boss.id];
 
     this.queueHdDraw(40, (ctx, metrics) => {
-      // Crisp dark metallic frame (or pulsing crimson-gold enraged frame in Phase 2!)
+      // Full opaque 2-row Boss frame
       drawHdBox(
         ctx,
         bar.x,
@@ -6081,41 +6000,36 @@ export class PixelRenderer {
         isPhase2 ? 1.4 : 1.1,
       );
 
-      const leftW = isPortrait ? 116 : 190;
-      const rightW = isPortrait ? 104 : 162;
-      const gaugeX = bar.x + leftW + 4;
-      const gaugeW = Math.max(58, bar.w - leftW - rightW - 10);
-      const gaugeY = bar.y + 3;
-      const gaugeH = bar.h - 6;
+      // Row 1 (top half): Boss Name + Chinese Money Progress Bar + Live Mechanic
+      const topRowH = isPortrait ? 14 : 13;
+      const topCy = bar.y + topRowH * 0.5 + 0.5;
+      const leftW = isPortrait ? 98 : 168;
+      const rightW = isPortrait ? 96 : 154;
+      const gaugeX = bar.x + leftW + 3;
+      const gaugeW = Math.max(66, bar.w - leftW - rightW - 8);
+      const gaugeY = bar.y + 2;
+      const gaugeH = topRowH - 3;
 
-      // Left: Boss Icon & Name + pulsing 🔥二阶段狂暴! badge when Phase 2!
       const exTag = boss.empoweredTier > 0 ? ' EX' : '';
-      const phase2Tag = isPhase2 ? (isPortrait ? ' 🔥狂暴!' : ' 🔥二阶段狂暴!') : '';
-      drawHdText(
-        ctx,
-        `${icon} ${boss.name}${exTag}${phase2Tag}`,
-        bar.x + 5,
-        bar.y + bar.h / 2,
-        metrics,
-        {
-          size: isPortrait ? 10 : 7.8,
-          minCssSize: 12,
-          maxLogicalHeight: bar.h - 4,
-          maxWidth: leftW - 6,
-          color: boss.defeated
-            ? PALETTE.zxYellow
-            : isPhase2
-              ? pulse
-                ? PALETTE.enrageGold
-                : '#FF8AA0'
-              : def.accent,
-          outlineColor: isPhase2 ? '#1F0309' : '#070812',
-          outlineWidth: 2.3,
-          baseline: 'middle',
-        },
-      );
+      const phase2Tag = isPhase2 ? ' 🔥狂暴!' : '';
+      drawHdText(ctx, `${icon} ${boss.name}${exTag}${phase2Tag}`, bar.x + 4, topCy, metrics, {
+        size: isPortrait ? 9.5 : 7.6,
+        minCssSize: 11.5,
+        maxLogicalHeight: topRowH - 2,
+        maxWidth: leftW - 4,
+        color: boss.defeated
+          ? PALETTE.zxYellow
+          : isPhase2
+            ? pulse
+              ? PALETTE.enrageGold
+              : '#FF8AA0'
+            : def.accent,
+        outlineColor: isPhase2 ? '#1F0309' : '#070812',
+        outlineWidth: 2.2,
+        baseline: 'middle',
+      });
 
-      // Center: Smooth vivid HD progress bar (blazing crimson-gold in Phase 2!)
+      // Vivid HD Progress Bar with Chinese Big Numbers (`¥1.85万 / ¥2.5万`)
       const px = Math.round((gaugeX + metrics.shakeX) * metrics.scaleX);
       const py = Math.round((gaugeY + metrics.shakeY) * metrics.scaleY);
       const pw = Math.max(8, Math.round(gaugeW * metrics.scaleX));
@@ -6138,7 +6052,6 @@ export class PixelRenderer {
                 : PALETTE.bossStudentCyan
               : def.color;
         ctx.fillRect(px, py, fillW, ph);
-        // Glossy top highlight strip
         ctx.fillStyle = rgba(isPhase2 ? PALETTE.enrageGold : PALETTE.zxWhite, 0.42);
         ctx.fillRect(px, py, fillW, Math.max(1, Math.round(ph * 0.34)));
       }
@@ -6149,25 +6062,37 @@ export class PixelRenderer {
 
       const progressLabel = boss.defeated
         ? '★ BOSS 击破! ★'
-        : `${formatBossProgress(Math.min(boss.target, boss.progress))} / ${boss.target}`;
-      drawHdText(ctx, progressLabel, gaugeX + gaugeW / 2, bar.y + bar.h / 2, metrics, {
-        size: isPortrait ? 10 : 7.8,
-        minCssSize: 12,
+        : `${formatCNMoney(Math.min(boss.target, boss.progress), true)} / ${formatCNMoney(boss.target, true)}`;
+      drawHdText(ctx, progressLabel, gaugeX + gaugeW / 2, topCy, metrics, {
+        size: isPortrait ? 9.5 : 7.6,
+        minCssSize: 11.5,
         maxLogicalHeight: gaugeH,
         maxWidth: gaugeW - 6,
         color: boss.defeated ? '#1C0D02' : PALETTE.zxWhite,
         outlineColor: boss.defeated ? false : '#060814',
-        outlineWidth: 2.2,
+        outlineWidth: 2.1,
         align: 'center',
         baseline: 'middle',
         mono: !boss.defeated,
       });
 
-      // Right: Boss-specific live mechanic + Phase-2 Enrage indicator
+      // Right: Boss-specific live mechanic indicator (or celebratory defeated trophy!)
       const rx = bar.x + bar.w - rightW - 3;
       const rCx = rx + rightW / 2;
 
-      if (boss.id === 'college_horde') {
+      if (boss.defeated) {
+        drawHdText(ctx, '🏆 已击破!', rCx, topCy, metrics, {
+          size: isPortrait ? 9.5 : 7.8,
+          minCssSize: 11.5,
+          maxLogicalHeight: topRowH - 2,
+          maxWidth: rightW - 4,
+          color: PALETTE.zxYellow,
+          outlineColor: '#2B1402',
+          outlineWidth: 2.2,
+          align: 'center',
+          baseline: 'middle',
+        });
+      } else if (boss.id === 'college_horde') {
         if (isPhase2 && (boss.phase2Timer ?? 0) > 0 && boss.dormPartyFlash <= 0) {
           drawHdText(
             ctx,
@@ -6175,12 +6100,12 @@ export class PixelRenderer {
               ? `🔥连单 ${Math.ceil(boss.phase2Timer)}s`
               : `🔥狂暴连单潮 ${Math.ceil(boss.phase2Timer)}s`,
             rCx,
-            bar.y + bar.h / 2,
+            topCy,
             metrics,
             {
-              size: isPortrait ? 9.8 : 7.8,
-              minCssSize: 12,
-              maxLogicalHeight: bar.h - 4,
+              size: isPortrait ? 9.2 : 7.5,
+              minCssSize: 11.5,
+              maxLogicalHeight: topRowH - 2,
               maxWidth: rightW - 4,
               color: pulse ? PALETTE.enrageGold : PALETTE.zxWhite,
               align: 'center',
@@ -6194,10 +6119,10 @@ export class PixelRenderer {
               : Math.floor(this.time * 12) % 3 === 1
                 ? PALETTE.bossStudentCyan
                 : PALETTE.neonPink;
-          drawHdText(ctx, '★ 宿舍团建狂欢!', rCx, bar.y + bar.h / 2, metrics, {
-            size: isPortrait ? 10 : 7.8,
-            minCssSize: 12,
-            maxLogicalHeight: bar.h - 4,
+          drawHdText(ctx, '★ 宿舍团建狂欢!', rCx, topCy, metrics, {
+            size: isPortrait ? 9.5 : 7.6,
+            minCssSize: 11.5,
+            maxLogicalHeight: topRowH - 2,
             maxWidth: rightW - 4,
             color: partyCol,
             align: 'center',
@@ -6209,12 +6134,12 @@ export class PixelRenderer {
             ctx,
             isPortrait ? `团建 ${dots}` : `团建连击 ${dots}`,
             rCx,
-            bar.y + bar.h / 2,
+            topCy,
             metrics,
             {
-              size: isPortrait ? 10 : 7.8,
-              minCssSize: 12,
-              maxLogicalHeight: bar.h - 4,
+              size: isPortrait ? 9.5 : 7.6,
+              minCssSize: 11.5,
+              maxLogicalHeight: topRowH - 2,
               maxWidth: rightW - 4,
               color: boss.dormChain >= 2 ? PALETTE.zxYellow : PALETTE.bossStudentCyan,
               align: 'center',
@@ -6244,9 +6169,9 @@ export class PixelRenderer {
             : boss.grudgeAlertTimer > 0
               ? '⚠ 怨气传染!'
               : `怨气值 ${Math.round(boss.grudge)}%`;
-        drawHdText(ctx, gText, rCx, bar.y + bar.h / 2, metrics, {
-          size: isPortrait ? 9.5 : 7.5,
-          minCssSize: 11.5,
+        drawHdText(ctx, gText, rCx, topCy, metrics, {
+          size: isPortrait ? 9.2 : 7.4,
+          minCssSize: 11,
           maxLogicalHeight: gaugeH,
           maxWidth: rightW - 6,
           color: boss.grudgeAlertTimer > 0 || isPhase2 ? PALETTE.zxYellow : PALETTE.zxWhite,
@@ -6254,35 +6179,58 @@ export class PixelRenderer {
           baseline: 'middle',
         });
       } else {
-        // Boss 3: Rascal Frenzy (tracks BOTH simultaneous rascals in Phase 2!)
+        // Boss 3: Rascal Frenzy + Sealed Card Countdown!
         const activeRascalCount = getSnapshotRascals(snapshot).filter(
           (r) => r.active && (r.phase === 'incoming' || r.phase === 'mischief'),
         ).length;
+        const sealText = boss.sealedCardId
+          ? `📜封卡中(${boss.sealedServesRemaining}单)`
+          : `封卡倒数${Math.max(1, boss.servesUntilNextSeal)}单`;
         const label =
           activeRascalCount >= 2
             ? '⚠ 双熊孩子夹击!!'
             : activeRascalCount === 1
               ? '⚠ 熊孩子捣蛋中!'
-              : isPortrait
-                ? `拦截 x${boss.mischiefCleared}`
-                : `捣蛋已拦截 x${boss.mischiefCleared}`;
-        drawHdText(ctx, label, rCx, bar.y + bar.h / 2, metrics, {
-          size: isPortrait ? 9.5 : 7.8,
-          minCssSize: 12,
-          maxLogicalHeight: bar.h - 4,
+              : sealText;
+        drawHdText(ctx, label, rCx, topCy, metrics, {
+          size: isPortrait ? 9.2 : 7.4,
+          minCssSize: 11,
+          maxLogicalHeight: topRowH - 2,
           maxWidth: rightW - 4,
           color:
-            activeRascalCount > 0
+            activeRascalCount > 0 || boss.sealedCardId
               ? pulse
-                ? PALETTE.zxYellow
-                : activeRascalCount >= 2
-                  ? PALETTE.enrageCrimson
-                  : PALETTE.bossRascalPink
+                ? PALETTE.talismanYellow
+                : PALETTE.bossRascalPink
               : PALETTE.zxYellowLight,
           align: 'center',
           baseline: 'middle',
         });
       }
+
+      // Row 2 (bottom strip): Crisp glowing Boss Rule-Rewrite Pill!
+      const ruleY = bar.y + topRowH + 1;
+      const ruleH = Math.max(9, bar.h - topRowH - 2);
+      const rpx = Math.round((bar.x + 2 + metrics.shakeX) * metrics.scaleX);
+      const rpy = Math.round((ruleY + metrics.shakeY) * metrics.scaleY);
+      const rpw = Math.round((bar.w - 4) * metrics.scaleX);
+      const rph = Math.max(4, Math.round(ruleH * metrics.scaleY));
+      ctx.fillStyle = rgba(def.color, 0.16);
+      ctx.fillRect(rpx, rpy, rpw, rph);
+      ctx.fillStyle = rgba(def.accent, 0.35);
+      ctx.fillRect(rpx, rpy, rpw, Math.max(1, Math.round(0.8 * metrics.scaleY)));
+
+      drawHdText(ctx, rulePillText, bar.x + bar.w / 2, ruleY + ruleH * 0.5, metrics, {
+        size: isPortrait ? 9.5 : 7.4,
+        minCssSize: 11.5,
+        maxLogicalHeight: ruleH - 1,
+        maxWidth: bar.w - 10,
+        color: PALETTE.zxYellowLight,
+        outlineColor: '#070814',
+        outlineWidth: 2.0,
+        align: 'center',
+        baseline: 'middle',
+      });
     });
   }
 
@@ -6312,11 +6260,9 @@ export class PixelRenderer {
       const h0 = Math.round(bandH * metrics.scaleY);
       const stripeH = Math.max(4, Math.round(5 * metrics.scaleY));
 
-      // Blazing crimson-obsidian cut-in band
       ctx.fillStyle = rgba('#22040B', 0.96);
       ctx.fillRect(x0, y0, w0, h0);
 
-      // Fiery crimson diagonal slash
       ctx.fillStyle = rgba(PALETTE.enrageCrimson, pulse ? 0.42 : 0.3);
       ctx.beginPath();
       ctx.moveTo(x0 + w0 * 0.12, y0 + stripeH);
@@ -6326,7 +6272,6 @@ export class PixelRenderer {
       ctx.closePath();
       ctx.fill();
 
-      // Animated gold/crimson hazard stripes top & bottom
       const segW = Math.max(10, Math.round(16 * metrics.scaleX));
       const shift = Math.floor((this.time * 120 * metrics.scaleX) % (segW * 2));
       for (let sx = -segW * 2 + shift; sx < w0 + segW; sx += segW) {
@@ -6337,7 +6282,7 @@ export class PixelRenderer {
       }
 
       const cx = layout.width / 2 + slideOffset;
-      drawHdText(ctx, `🔥 ${icon} BOSS 50% 血量 · 二阶段狂暴觉醒! 🔥`, cx, bandY + 15, metrics, {
+      drawHdText(ctx, `🔥 ${icon} BOSS 营收过半 · 二阶段狂暴觉醒! 🔥`, cx, bandY + 15, metrics, {
         size: isPortrait ? 10.5 : 8.8,
         minCssSize: 12.5,
         maxWidth: layout.width - 20,
@@ -6398,23 +6343,21 @@ export class PixelRenderer {
     const slideOffset = (1 - enterT) * (1 - enterT) * (isPortrait ? 90 : 140);
 
     const bandY = isPortrait ? 88 : 66;
-    const bandH = isPortrait ? 86 : 78;
+    const bandH = isPortrait ? 92 : 84;
 
     this.queueHdDraw(75, (ctx, metrics) => {
       ctx.save();
       ctx.globalAlpha = exitAlpha;
 
-      const x0 = Math.round((metrics.shakeX) * metrics.scaleX);
+      const x0 = Math.round(metrics.shakeX * metrics.scaleX);
       const y0 = Math.round((bandY + metrics.shakeY) * metrics.scaleY);
       const w0 = Math.round(layout.width * metrics.scaleX);
       const h0 = Math.round(bandH * metrics.scaleY);
       const stripeH = Math.max(4, Math.round(6 * metrics.scaleY));
 
-      // Dramatic dark obsidian-crimson arcade cut-in band
-      ctx.fillStyle = rgba('#0B0614', 0.94);
+      ctx.fillStyle = rgba('#0B0614', 0.95);
       ctx.fillRect(x0, y0, w0, h0);
 
-      // Dynamic diagonal crimson speed slash across background
       ctx.fillStyle = rgba(PALETTE.zxRed, 0.28);
       ctx.beginPath();
       ctx.moveTo(x0, y0 + stripeH);
@@ -6424,7 +6367,6 @@ export class PixelRenderer {
       ctx.closePath();
       ctx.fill();
 
-      // Animated yellow/crimson warning chevron stripes top & bottom
       const segW = Math.max(10, Math.round(16 * metrics.scaleX));
       const shift = Math.floor((this.time * 90 * metrics.scaleX) % (segW * 2));
       for (let sx = -segW * 2 + shift; sx < w0 + segW; sx += segW) {
@@ -6434,19 +6376,24 @@ export class PixelRenderer {
         ctx.fillRect(x0 + sx, y0 + h0 - stripeH, segW, stripeH);
       }
 
-      // Boss accent inner glow lines
       ctx.fillStyle = def.color;
       ctx.fillRect(x0, y0 + stripeH, w0, Math.max(2, Math.round(1.5 * metrics.scaleY)));
-      ctx.fillRect(x0, y0 + h0 - stripeH - Math.max(2, Math.round(1.5 * metrics.scaleY)), w0, Math.max(2, Math.round(1.5 * metrics.scaleY)));
+      ctx.fillRect(
+        x0,
+        y0 + h0 - stripeH - Math.max(2, Math.round(1.5 * metrics.scaleY)),
+        w0,
+        Math.max(2, Math.round(1.5 * metrics.scaleY)),
+      );
 
       const cx = layout.width / 2 + slideOffset;
-      const tag = boss.empoweredTier > 0
-        ? `⚠ 无尽强化 BOSS 来袭 · 第 ${day} 夜 ⚠`
-        : `⚠ BOSS 来袭 · 第 ${day} 夜 ⚠`;
-      drawHdText(ctx, tag, cx, bandY + 17, metrics, {
-        size: isPortrait ? 11 : 9,
-        minCssSize: 13,
-        maxWidth: layout.width - 24,
+      const tag =
+        boss.empoweredTier > 0
+          ? `⚠ 无尽强化 BOSS 来袭 · 第 ${day} 夜 · 目标 ${formatCNMoney(boss.target, true)} ⚠`
+          : `⚠ BOSS 规则改写 · 第 ${day} 夜 · 目标 ${formatCNMoney(boss.target, true)} ⚠`;
+      drawHdText(ctx, tag, cx, bandY + 16, metrics, {
+        size: isPortrait ? 10.5 : 8.8,
+        minCssSize: 12.5,
+        maxWidth: layout.width - 20,
         color: PALETTE.zxYellow,
         outlineColor: PALETTE.zxRedDeep,
         outlineWidth: 2.8,
@@ -6455,8 +6402,8 @@ export class PixelRenderer {
       });
 
       drawHdText(ctx, `${icon} ${boss.name}`, cx - slideOffset * 0.3, bandY + 37, metrics, {
-        size: isPortrait ? 19 : 17,
-        minCssSize: 20,
+        size: isPortrait ? 18 : 16.5,
+        minCssSize: 19,
         maxWidth: layout.width - 20,
         color: PALETTE.zxWhite,
         outlineColor: '#2B0614',
@@ -6465,18 +6412,18 @@ export class PixelRenderer {
         baseline: 'middle',
       });
 
-      drawHdText(ctx, boss.subtitle, cx, bandY + 54, metrics, {
-        size: isPortrait ? 10.5 : 8.5,
-        minCssSize: 13,
-        maxWidth: layout.width - 20,
+      drawHdText(ctx, boss.ruleTitle || BOSS_COMPACT_RULES[boss.id], cx, bandY + 56, metrics, {
+        size: isPortrait ? 10.2 : 8.6,
+        minCssSize: 12.5,
+        maxWidth: layout.width - 16,
         color: def.color,
         outlineColor: '#070812',
-        outlineWidth: 2.2,
+        outlineWidth: 2.3,
         align: 'center',
         baseline: 'middle',
       });
 
-      drawHdText(ctx, `💡 ${boss.mechanicHint}`, layout.width / 2, bandY + bandH - 14, metrics, {
+      drawHdText(ctx, `💡 ${boss.mechanicHint}`, layout.width / 2, bandY + bandH - 13, metrics, {
         size: isPortrait ? 9.5 : 7.8,
         minCssSize: 12,
         maxWidth: layout.width - 16,
@@ -6488,6 +6435,767 @@ export class PixelRenderer {
       });
 
       ctx.restore();
+    });
+  }
+
+  // ==========================================================================
+  // 8B. v5.0 PHYSICAL BOUNCING PIXEL COINS, MANUAL CLOSE-SHIFT BANNER &
+  //     ALL 4 FULL-SCREEN PIXEL SPECTACLE ULTIMATES
+  // ==========================================================================
+
+  /**
+   * Draw all active bouncing & magnetically vacuuming 4-frame spinning pixel coins (Layer 1).
+   */
+  private drawPhysicsCoins(ctx: CanvasRenderingContext2D): void {
+    for (let i = 0; i < this.physicsCoins.length; i++) {
+      const c = this.physicsCoins[i];
+      if (c.age >= c.vacuumDelay) {
+        // Golden magnetic suction speed trail behind flying coin!
+        const speed = Math.hypot(c.vx, c.vy) || 1;
+        const nx = c.vx / speed;
+        const ny = c.vy / speed;
+        ctx.fillStyle = rgba(PALETTE.zxYellowLight, 0.72);
+        ctx.fillRect(Math.floor(c.x - nx * 5) - 1, Math.floor(c.y - ny * 5) - 1, 2, 2);
+        ctx.fillStyle = rgba(PALETTE.ultAmber, 0.45);
+        ctx.fillRect(Math.floor(c.x - nx * 9), Math.floor(c.y - ny * 9), 2, 2);
+      }
+      drawSpinningCoinSprite(ctx, c.x, c.y, Math.floor(c.spinPhase) & 3, c.scale);
+    }
+  }
+
+  /**
+   * 🏮 Manual Close-Shift Glowing Red-Gold Night-Market Arcade Button (`z = 70`).
+   * Draws subtle lantern glow on Layer 1 + 100% opaque beveled red-gold backing box on Layer 2
+   * so lower-z station/alley text NEVER bleeds through!
+   */
+  private drawCloseShiftBanner(
+    ctx: CanvasRenderingContext2D,
+    rect: Rect,
+    snapshot: HudSnapshot,
+  ): void {
+    const hovered = this.hoverHitboxId === 'close_shift';
+    const pulse = Math.floor(this.time * 8) % 2 === 0;
+    const quota = Math.max(1, snapshot.nightQuota || 1);
+    const quotaMet = snapshot.shiftEarnings >= quota;
+
+    // Layer 1 warm lantern aura + pixel lanterns flanking button
+    ctx.fillStyle = rgba(PALETTE.lanternGold, hovered ? 0.34 : 0.22);
+    ctx.fillRect(rect.x - 4, rect.y - 4, rect.w + 8, rect.h + 8);
+    drawMiniLanternSprite(ctx, rect.x + 15, rect.y + rect.h * 0.5, this.time);
+    drawMiniLanternSprite(ctx, rect.x + rect.w - 15, rect.y + rect.h * 0.5, this.time + 0.5);
+
+    const subtitle = quotaMet
+      ? `本夜营收 ${formatCNMoney(snapshot.shiftEarnings, true)} · 目标已达成！`
+      : `本夜营收 ${formatCNMoney(snapshot.shiftEarnings, true)} / 目标 ${formatCNMoney(quota, true)}`;
+
+    // Layer 2 (`z = 70`) opaque glowing red-gold night-market arcade button!
+    this.queueHdDraw(70, (hdCtx, metrics) => {
+      const bob = Math.sin(this.time * 5.2) * 1.4;
+      const by = rect.y + bob;
+
+      // Outer golden lantern halo
+      const hx = Math.round((rect.x - 3 + metrics.shakeX) * metrics.scaleX);
+      const hy = Math.round((by - 3 + metrics.shakeY) * metrics.scaleY);
+      const hw = Math.round((rect.w + 6) * metrics.scaleX);
+      const hh = Math.round((rect.h + 6) * metrics.scaleY);
+      hdCtx.fillStyle = rgba(
+        hovered || pulse ? PALETTE.lanternGold : PALETTE.zxRedLight,
+        hovered ? 0.36 : 0.24,
+      );
+      hdCtx.fillRect(hx, hy, hw, hh);
+
+      // Opaque crimson-gold double arcade frame
+      drawHdBox(
+        hdCtx,
+        rect.x,
+        by,
+        rect.w,
+        rect.h,
+        metrics,
+        hovered ? '#9E111B' : pulse ? '#850D17' : '#6E0A12',
+        hovered || pulse ? PALETTE.zxYellowLight : PALETTE.lanternGold,
+        PALETTE.zxWhite,
+        1.8,
+      );
+
+      // Inner recessed dark-gold rim
+      drawHdBox(
+        hdCtx,
+        rect.x + 3,
+        by + 3,
+        rect.w - 6,
+        rect.h - 6,
+        metrics,
+        hovered ? '#8A0F18' : '#57070E',
+        PALETTE.zxRedLight,
+        undefined,
+        1,
+      );
+
+      drawHdText(
+        hdCtx,
+        '🏮 本夜客潮清场！点击打烊结算 → [Enter]',
+        rect.x + rect.w / 2,
+        by + rect.h * 0.37,
+        metrics,
+        {
+          size: this.orientation === 'portrait' ? 11.2 : 10.2,
+          minCssSize: 13.5,
+          maxLogicalHeight: rect.h * 0.42,
+          maxWidth: rect.w - 18,
+          color: hovered || pulse ? PALETTE.zxWhite : PALETTE.zxYellow,
+          outlineColor: '#2E0307',
+          outlineWidth: 3.0,
+          align: 'center',
+          baseline: 'middle',
+        },
+      );
+
+      drawHdText(hdCtx, subtitle, rect.x + rect.w / 2, by + rect.h * 0.72, metrics, {
+        size: this.orientation === 'portrait' ? 10 : 8.8,
+        minCssSize: 12.5,
+        maxLogicalHeight: rect.h * 0.34,
+        maxWidth: rect.w - 20,
+        color: quotaMet ? PALETTE.neonGreen : PALETTE.zxYellowLight,
+        outlineColor: '#210305',
+        outlineWidth: 2.3,
+        align: 'center',
+        baseline: 'middle',
+      });
+    });
+  }
+
+  /**
+   * 🎆 Layer 1 Full-Screen Pixel Art Stage for ALL 4 Signature Spectacle Ultimates!
+   * ZERO text drawn here — 100% pure crisp integer-grid pixel art!
+   */
+  private drawSpectacleLayer1(
+    ctx: CanvasRenderingContext2D,
+    layout: StallLayout,
+    zones: StallZoneBoxes,
+    _snapshot: HudSnapshot,
+    spec: SpectacleState,
+  ): void {
+    const { width, height, counterY } = layout;
+    const progress = Math.max(0, Math.min(1, spec.elapsed / Math.max(0.1, spec.duration)));
+    const fadeIn = Math.min(1, spec.elapsed / 0.18);
+    const fadeOut = Math.min(1, (spec.duration - spec.elapsed) / 0.25);
+    const alpha = Math.max(0, Math.min(1, Math.min(fadeIn, fadeOut)));
+    const topSafeY = zones.hudBar.h;
+
+    if (spec.kind === 'golden_oil_tower') {
+      // Translucent cinematic obsidian-amber veil over stage so golden tower blazes!
+      ctx.fillStyle = rgba('#0B0714', 0.48 * alpha);
+      ctx.fillRect(0, topSafeY, width, height - topSafeY);
+
+      // 1. All 3 oil vats erupt blazing vertical Golden Oil Geyser Columns straight to the top!
+      for (let i = 0; i < layout.fryerRects.length; i++) {
+        const fRect = layout.fryerRects[i];
+        const gx = Math.floor(fRect.x + fRect.w * 0.5);
+        const colW = Math.max(14, Math.floor(fRect.w * 0.42));
+        const geyserH = Math.floor((fRect.y + 16 - topSafeY) * Math.min(1, progress * 3.2));
+        const gTop = Math.max(topSafeY, fRect.y + 16 - geyserH);
+
+        // Outer amber geyser aura
+        ctx.fillStyle = rgba(PALETTE.frenzyOrange, 0.42 * alpha);
+        ctx.fillRect(gx - Math.floor(colW * 0.65), gTop, Math.floor(colW * 1.3), geyserH);
+        // Inner molten gold column
+        ctx.fillStyle = rgba(PALETTE.oilBright, 0.72 * alpha);
+        ctx.fillRect(gx - Math.floor(colW * 0.5), gTop, colW, geyserH);
+        // Blazing white-gold core stream
+        ctx.fillStyle = rgba(PALETTE.oilHighlight, 0.85 * alpha);
+        ctx.fillRect(gx - Math.floor(colW * 0.22), gTop, Math.max(4, Math.floor(colW * 0.44)), geyserH);
+
+        // Rapidly rising sizzling pixel oil bubbles inside every column!
+        for (let b = 0; b < 10; b++) {
+          const by =
+            fRect.y +
+            10 -
+            Math.floor(((this.time * 170 + b * 29 + i * 19) % Math.max(20, geyserH)));
+          if (by < gTop) continue;
+          const bx = gx + Math.round(Math.sin(this.time * 12 + b + i) * (colW * 0.35));
+          ctx.fillStyle = b % 2 === 0 ? PALETTE.zxWhite : PALETTE.zxYellow;
+          ctx.fillRect(bx, by, b % 3 === 0 ? 4 : 3, b % 3 === 0 ? 4 : 3);
+        }
+      }
+
+      // 2. Center Spiraling Golden Crispy Cutlet Skyscraper (`1..spec.step+1` huge glowing pixel cutlets!)
+      const towerCx = Math.floor(width * 0.5);
+      const towerBaseY = layout.orientation === 'portrait' ? height * 0.66 : height * 0.78;
+      const layerCount = Math.max(1, Math.min(10, (spec.step || 0) + 1));
+      const layerSpacing = layout.orientation === 'portrait' ? 20 : 16;
+
+      for (let l = 0; l < layerCount; l++) {
+        const ly = Math.floor(towerBaseY - l * layerSpacing);
+        if (ly < topSafeY + 26) break;
+        const swayX = Math.round(Math.sin(l * 0.85 + this.time * 5.2) * (6 + l * 0.4));
+        const slabW = Math.max(46, (layout.orientation === 'portrait' ? 96 : 108) - l * 4);
+        const slabH = layout.orientation === 'portrait' ? 18 : 15;
+        drawGoldenCutletTowerTile(ctx, towerCx + swayX, ly, slabW, slabH, l, this.time);
+      }
+
+      // 3. Coiling Golden Dragon Spark Ribbons spiraling up around the skyscraper!
+      const towerTopY = Math.max(topSafeY + 34, Math.floor(towerBaseY - (layerCount - 1) * layerSpacing));
+      for (let strand = 0; strand < 2; strand++) {
+        for (let p = 0; p < 22; p++) {
+          const t = p / 21;
+          const py = Math.floor(towerBaseY - t * Math.max(40, towerBaseY - towerTopY + 18));
+          const ang = t * Math.PI * 5 - this.time * 9 + strand * Math.PI;
+          const px = Math.floor(towerCx + Math.cos(ang) * (44 - t * 14));
+          const isHead = p === 21;
+          ctx.fillStyle = isHead
+            ? PALETTE.zxWhite
+            : p % 3 === 0
+              ? PALETTE.zxYellowLight
+              : strand === 0
+                ? PALETTE.ultGold
+                : PALETTE.frenzyOrange;
+          const sz = isHead ? 7 : p > 17 ? 5 : 3;
+          ctx.fillRect(px - Math.floor(sz / 2), py - Math.floor(sz / 2), sz, sz);
+        }
+      }
+
+      // 4. Climax Summit Golden Starburst Shockwave!
+      if (spec.climaxFired) {
+        const climaxT = Math.min(1, Math.max(0, (progress - 0.72) / 0.28));
+        const radius = Math.floor(24 + climaxT * (width * 0.55));
+        ctx.strokeStyle = rgba(PALETTE.zxYellowLight, (1 - climaxT * 0.65) * alpha);
+        ctx.lineWidth = 4;
+        ctx.strokeRect(towerCx - radius, towerTopY - Math.floor(radius * 0.6), radius * 2, Math.floor(radius * 1.2));
+        // Radiating golden pixel sunbeams from summit!
+        for (let ray = 0; ray < 12; ray++) {
+          const ang = (Math.PI * 2 * ray) / 12 + this.time * 1.6;
+          for (let d = 10; d < radius; d += 12) {
+            const rx = Math.floor(towerCx + Math.cos(ang) * d);
+            const ry = Math.floor(towerTopY + Math.sin(ang) * d * 0.75);
+            ctx.fillStyle = ray % 2 === 0 ? PALETTE.zxWhite : PALETTE.ultGold;
+            ctx.fillRect(rx - 2, ry - 2, 4, 4);
+          }
+        }
+      }
+      return;
+    }
+
+    if (spec.kind === 'chili_street_takeover') {
+      // Leave upper skyline clear so the player watches the buildings & neon signs dye chili-red!
+      // Lower translucent crimson-violet tint over counter
+      ctx.fillStyle = rgba('#290512', 0.36 * alpha);
+      ctx.fillRect(0, counterY - 12, width, height - counterY + 12);
+
+      // 1. Massive billowing violet-crimson pixel chili mist clouds sweeping from seasoning counter across the alley!
+      const originX = zones.platingZone.x + zones.platingZone.w * 0.5;
+      const originY = zones.platingZone.y + zones.platingZone.h * 0.5;
+      const cloudCount = 24;
+      for (let c = 0; c < cloudCount; c++) {
+        const ang = (c / cloudCount) * Math.PI * 2 + Math.sin(this.time * 2 + c) * 0.15;
+        const spread = (0.15 + ((progress * 1.35 + (c % 5) * 0.16) % 1.0)) * Math.max(width, height) * 0.55;
+        const cx = Math.floor(originX + Math.cos(ang) * spread);
+        const cy = Math.floor(originY + Math.sin(ang) * spread * 0.65 - progress * 55);
+        const sz = 16 + (c % 4) * 8;
+        ctx.fillStyle = rgba(
+          c % 3 === 0 ? PALETTE.chiliCrimson : c % 3 === 1 ? PALETTE.chiliMagenta : PALETTE.auroraPurple,
+          0.34 * alpha,
+        );
+        ctx.fillRect(cx - Math.floor(sz / 2), cy - Math.floor(sz / 2), sz, Math.floor(sz * 0.75));
+        ctx.fillStyle = rgba(PALETTE.zxYellow, 0.25 * alpha);
+        ctx.fillRect(cx - 2, cy - 2, 4, 3);
+      }
+
+      // 2. Neon magenta lightning arcs connecting ALL 3 customer slots!
+      for (let s = 0; s < layout.customerSlots.length - 1; s++) {
+        const a = layout.customerSlots[s];
+        const b = layout.customerSlots[s + 1];
+        const ax = a.x + a.w * 0.5;
+        const ay = a.y + 18;
+        const bx = b.x + b.w * 0.5;
+        const by = b.y + 18;
+        const steps = 12;
+        for (let k = 0; k < steps; k++) {
+          const t = k / steps;
+          const px = Math.floor(ax + (bx - ax) * t);
+          const py = Math.floor(ay + (by - ay) * t + Math.sin(t * Math.PI * 4 + this.time * 22 + s) * 8);
+          ctx.fillStyle = k % 2 === 0 ? PALETTE.neonPink : PALETTE.auroraPurple;
+          ctx.fillRect(px - 2, py - 2, 6, 4);
+          ctx.fillStyle = PALETTE.zxWhite;
+          ctx.fillRect(px, py - 1, 3, 2);
+        }
+      }
+
+      // 3. Raining crispy spicy pixel nuggets tumbling across the whole screen!
+      const nuggetCount = 20;
+      for (let n = 0; n < nuggetCount; n++) {
+        const nx = Math.floor(((n * 73 + this.time * (55 + (n % 3) * 18)) % (width + 24)) - 12);
+        const ny = Math.floor(
+          topSafeY + ((n * 47 + this.time * (120 + (n % 4) * 28)) % Math.max(80, height - topSafeY)),
+        );
+        // Fiery spice trail behind falling nugget
+        ctx.fillStyle = rgba(PALETTE.chiliCrimson, 0.65 * alpha);
+        ctx.fillRect(nx - 4, ny - 6, 3, 5);
+        drawFoodSprite(ctx, 'nuggets', nx, ny, {
+          quality: 'perfect',
+          seasoning: 'devil_chili',
+          scale: 1,
+          sparkleTime: this.time,
+        });
+      }
+
+      if (spec.climaxFired) {
+        const flashPulse = Math.floor(this.time * 18) % 2 === 0;
+        ctx.fillStyle = rgba(flashPulse ? PALETTE.chiliCrimson : PALETTE.auroraPurple, 0.16 * alpha);
+        ctx.fillRect(0, topSafeY, width, height - topSafeY);
+      }
+      return;
+    }
+
+    if (spec.kind === 'hundred_pigeon_raid') {
+      // Subtle heroic midnight-gold cinematic stage wash
+      ctx.fillStyle = rgba('#090C24', 0.38 * alpha);
+      ctx.fillRect(0, topSafeY, width, height - topSafeY);
+
+      // 1. Swirling white & gold pixel feathers across the entire alley!
+      for (let f = 0; f < 34; f++) {
+        const fx = Math.floor(((f * 53 + this.time * 95 + Math.sin(this.time * 4 + f) * 18) % (width + 20)) - 10);
+        const fy = Math.floor(topSafeY + ((f * 37 + this.time * 62) % Math.max(60, height - topSafeY - 12)));
+        ctx.fillStyle = f % 3 === 0 ? PALETTE.ultGold : PALETTE.zxWhite;
+        ctx.fillRect(fx, fy, 4, 1);
+        ctx.fillRect(fx + 1, fy + 1, 3, 1);
+      }
+
+      // 2. Crimson-gold impact flashes & expanding crit pixel rings over ALL 3 customer slots!
+      for (let s = 0; s < layout.customerSlots.length; s++) {
+        const slot = layout.customerSlots[s];
+        const scx = Math.floor(slot.x + slot.w * 0.5);
+        const scy = Math.floor(slot.y + slot.h * 0.45);
+        const impactPhase = (this.time * 4.5 + s * 0.33) % 1;
+        const r = Math.floor(10 + impactPhase * 34);
+        ctx.strokeStyle = rgba(s % 2 === 0 ? PALETTE.ultGold : PALETTE.zxRedLight, (1 - impactPhase) * 0.88 * alpha);
+        ctx.lineWidth = 2;
+        ctx.strokeRect(scx - r, scy - Math.floor(r * 0.7), r * 2, Math.floor(r * 1.4));
+        if (impactPhase < 0.25) {
+          ctx.fillStyle = rgba(PALETTE.zxYellowLight, 0.35 * alpha);
+          ctx.fillRect(scx - 14, scy - 10, 28, 20);
+        }
+      }
+
+      // 3. 30 Animated Diving Pixel Pigeons streaking across the screen in sweeping diagonal V-formations!
+      const carryItems: ReadonlyArray<'cutlet' | 'sausage' | 'coin'> = ['sausage', 'cutlet', 'coin'];
+      for (let p = 0; p < 30; p++) {
+        const waveGroup = p % 3;
+        const idxInWave = Math.floor(p / 3); // 0..9 in V-formation
+        const vRank = idxInWave - 4.5;
+        const dirRight = waveGroup % 2 === 0;
+        const loopT = ((progress * 1.9 + waveGroup * 0.33 + idxInWave * 0.04) % 1.25) - 0.12;
+        const px = dirRight
+          ? -30 + loopT * (width + 80) - Math.abs(vRank) * 14
+          : width + 30 - loopT * (width + 80) + Math.abs(vRank) * 14;
+        const py =
+          topSafeY +
+          24 +
+          loopT * (height - topSafeY - 70) * 0.58 +
+          vRank * (layout.orientation === 'portrait' ? 22 : 16);
+        drawDivingPigeonSprite(
+          ctx,
+          px,
+          py,
+          this.time + p * 0.13,
+          false,
+          carryItems[p % 3],
+          1,
+          dirRight,
+        );
+      }
+
+      // 4. Giant Shining Golden Crown Pigeon King leading the raid!
+      const kingT = Math.max(-0.08, Math.min(1.12, progress * 1.15 - 0.05));
+      const kingX = Math.floor(-24 + kingT * (width + 52));
+      const kingY = Math.floor(topSafeY + (layout.orientation === 'portrait' ? 110 : 78) + Math.sin(this.time * 6) * 12);
+      // Giant golden sunbeam trail behind the King
+      ctx.fillStyle = rgba(PALETTE.ultGold, 0.28 * alpha);
+      ctx.fillRect(Math.max(0, kingX - 96), kingY - 14, 96, 28);
+      drawDivingPigeonSprite(
+        ctx,
+        kingX,
+        kingY,
+        this.time,
+        true,
+        'cutlet',
+        layout.orientation === 'portrait' ? 2 : 3,
+        true,
+      );
+      return;
+    }
+
+    // 4. `aurora_chip_nuke` — 🌌《冰火极光 · 芯片核爆》
+    // Deep cosmic veil over middle/lower stage (upper night sky keeps rippling aurora curtains visible!)
+    ctx.fillStyle = rgba('#0B0520', 0.54 * alpha);
+    ctx.fillRect(0, topSafeY + 42, width, height - topSafeY - 42);
+
+    // Floating cosmic aurora stardust particles across the whole screen
+    for (let s = 0; s < 26; s++) {
+      const sx = Math.floor((s * 41 + Math.sin(this.time * 2.5 + s) * 16 + width) % width);
+      const sy = Math.floor(topSafeY + 12 + ((s * 29 + this.time * 24) % Math.max(60, height - topSafeY - 20)));
+      const bright = (Math.floor(this.time * 12) + s) % 2 === 0;
+      ctx.fillStyle = bright ? PALETTE.zxWhite : s % 2 === 0 ? PALETTE.auroraCyan : PALETTE.auroraPurple;
+      ctx.fillRect(sx, sy, s % 3 === 0 ? 3 : 2, s % 3 === 0 ? 3 : 2);
+    }
+
+    // At climax: blazing vertical purple-gold plasma beam blasts straight UP into the Top Revenue Bar!
+    if (spec.climaxFired) {
+      const targetX = Math.floor(zones.hudRevenueRect.x + zones.hudRevenueRect.w * 0.5);
+      const targetY = Math.floor(zones.hudRevenueRect.y + zones.hudRevenueRect.h * 0.5);
+      const coreX = Math.floor(width * 0.5);
+      const coreY = Math.floor(height * (layout.orientation === 'portrait' ? 0.52 : 0.62));
+      const beamSteps = 28;
+      const pulse = Math.floor(this.time * 22) % 2 === 0;
+
+      for (let i = 0; i <= beamSteps; i++) {
+        const t = i / beamSteps;
+        const bx = Math.floor(coreX + (targetX - coreX) * t);
+        const by = Math.floor(coreY + (targetY - coreY) * t);
+        const bw = Math.floor((1 - t * 0.35) * (pulse ? 26 : 20));
+        ctx.fillStyle = rgba(PALETTE.auroraPurple, 0.55 * alpha);
+        ctx.fillRect(bx - Math.floor(bw * 0.7), by - 5, Math.floor(bw * 1.4), 10);
+        ctx.fillStyle = rgba(pulse ? PALETTE.lightningGold : PALETTE.auroraCyan, 0.85 * alpha);
+        ctx.fillRect(bx - Math.floor(bw * 0.4), by - 4, Math.floor(bw * 0.8), 8);
+        ctx.fillStyle = PALETTE.zxWhite;
+        ctx.fillRect(bx - 3, by - 3, 6, 6);
+      }
+
+      // Impact plasma starburst right on the Top HUD Revenue Bar!
+      ctx.fillStyle = rgba(PALETTE.lightningGold, 0.72 * alpha);
+      ctx.fillRect(targetX - 24, Math.max(0, targetY - 12), 48, 24);
+      ctx.fillStyle = PALETTE.zxWhite;
+      ctx.fillRect(targetX - 12, Math.max(0, targetY - 6), 24, 12);
+    }
+  }
+
+  /**
+   * 🎆 Layer 2 Crisp HD Banner, Multipliers, Contagion Tags & Featured Tarot Chip Row (`z = 74..78`)!
+   * Every element has an opaque/tinted Layer-2 backing box so ZERO lower-z text bleeds through.
+   */
+  private queueSpectacleLayer2(
+    layout: StallLayout,
+    zones: StallZoneBoxes,
+    _snapshot: HudSnapshot,
+    spec: SpectacleState,
+  ): void {
+    const def = SPECTACLE_DEFINITIONS[spec.kind] ?? SPECTACLE_DEFINITIONS.golden_oil_tower;
+    const isPortrait = layout.orientation === 'portrait';
+    const fadeIn = Math.min(1, spec.elapsed / 0.16);
+    const fadeOut = Math.min(1, (spec.duration - spec.elapsed) / 0.24);
+    const masterAlpha = Math.max(0, Math.min(1, Math.min(fadeIn, fadeOut)));
+    const pulse = Math.floor(this.time * 14) % 2 === 0;
+    const topBannerY = zones.hudBar.h + 4;
+
+    // 1. Top Opaque Spectacle Signature Banner (`z = 76`)
+    const bannerW = isPortrait ? 336 : 400;
+    const bannerH = isPortrait ? 36 : 32;
+    const bannerX = Math.floor((layout.width - bannerW) / 2);
+
+    this.queueHdDraw(76, (hdCtx, metrics) => {
+      hdCtx.save();
+      hdCtx.globalAlpha = masterAlpha;
+      drawHdBox(
+        hdCtx,
+        bannerX,
+        topBannerY,
+        bannerW,
+        bannerH,
+        metrics,
+        '#130824',
+        pulse ? PALETTE.zxWhite : def.accentColor,
+        def.secondaryColor,
+        1.6,
+      );
+      drawHdText(
+        hdCtx,
+        `${def.icon} 《${spec.title || def.name}》 ${def.icon}`,
+        layout.width * 0.5,
+        topBannerY + bannerH * 0.36,
+        metrics,
+        {
+          size: isPortrait ? 12.2 : 11.2,
+          minCssSize: 14.5,
+          maxLogicalHeight: bannerH * 0.48,
+          maxWidth: bannerW - 14,
+          color: pulse ? PALETTE.zxWhite : def.accentColor,
+          outlineColor: '#1A0412',
+          outlineWidth: 3.0,
+          align: 'center',
+          baseline: 'middle',
+        },
+      );
+      drawHdText(
+        hdCtx,
+        spec.tagline || def.tagline,
+        layout.width * 0.5,
+        topBannerY + bannerH * 0.76,
+        metrics,
+        {
+          size: isPortrait ? 8.8 : 7.5,
+          minCssSize: 11.5,
+          maxLogicalHeight: bannerH * 0.34,
+          maxWidth: bannerW - 14,
+          color: PALETTE.zxCream,
+          outlineColor: '#0A0514',
+          outlineWidth: 2.0,
+          align: 'center',
+          baseline: 'middle',
+        },
+      );
+      hdCtx.restore();
+    });
+
+    // 2. Spectacle-Specific HD Elements (`z = 77..78`)
+    if (spec.kind === 'chili_street_takeover') {
+      // Proliferating glowing `🌶️×1 -> 🌶️×3 -> 🌶️×8` chain tags above ALL 3 customer slots & queue!
+      const chainVal = Math.max(1, Math.min(8, 1 + spec.step));
+      this.queueHdDraw(77, (hdCtx, metrics) => {
+        hdCtx.save();
+        hdCtx.globalAlpha = masterAlpha;
+        for (let s = 0; s < layout.customerSlots.length; s++) {
+          const slot = layout.customerSlots[s];
+          const tagW = isPortrait ? 68 : 82;
+          const tagH = 22;
+          const tx = slot.x + (slot.w - tagW) * 0.5;
+          const ty = slot.y + 8 + Math.sin(this.time * 10 + s * 1.4) * 3;
+          const slotMult = Math.min(8, chainVal + (s % 2));
+          drawHdBox(
+            hdCtx,
+            tx,
+            ty,
+            tagW,
+            tagH,
+            metrics,
+            '#4F0822',
+            pulse ? PALETTE.zxYellow : PALETTE.chiliCrimson,
+            PALETTE.neonPink,
+            1.3,
+          );
+          drawHdText(hdCtx, `🌶️×${slotMult}`, tx + tagW * 0.5, ty + tagH * 0.5, metrics, {
+            size: isPortrait ? 12 : 11,
+            minCssSize: 14,
+            maxLogicalHeight: tagH - 3,
+            maxWidth: tagW - 8,
+            color: pulse ? PALETTE.zxYellowLight : PALETTE.zxWhite,
+            outlineColor: '#2B0410',
+            outlineWidth: 2.6,
+            align: 'center',
+            baseline: 'middle',
+          });
+        }
+        hdCtx.restore();
+      });
+    } else if (spec.kind === 'hundred_pigeon_raid') {
+      // Crisp comic crit bursts over the 3 customer slots during pigeon dives!
+      const labels = ['💥暴击!', '👑金街掠金!', '🦅精准空投!'];
+      this.queueHdDraw(77, (hdCtx, metrics) => {
+        hdCtx.save();
+        hdCtx.globalAlpha = masterAlpha;
+        for (let s = 0; s < layout.customerSlots.length; s++) {
+          const slot = layout.customerSlots[s];
+          const bw = isPortrait ? 78 : 96;
+          const bh = 22;
+          const bx = slot.x + (slot.w - bw) * 0.5;
+          const by = slot.y + 12 + Math.sin(this.time * 12 + s * 2) * 4;
+          drawHdBox(
+            hdCtx,
+            bx,
+            by,
+            bw,
+            bh,
+            metrics,
+            '#3B1206',
+            pulse ? PALETTE.zxWhite : PALETTE.ultGold,
+            PALETTE.zxRedLight,
+            1.3,
+          );
+          drawHdText(hdCtx, labels[s % labels.length], bx + bw * 0.5, by + bh * 0.5, metrics, {
+            size: isPortrait ? 10.5 : 9.2,
+            minCssSize: 13,
+            maxLogicalHeight: bh - 3,
+            maxWidth: bw - 8,
+            color: PALETTE.zxYellowLight,
+            outlineColor: '#290504',
+            outlineWidth: 2.4,
+            align: 'center',
+            baseline: 'middle',
+          });
+        }
+        hdCtx.restore();
+      });
+    } else if (spec.kind === 'aurora_chip_nuke') {
+      // Grand Centered Horizontal Row of Gleaming Pixel Tarot/Chip Frames (`featuredCards`)!
+      const cards =
+        spec.featuredCards && spec.featuredCards.length > 0
+          ? spec.featuredCards.slice(0, 6)
+          : [
+              { id: 'blaze_overclock' as const, level: 2, multContribution: 2.5 },
+              { id: 'spice_devil_fever' as const, level: 2, multContribution: 3.0 },
+              { id: 'side_iced_combo' as const, level: 3, multContribution: 4.0 },
+            ];
+      const count = cards.length;
+      const gap = isPortrait ? 5 : 8;
+      const cardW = isPortrait
+        ? Math.min(54, Math.floor((layout.width - 18 - (count - 1) * gap) / count))
+        : Math.min(78, Math.floor((layout.width - 40 - (count - 1) * gap) / count));
+      const cardH = isPortrait ? 76 : 74;
+      const totalW = count * cardW + (count - 1) * gap;
+      const startX = Math.floor((layout.width - totalW) * 0.5);
+      const rowY = Math.floor(layout.height * (isPortrait ? 0.3 : 0.34));
+      const activeIdx = Math.min(count - 1, Math.max(0, spec.step));
+
+      this.queueHdDraw(77, (hdCtx, metrics) => {
+        hdCtx.save();
+        hdCtx.globalAlpha = masterAlpha;
+        for (let i = 0; i < count; i++) {
+          const item = cards[i];
+          const cardDef = ROGUE_CARD_MAP[item.id];
+          const isSlamming = i === activeIdx && !spec.climaxFired;
+          const isCharged = i < activeIdx || spec.climaxFired;
+          const zoomLift = isSlamming ? -10 : isCharged ? -3 : 0;
+          const extra = isSlamming ? 4 : 0;
+          const cx = startX + i * (cardW + gap) - extra * 0.5;
+          const cy = rowY + zoomLift - extra * 0.5;
+          const cw = cardW + extra;
+          const ch = cardH + extra;
+
+          drawHdBox(
+            hdCtx,
+            cx,
+            cy,
+            cw,
+            ch,
+            metrics,
+            isSlamming ? '#4D1B6E' : isCharged ? '#2B164A' : '#140D29',
+            isSlamming
+              ? PALETTE.zxWhite
+              : isCharged
+                ? PALETTE.lightningGold
+                : PALETTE.auroraCyan,
+            isSlamming ? PALETTE.lightningGold : PALETTE.auroraPurple,
+            isSlamming ? 2.0 : 1.4,
+          );
+
+          // Card Icon
+          drawHdText(hdCtx, cardDef?.icon ?? '✨', cx + cw * 0.5, cy + ch * 0.26, metrics, {
+            size: isPortrait ? 15 : 15,
+            minCssSize: 16,
+            maxLogicalHeight: ch * 0.32,
+            color: PALETTE.zxWhite,
+            outlineColor: '#120624',
+            outlineWidth: 2.2,
+            align: 'center',
+            baseline: 'middle',
+          });
+
+          // Stars (`★`/`★★`/`★★★`)
+          const stars = '★'.repeat(Math.max(1, Math.min(3, item.level || 1)));
+          drawHdText(hdCtx, stars, cx + cw * 0.5, cy + ch * 0.52, metrics, {
+            size: isPortrait ? 8.5 : 7.8,
+            minCssSize: 11,
+            maxLogicalHeight: 11,
+            maxWidth: cw - 6,
+            color: PALETTE.zxYellow,
+            outlineColor: '#1E0810',
+            outlineWidth: 1.8,
+            align: 'center',
+            baseline: 'middle',
+          });
+
+          // Card Mult Contribution (`×2.5`, `×6`)
+          drawHdText(
+            hdCtx,
+            formatMult(Math.max(1.2, item.multContribution || 2)),
+            cx + cw * 0.5,
+            cy + ch * 0.78,
+            metrics,
+            {
+              size: isPortrait ? 11 : 10,
+              minCssSize: 13,
+              maxLogicalHeight: 14,
+              maxWidth: cw - 6,
+              color: isSlamming ? PALETTE.zxWhite : PALETTE.auroraCyan,
+              outlineColor: '#0A0618',
+              outlineWidth: 2.4,
+              align: 'center',
+              baseline: 'middle',
+            },
+          );
+        }
+        hdCtx.restore();
+      });
+    }
+
+    // 3. Giant Pulsing Central/Side Opaque Multiplier & Payout Core (`z = 78`) — shared across all 4 spectacles!
+    const multBoxW = isPortrait ? 238 : 254;
+    const multBoxH = isPortrait ? 58 : 54;
+    const multBoxX =
+      spec.kind === 'golden_oil_tower' && !isPortrait
+        ? Math.min(layout.width - multBoxW - 14, Math.floor(layout.width * 0.58))
+        : Math.floor((layout.width - multBoxW) * 0.5);
+    const multBoxY =
+      spec.kind === 'aurora_chip_nuke'
+        ? Math.floor(layout.height * (isPortrait ? 0.49 : 0.62))
+        : spec.kind === 'golden_oil_tower' && !isPortrait
+          ? Math.floor(layout.height * 0.36)
+          : Math.floor(layout.height * (isPortrait ? 0.44 : 0.48));
+
+    const multStr = `${formatMult(Math.max(1, spec.currentMult || 1))}!`;
+    const payoutStr =
+      spec.accumulatedPayout > 0
+        ? `奇观暴赚 ${formatCNDelta(spec.accumulatedPayout, true)}`
+        : spec.climaxFired
+          ? '★ 终极核爆引爆! ★'
+          : `连段蓄力 ${spec.step}/${Math.max(1, spec.maxSteps)}`;
+
+    this.queueHdDraw(78, (hdCtx, metrics) => {
+      hdCtx.save();
+      hdCtx.globalAlpha = masterAlpha;
+      const bounce = 1 + (spec.climaxFired ? 0.08 : 0.04) * Math.abs(Math.sin(this.time * 12));
+      const bw = multBoxW * bounce;
+      const bh = multBoxH * bounce;
+      const bx = multBoxX + (multBoxW - bw) * 0.5;
+      const by = multBoxY + (multBoxH - bh) * 0.5;
+
+      drawHdBox(
+        hdCtx,
+        bx,
+        by,
+        bw,
+        bh,
+        metrics,
+        '#1A071E',
+        pulse || spec.climaxFired ? PALETTE.zxWhite : def.accentColor,
+        def.secondaryColor,
+        1.8,
+      );
+
+      drawHdText(hdCtx, multStr, bx + bw * 0.5, by + bh * 0.4, metrics, {
+        size: isPortrait ? 24 : 22,
+        minCssSize: 24,
+        maxLogicalHeight: bh * 0.56,
+        maxWidth: bw - 14,
+        color: pulse ? PALETTE.zxYellowLight : def.accentColor,
+        outlineColor: '#2B0414',
+        outlineWidth: 4.2,
+        align: 'center',
+        baseline: 'middle',
+      });
+
+      drawHdText(hdCtx, payoutStr, bx + bw * 0.5, by + bh * 0.78, metrics, {
+        size: isPortrait ? 11.5 : 10.5,
+        minCssSize: 13.5,
+        maxLogicalHeight: bh * 0.32,
+        maxWidth: bw - 14,
+        color: PALETTE.zxWhite,
+        outlineColor: '#0E0414',
+        outlineWidth: 2.6,
+        align: 'center',
+        baseline: 'middle',
+      });
+
+      hdCtx.restore();
     });
   }
 
@@ -6722,10 +7430,10 @@ export class PixelRenderer {
       // Subtle vertical float capped at 4px so Lane 0 & Lane 1 NEVER collide!
       const laneCenterY = lane0BaseY + av.lane * laneSpacing - Math.min(4, elapsed * 3.5);
       const validFactors = av.factors.filter((f) => Number.isFinite(f) && f > 1.01);
-      const factorPart = validFactors.map((f) => `× ${formatFactor(f)}`).join(' ');
+      const factorPart = validFactors.map((f) => formatMult(f)).join(' ');
       const formulaText = factorPart
-        ? `¥${Math.round(av.base)} ${factorPart} = +¥${Math.round(av.total)}!`
-        : `¥${Math.round(av.base)} → +¥${Math.round(av.total)}!`;
+        ? `${formatCNMoney(av.base, true)} ${factorPart} = ${formatCNDelta(av.total, true)}!`
+        : `${formatCNMoney(av.base, true)} → ${formatCNDelta(av.total, true)}!`;
 
       const boxW = Math.min(
         width - 24,
@@ -7189,249 +7897,232 @@ export class PixelRenderer {
     const dayLabel = isBoss
       ? snapshot.mode === 'endless'
         ? `D${snapshot.day}·Boss`
-        : `第${snapshot.day}夜·Boss`
+        : isPortrait
+          ? `D${snapshot.day}·Boss`
+          : `第${snapshot.day}夜·Boss`
       : snapshot.mode === 'endless'
         ? `无尽D${snapshot.day}`
-        : `第${snapshot.day}夜·幕${snapshot.act}`;
+        : isPortrait
+          ? `第${snapshot.day}夜`
+          : `第${snapshot.day}夜·幕${snapshot.act}`;
 
-    const timeFrac =
-      snapshot.shiftDuration > 0
-        ? Math.max(0, Math.min(1, snapshot.timeRemaining / snapshot.shiftDuration))
-        : 0;
-    const lowTime = snapshot.timeRemaining <= 15;
-    const quota = Math.max(1, snapshot.nightQuota || 1);
-    const quotaMet = snapshot.shiftEarnings >= quota;
-    const quotaFrac = Math.max(0, Math.min(1, snapshot.shiftEarnings / quota));
+    // Wave Queue Progress (NO stopwatch!)
+    const queueTotal = Math.max(1, snapshot.queueTotal || 1);
+    const queueRemaining = Math.max(0, snapshot.queueRemaining ?? 0);
+    const queueActive = Math.max(0, snapshot.queueActive ?? 0);
+    const waveCleared = Boolean(snapshot.shiftReadyToClose || (queueRemaining === 0 && queueActive === 0));
+    const clearedCount = Math.max(0, queueTotal - queueRemaining - queueActive);
+    const waveProgress = waveCleared ? 1 : Math.max(0, Math.min(1, clearedCount / queueTotal));
+
     const maxHearts = Math.max(1, Math.min(5, snapshot.maxHearts || 3));
     const hearts = Math.max(0, Math.min(maxHearts, snapshot.hearts ?? maxHearts));
+    const walletFlash = this.walletPulseTimer > 0;
 
     if (!isPortrait) {
-      // === LANDSCAPE 640x28 SINGLE SLEEK ROW (strictly zero overlap with hudUlt..hudPause!) ===
+      // === LANDSCAPE 640x28 SINGLE SLEEK ROW (left 3..422, right 6 buttons 425..637!) ===
 
-      // 1. Night & Act Pill (x: 4..74)
+      // 1. Night & Act Pill (x: 3..65)
       drawPixelBox(
         ctx,
-        4,
         3,
-        70,
+        3,
+        62,
         22,
         isBoss ? '#6B0D27' : PALETTE.zxRed,
         isBoss && Math.floor(this.time * 6) % 2 === 0 ? PALETTE.zxWhite : PALETTE.zxYellow,
       );
-      this.queueHdText(55, dayLabel, 39, 14, {
-        size: 7.5,
-        minCssSize: 13,
+      this.queueHdText(55, dayLabel, 34, 14, {
+        size: 7.4,
+        minCssSize: 12.5,
         maxLogicalHeight: 16,
-        maxWidth: 64,
+        maxWidth: 56,
         color: PALETTE.zxYellow,
         outlineColor: PALETTE.zxRedDeep,
         align: 'center',
         baseline: 'middle',
       });
 
-      // 2. Countdown Timer (x: 77..127)
-      const tx = 77;
-      const tw = 50;
-      drawPixelBox(ctx, tx, 3, tw, 22, PALETTE.uiPanel, lowTime ? PALETTE.zxRedLight : PALETTE.uiBorder);
-      ctx.fillStyle = lowTime ? PALETTE.zxRed : PALETTE.neonCyanDim;
-      ctx.fillRect(tx + 1, 4, Math.round((tw - 2) * timeFrac), 20);
-      this.queueHdText(55, formatClock(snapshot.timeRemaining), tx + tw / 2, 14, {
-        size: 8.5,
-        minCssSize: 13,
-        maxLogicalHeight: 16,
-        maxWidth: tw - 6,
-        color: lowTime && Math.floor(this.time * 6) % 2 === 0 ? PALETTE.zxYellow : PALETTE.zxWhite,
-        align: 'center',
-        baseline: 'middle',
-        mono: true,
-      });
-
-      // 3. Quota Progress Mini-Bar (x: 130..208)
-      const qx = 130;
-      const qw = 78;
+      // 2. Wave Queue Counter Pill (x: 67..131) — ZERO stopwatch!
+      const qx = 67;
+      const qw = 64;
       drawPixelBox(
         ctx,
         qx,
         3,
         qw,
         22,
-        PALETTE.uiPanel,
-        quotaMet ? PALETTE.neonGreen : PALETTE.uiBorder,
+        waveCleared ? '#13472B' : PALETTE.uiPanel,
+        waveCleared ? PALETTE.neonGreen : PALETTE.uiBorder,
       );
-      ctx.fillStyle = quotaMet ? '#1B7A43' : '#254D6E';
-      ctx.fillRect(qx + 1, 4, Math.round((qw - 2) * quotaFrac), 20);
-      if (quotaMet) {
-        ctx.fillStyle = rgba(PALETTE.neonGreen, 0.35);
-        ctx.fillRect(qx + 1, 4, qw - 2, 3);
-      }
-      this.queueHdText(
-        55,
-        quotaMet ? `✓¥${snapshot.shiftEarnings}/${quota}` : `¥${snapshot.shiftEarnings}/¥${quota}`,
-        qx + qw / 2,
-        14,
-        {
-          size: 7.5,
-          minCssSize: 12.5,
-          maxLogicalHeight: 16,
-          maxWidth: qw - 6,
-          color: quotaMet ? PALETTE.zxWhite : PALETTE.zxYellowLight,
-          align: 'center',
-          baseline: 'middle',
-          mono: true,
-        },
-      );
+      ctx.fillStyle = waveCleared ? '#1E7A46' : PALETTE.neonCyanDim;
+      ctx.fillRect(qx + 1, 4, Math.round((qw - 2) * waveProgress), 20);
+      const queueLabel = waveCleared
+        ? '👥 清场✓'
+        : queueRemaining > 0
+          ? `👥余${queueRemaining}(场${queueActive})`
+          : `👥在场${queueActive}/${queueTotal}`;
+      this.queueHdText(55, queueLabel, qx + qw / 2, 14, {
+        size: 7.4,
+        minCssSize: 12,
+        maxLogicalHeight: 16,
+        maxWidth: qw - 6,
+        color: waveCleared ? PALETTE.zxYellowLight : PALETTE.zxWhite,
+        align: 'center',
+        baseline: 'middle',
+      });
 
-      // 4. Run Hearts ❤️ (x: 211..263)
-      const hx = 211;
-      const hw = 52;
+      // 3. Evolving On-Fire Revenue Progress Bar Pill (`zones.hudRevenueRect`: x: 133..235)
+      this.drawEvolvingRevenueBar(ctx, zones.hudRevenueRect, snapshot, false);
+
+      // 4. Run Hearts ❤️ (x: 237..283)
+      const hx = 237;
+      const hw = 46;
       drawPixelBox(ctx, hx, 3, hw, 22, PALETTE.uiPanel, PALETTE.uiBorder);
       this.queueHdDraw(55, (hdCtx, metrics) => {
-        const spacing = maxHearts <= 3 ? 13 : Math.floor((hw - 8) / maxHearts);
+        const spacing = maxHearts <= 3 ? 12 : Math.floor((hw - 6) / maxHearts);
         const startX = hx + hw / 2 - ((maxHearts - 1) * spacing) / 2;
-        const radius = maxHearts <= 3 ? 5.0 : 4.0;
+        const radius = maxHearts <= 3 ? 4.6 : 3.8;
         for (let i = 0; i < maxHearts; i++) {
           drawHdHeart(hdCtx, startX + i * spacing, 14.5, radius, metrics, i < hearts);
         }
       });
 
-      // 5. Coins (x: 266..342)
-      drawPixelBox(ctx, 266, 3, 76, 22, PALETTE.uiPanel, PALETTE.zxYellowDark);
-      drawHudIcon(ctx, 'coin', 276, 14, PALETTE.zxYellow, 1);
-      this.queueHdText(55, `¥${snapshot.money}`, 284, 14, {
-        size: 8.8,
-        minCssSize: 13.5,
+      // 5. Wallet Balance (`zones.hudWalletRect`: x: 285..351) with CN Big Numbers & Coin Vacuum Flash!
+      const wr = zones.hudWalletRect;
+      drawPixelBox(
+        ctx,
+        wr.x,
+        wr.y,
+        wr.w,
+        wr.h,
+        walletFlash ? '#4A3106' : PALETTE.uiPanel,
+        walletFlash ? PALETTE.zxWhite : PALETTE.zxYellowDark,
+      );
+      drawHudIcon(ctx, 'coin', wr.x + 9, wr.y + wr.h / 2, walletFlash ? PALETTE.zxWhite : PALETTE.zxYellow, 1);
+      this.queueHdText(55, formatCNMoney(snapshot.money, true), wr.x + 16, wr.y + wr.h / 2, {
+        size: 8.4,
+        minCssSize: 13,
         maxLogicalHeight: 16,
-        maxWidth: 55,
-        color: PALETTE.zxYellow,
+        maxWidth: wr.w - 19,
+        color: walletFlash ? PALETTE.zxWhite : PALETTE.zxYellow,
         baseline: 'middle',
-        mono: true,
+        mono: false,
       });
 
-      // 6. Combo / Fever + Optional Active Event Chip (x: 345..447, clear of hudUlt at 450!)
+      // 6. Combo / Fever + Optional Active Event Chip (x: 353..422, strictly clear of hudSpeed at 425!)
       const hasCompactEvent = Boolean(snapshot.activeEvent && snapshot.activeEvent.bannerTimer <= 0);
       if (hasCompactEvent && snapshot.activeEvent) {
-        this.drawComboPill(ctx, 345, 3, 53, 22, snapshot, true);
-        drawPixelBox(ctx, 400, 3, 47, 22, '#361229', PALETTE.neonPink);
+        this.drawComboPill(ctx, 353, 3, 33, 22, snapshot, true);
+        drawPixelBox(ctx, 388, 3, 34, 22, '#361229', PALETTE.neonPink);
         this.queueHdText(
           55,
-          `${snapshot.activeEvent.name.slice(0, 3)}${Math.ceil(snapshot.activeEvent.remaining)}s`,
-          423.5,
+          `${snapshot.activeEvent.name.slice(0, 2)}${Math.ceil(snapshot.activeEvent.remaining)}s`,
+          405,
           14,
           {
-            size: 6.8,
-            minCssSize: 11,
+            size: 6.5,
+            minCssSize: 10.5,
             maxLogicalHeight: 15,
-            maxWidth: 43,
+            maxWidth: 30,
             color: PALETTE.zxYellow,
             align: 'center',
             baseline: 'middle',
           },
         );
       } else {
-        this.drawComboPill(ctx, 345, 3, 102, 22, snapshot, false);
+        this.drawComboPill(ctx, 353, 3, 69, 22, snapshot, false);
       }
     } else {
-      // === PORTRAIT 360x44 CLEAN TWO-ROW HUD (left 4..206, right 5 buttons 208..357) ===
+      // === PORTRAIT 360x44 CLEAN TWO-ROW HUD (left 3..183, right 6 buttons 186..358!) ===
 
-      // Row 1 (y: 3, h: 18): Night/Act + Timer + Hearts + Coins
+      // Row 1 (y: 2, h: 19): Night/Act + Wave Queue + Hearts + Wallet
       drawPixelBox(
         ctx,
-        4,
         3,
-        54,
-        18,
+        2,
+        44,
+        19,
         isBoss ? '#6B0D27' : PALETTE.zxRed,
         isBoss ? PALETTE.zxYellowLight : PALETTE.zxYellow,
       );
-      this.queueHdText(55, dayLabel, 31, 12, {
-        size: 9.5,
-        minCssSize: 12,
+      this.queueHdText(55, dayLabel, 25, 11.5, {
+        size: 9.2,
+        minCssSize: 11.5,
         maxLogicalHeight: 14,
-        maxWidth: 48,
+        maxWidth: 40,
         color: PALETTE.zxYellow,
         outlineColor: PALETTE.zxRedDeep,
         align: 'center',
         baseline: 'middle',
       });
 
-      const tx = 60;
-      const tw = 42;
-      drawPixelBox(ctx, tx, 3, tw, 18, PALETTE.uiPanel, lowTime ? PALETTE.zxRedLight : PALETTE.uiBorder);
-      ctx.fillStyle = lowTime ? PALETTE.zxRed : PALETTE.neonCyanDim;
-      ctx.fillRect(tx + 1, 4, Math.round((tw - 2) * timeFrac), 16);
-      this.queueHdText(55, formatClock(snapshot.timeRemaining), tx + tw / 2, 12, {
-        size: 10.5,
-        minCssSize: 12.5,
-        maxLogicalHeight: 14,
-        maxWidth: tw - 4,
-        color: PALETTE.zxWhite,
-        align: 'center',
-        baseline: 'middle',
-        mono: true,
-      });
-
-      const hx = 104;
-      const hw = 44;
-      drawPixelBox(ctx, hx, 3, hw, 18, PALETTE.uiPanel, PALETTE.uiBorder);
-      this.queueHdDraw(55, (hdCtx, metrics) => {
-        const spacing = maxHearts <= 3 ? 11.5 : Math.floor((hw - 6) / maxHearts);
-        const startX = hx + hw / 2 - ((maxHearts - 1) * spacing) / 2;
-        const radius = maxHearts <= 3 ? 4.1 : 3.3;
-        for (let i = 0; i < maxHearts; i++) {
-          drawHdHeart(hdCtx, startX + i * spacing, 12.5, radius, metrics, i < hearts);
-        }
-      });
-
-      drawPixelBox(ctx, 150, 3, 56, 18, PALETTE.uiPanel, PALETTE.zxYellowDark);
-      drawHudIcon(ctx, 'coin', 158, 12, PALETTE.zxYellow, 1);
-      this.queueHdText(55, `¥${snapshot.money}`, 165, 12, {
-        size: 10.5,
-        minCssSize: 12.5,
-        maxLogicalHeight: 14,
-        maxWidth: 38,
-        color: PALETTE.zxYellow,
-        baseline: 'middle',
-        mono: true,
-      });
-
-      // Row 2 (y: 23, h: 18): Quota Mini-Bar + Combo/Fever
-      const qx = 4;
-      const qw = 102;
+      const qx = 49;
+      const qw = 48;
       drawPixelBox(
         ctx,
         qx,
-        23,
+        2,
         qw,
-        18,
-        PALETTE.uiPanel,
-        quotaMet ? PALETTE.neonGreen : PALETTE.uiBorder,
+        19,
+        waveCleared ? '#13472B' : PALETTE.uiPanel,
+        waveCleared ? PALETTE.neonGreen : PALETTE.uiBorder,
       );
-      ctx.fillStyle = quotaMet ? '#1B7A43' : '#254D6E';
-      ctx.fillRect(qx + 1, 24, Math.round((qw - 2) * quotaFrac), 16);
-      this.queueHdText(
-        55,
-        quotaMet
-          ? `✓达标 ¥${snapshot.shiftEarnings}`
-          : `目标 ¥${snapshot.shiftEarnings}/${quota}`,
-        qx + qw / 2,
-        32,
-        {
-          size: 9.8,
-          minCssSize: 12,
-          maxLogicalHeight: 14,
-          maxWidth: qw - 6,
-          color: quotaMet ? PALETTE.zxWhite : PALETTE.zxYellowLight,
-          align: 'center',
-          baseline: 'middle',
-        },
-      );
+      ctx.fillStyle = waveCleared ? '#1E7A46' : PALETTE.neonCyanDim;
+      ctx.fillRect(qx + 1, 3, Math.round((qw - 2) * waveProgress), 17);
+      const pQueueLabel = waveCleared
+        ? '👥清场✓'
+        : `👥余${queueRemaining}/${queueTotal}`;
+      this.queueHdText(55, pQueueLabel, qx + qw / 2, 11.5, {
+        size: 9.2,
+        minCssSize: 11.5,
+        maxLogicalHeight: 14,
+        maxWidth: qw - 4,
+        color: waveCleared ? PALETTE.zxYellowLight : PALETTE.zxWhite,
+        align: 'center',
+        baseline: 'middle',
+      });
 
-      this.drawComboPill(ctx, 109, 23, 97, 18, snapshot, false);
+      const hx = 99;
+      const hw = 36;
+      drawPixelBox(ctx, hx, 2, hw, 19, PALETTE.uiPanel, PALETTE.uiBorder);
+      this.queueHdDraw(55, (hdCtx, metrics) => {
+        const spacing = maxHearts <= 3 ? 10 : Math.floor((hw - 4) / maxHearts);
+        const startX = hx + hw / 2 - ((maxHearts - 1) * spacing) / 2;
+        const radius = maxHearts <= 3 ? 3.8 : 3.0;
+        for (let i = 0; i < maxHearts; i++) {
+          drawHdHeart(hdCtx, startX + i * spacing, 12, radius, metrics, i < hearts);
+        }
+      });
+
+      const wr = zones.hudWalletRect;
+      drawPixelBox(
+        ctx,
+        wr.x,
+        wr.y,
+        wr.w,
+        wr.h,
+        walletFlash ? '#4A3106' : PALETTE.uiPanel,
+        walletFlash ? PALETTE.zxWhite : PALETTE.zxYellowDark,
+      );
+      this.queueHdText(55, formatCNMoney(snapshot.money, true), wr.x + wr.w / 2, wr.y + wr.h / 2, {
+        size: 9.8,
+        minCssSize: 12,
+        maxLogicalHeight: 14,
+        maxWidth: wr.w - 4,
+        color: walletFlash ? PALETTE.zxWhite : PALETTE.zxYellow,
+        align: 'center',
+        baseline: 'middle',
+      });
+
+      // Row 2 (y: 23, h: 19): Evolving On-Fire Revenue Bar (`hudRevenueRect`) + Combo/Fever
+      this.drawEvolvingRevenueBar(ctx, zones.hudRevenueRect, snapshot, true);
+      this.drawComboPill(ctx, 117, 23, 66, 19, snapshot, true);
     }
 
-    // 5 Clean Top-Right HUD Buttons (`hud_ult`, `hud_build`, `hud_mute`, `hud_settings`, `hud_pause`)
+    // 6 Clean Top-Right HUD Buttons (`hud_speed`, `hud_ult`, `hud_build`, `hud_mute`, `hud_settings`, `hud_pause`)
     const usedSlots = Math.max(0, snapshot.usedCardSlots ?? Object.keys(snapshot.cards ?? {}).length);
     const maxSlots = Math.max(1, snapshot.maxCardSlots ?? 6);
+    this.drawSpeedHudButton(ctx, zones.hudSpeed, snapshot.simSpeed, this.hoverHitboxId === 'hud_speed');
     this.drawUltHudButton(ctx, zones.hudUlt, snapshot, this.hoverHitboxId === 'hud_ult');
     this.drawBuildHudButton(ctx, zones.hudBuild, usedSlots, maxSlots, this.hoverHitboxId === 'hud_build');
     this.drawHudButton(ctx, zones.hudMute, 'sound', this.hoverHitboxId === 'hud_mute');
@@ -7445,7 +8136,205 @@ export class PixelRenderer {
   }
 
   /**
-   * Glowing 「鸡王黄金时刻 [X]」 Ultimate Charge Button (`hud_ult`)
+   * 🔥 Evolving On-Fire Revenue Progress Bar (`revenueFireTier`: 0 / 1 / 2 / 3):
+   * - Tier 0 (<100%): Clean crisp amber/gold fill bar
+   * - Tier 1 (>=100%): Glowing golden metallic border + twinkling gold sparkles + `✓达标` shimmer
+   * - Tier 2 (>=200%): Animated rising BLUE PIXEL FLAMES (`#38E2F2`/`#1E90FF`/`#E0FFFF`) + `🔥200%+`
+   * - Tier 3 (>=500%): Blazing PURPLE-GOLD PIXEL LIGHTNING (`#D678FF`/`#FFE41E`/`#FFFFFF`) + `⚡500%暴走!`
+   */
+  private drawEvolvingRevenueBar(
+    ctx: CanvasRenderingContext2D,
+    rect: Rect,
+    snapshot: HudSnapshot,
+    isPortrait: boolean,
+  ): void {
+    const quota = Math.max(1, snapshot.nightQuota || 1);
+    const ratio = snapshot.shiftEarnings / quota;
+    const tier: 0 | 1 | 2 | 3 =
+      snapshot.revenueFireTier !== undefined
+        ? snapshot.revenueFireTier
+        : ratio >= 5
+          ? 3
+          : ratio >= 2
+            ? 2
+            : ratio >= 1
+              ? 1
+              : 0;
+    const fillFrac = Math.max(0, Math.min(1, ratio));
+    const pulse = Math.floor(this.time * 12) % 2 === 0;
+
+    // Tier 2 BLUE PIXEL FLAMES & Tier 3 PURPLE-GOLD LIGHTNING backing glow!
+    if (tier === 2) {
+      drawBluePixelFlames(ctx, rect.x, rect.y, rect.w, rect.h, this.time);
+    } else if (tier === 3) {
+      drawPurpleGoldLightning(ctx, rect.x, rect.y, rect.w, rect.h, this.time);
+    } else if (tier === 1) {
+      ctx.fillStyle = rgba(PALETTE.zxYellow, pulse ? 0.28 : 0.16);
+      ctx.fillRect(rect.x - 1, rect.y - 1, rect.w + 2, rect.h + 2);
+    }
+
+    const bg =
+      tier === 3
+        ? '#2B0E4A'
+        : tier === 2
+          ? '#0B2E59'
+          : tier === 1
+            ? '#4A3106'
+            : PALETTE.uiPanel;
+    const border =
+      tier === 3
+        ? pulse
+          ? PALETTE.lightningGold
+          : PALETTE.lightningPurple
+        : tier === 2
+          ? pulse
+            ? PALETTE.fireBlueCore
+            : PALETTE.fireBlueBright
+          : tier === 1
+            ? pulse
+              ? PALETTE.zxYellowLight
+              : PALETTE.zxYellow
+            : PALETTE.zxYellowDark;
+
+    drawPixelBox(ctx, rect.x, rect.y, rect.w, rect.h, bg, border, tier >= 1 ? PALETTE.zxWhite : undefined);
+
+    // Interior fill bar
+    const innerW = rect.w - 2;
+    const innerH = rect.h - 2;
+    const fillW = Math.round(innerW * fillFrac);
+    if (fillW > 0) {
+      if (tier === 3) {
+        ctx.fillStyle = PALETTE.lightningViolet;
+        ctx.fillRect(rect.x + 1, rect.y + 1, innerW, innerH);
+        ctx.fillStyle = rgba(PALETTE.lightningGold, pulse ? 0.55 : 0.35);
+        ctx.fillRect(rect.x + 1, rect.y + 1, innerW, Math.max(3, Math.floor(innerH * 0.45)));
+      } else if (tier === 2) {
+        ctx.fillStyle = PALETTE.fireBlueMid;
+        ctx.fillRect(rect.x + 1, rect.y + 1, innerW, innerH);
+        ctx.fillStyle = rgba(PALETTE.fireBlueBright, 0.72);
+        ctx.fillRect(rect.x + 1, rect.y + 1, innerW, Math.max(3, Math.floor(innerH * 0.45)));
+      } else if (tier === 1) {
+        ctx.fillStyle = '#B8780A';
+        ctx.fillRect(rect.x + 1, rect.y + 1, innerW, innerH);
+        ctx.fillStyle = PALETTE.ultGold;
+        ctx.fillRect(rect.x + 1, rect.y + 1, innerW, Math.max(3, Math.floor(innerH * 0.35)));
+      } else {
+        ctx.fillStyle = '#9E610E';
+        ctx.fillRect(rect.x + 1, rect.y + 1, fillW, innerH);
+        ctx.fillStyle = PALETTE.oilWarmAmber;
+        ctx.fillRect(rect.x + 1, rect.y + 1, fillW, Math.max(3, Math.floor(innerH * 0.4)));
+      }
+    }
+
+    // Tier 1 twinkling golden metallic sparkles & shimmer sweep!
+    if (tier === 1) {
+      const sweepX = rect.x + 1 + Math.floor((this.time * 55) % Math.max(8, innerW));
+      ctx.fillStyle = rgba(PALETTE.zxWhite, 0.52);
+      ctx.fillRect(sweepX, rect.y + 1, Math.min(4, rect.x + rect.w - 1 - sweepX), innerH);
+      for (let sp = 0; sp < 3; sp++) {
+        const sx = rect.x + 6 + ((sp * 33 + Math.floor(this.time * 18)) % Math.max(8, rect.w - 12));
+        const sy = rect.y + 2 + ((sp * 5) % Math.max(4, rect.h - 5));
+        ctx.fillStyle = (Math.floor(this.time * 10) + sp) % 2 === 0 ? PALETTE.zxWhite : PALETTE.zxYellowLight;
+        ctx.fillRect(sx, sy, 2, 2);
+      }
+    }
+
+    // Re-draw foreground lightning/flames lightly over top rim so Tier 2 & Tier 3 pop on Layer 1!
+    if (tier === 2) {
+      drawBluePixelFlames(ctx, rect.x, rect.y, rect.w, 6, this.time + 0.35);
+    } else if (tier === 3) {
+      drawPurpleGoldLightning(ctx, rect.x, rect.y, rect.w, rect.h, this.time);
+    }
+
+    const earnedStr = formatCNMoney(snapshot.shiftEarnings, true);
+    const quotaStr = formatCNMoney(quota, true);
+    const label =
+      tier === 3
+        ? `⚡500%暴走! ${earnedStr}`
+        : tier === 2
+          ? `🔥200%+ ${earnedStr}`
+          : tier === 1
+            ? `✓达标 ${earnedStr}`
+            : `${earnedStr}/${quotaStr}`;
+
+    this.queueHdText(56, label, rect.x + rect.w / 2, rect.y + rect.h / 2, {
+      size: isPortrait ? 9.4 : 7.4,
+      minCssSize: 12,
+      maxLogicalHeight: rect.h - 4,
+      maxWidth: rect.w - 6,
+      color:
+        tier === 3
+          ? pulse
+            ? PALETTE.zxWhite
+            : PALETTE.lightningGold
+          : tier === 2
+            ? PALETTE.fireBlueCore
+            : tier === 1
+              ? PALETTE.zxWhite
+              : PALETTE.zxYellowLight,
+      outlineColor: tier === 3 ? '#240542' : tier === 2 ? '#051E42' : '#0A0D1C',
+      outlineWidth: 2.3,
+      align: 'center',
+      baseline: 'middle',
+    });
+  }
+
+  /**
+   * ⏩ Clean Speed Toggle Button (`hud_speed`, >= 24x24 logical px): `1x` cool dark / `1.5x` glowing amber-gold!
+   */
+  private drawSpeedHudButton(
+    ctx: CanvasRenderingContext2D,
+    rect: Rect,
+    simSpeed: 1 | 1.5,
+    hovered: boolean,
+  ): void {
+    const isFast = simSpeed === 1.5;
+    const pulse = isFast && Math.floor(this.time * 8) % 2 === 0;
+
+    if (isFast) {
+      ctx.fillStyle = rgba(PALETTE.speedActiveBorder, pulse ? 0.32 : 0.18);
+      ctx.fillRect(rect.x - 1, rect.y - 1, rect.w + 2, rect.h + 2);
+    }
+
+    drawPixelBox(
+      ctx,
+      rect.x,
+      rect.y,
+      rect.w,
+      rect.h,
+      isFast
+        ? hovered
+          ? '#875407'
+          : PALETTE.speedActiveBg
+        : hovered
+          ? PALETTE.uiCardHover
+          : '#141D38',
+      isFast
+        ? pulse
+          ? PALETTE.zxWhite
+          : PALETTE.speedActiveBorder
+        : hovered
+          ? PALETTE.zxYellow
+          : PALETTE.uiBorderBright,
+      isFast ? PALETTE.zxYellowLight : undefined,
+    );
+
+    this.queueHdText(55, isFast ? '1.5x' : '1x', rect.x + rect.w / 2, rect.y + rect.h / 2, {
+      size: this.orientation === 'portrait' ? 9.5 : 7.8,
+      minCssSize: 12,
+      maxLogicalHeight: rect.h - 5,
+      maxWidth: rect.w - 4,
+      color: isFast ? PALETTE.zxYellowLight : PALETTE.uiText,
+      outlineColor: isFast ? '#2E1602' : '#080B18',
+      outlineWidth: 2.1,
+      align: 'center',
+      baseline: 'middle',
+      mono: true,
+    });
+  }
+
+  /**
+   * 🎆 Spectacle-Aware Ultimate Button (`hud_ult`) showing active Spectacle icon & rainbow-gold pulse at 100%!
    */
   private drawUltHudButton(
     ctx: CanvasRenderingContext2D,
@@ -7455,72 +8344,92 @@ export class PixelRenderer {
   ): void {
     const isPortrait = this.orientation === 'portrait';
     const charge = Math.max(0, Math.min(100, snapshot.ultCharge ?? 0));
-    const ultActive = (snapshot.ultActiveTimer ?? 0) > 0;
+    const specActive = Boolean(snapshot.spectacle?.active);
+    const ultActive = specActive || (snapshot.ultActiveTimer ?? 0) > 0;
     const isReady = charge >= 100 && !ultActive;
+    const specDef =
+      SPECTACLE_DEFINITIONS[snapshot.activeSpectacleKind] ?? SPECTACLE_DEFINITIONS.golden_oil_tower;
+    const rainbowPalette = [
+      PALETTE.zxYellow,
+      PALETTE.neonPink,
+      PALETTE.neonCyan,
+      PALETTE.lightningPurple,
+      PALETTE.zxWhite,
+    ];
+    const rainbowCol = rainbowPalette[Math.floor(this.time * 12) % rainbowPalette.length];
     const pulse = Math.floor(this.time * 10) % 2 === 0;
 
     if (ultActive || isReady) {
-      // Radiant outer glow aura
-      ctx.fillStyle = rgba(pulse ? PALETTE.zxYellowLight : PALETTE.ultGold, 0.3);
+      ctx.fillStyle = rgba(rainbowCol, 0.36);
       ctx.fillRect(rect.x - 1, rect.y - 1, rect.w + 2, rect.h + 2);
     }
 
     const bg = ultActive
       ? pulse
-        ? '#8C4D06'
-        : '#663404'
+        ? '#7D3506'
+        : '#541E05'
       : isReady
         ? pulse
-          ? '#7D4A05'
-          : '#5E3204'
+          ? '#753B08'
+          : '#4E1D3B'
         : hovered
           ? '#242F57'
           : '#141B36';
     const border =
       ultActive || isReady
-        ? pulse
-          ? PALETTE.zxWhite
-          : PALETTE.zxYellow
+        ? rainbowCol
         : hovered
-          ? PALETTE.ultGold
+          ? specDef.accentColor
           : '#4E5C8A';
 
-    drawPixelBox(ctx, rect.x, rect.y, rect.w, rect.h, bg, border, ultActive || isReady ? PALETTE.zxYellowLight : undefined);
+    drawPixelBox(
+      ctx,
+      rect.x,
+      rect.y,
+      rect.w,
+      rect.h,
+      bg,
+      border,
+      ultActive || isReady ? PALETTE.zxWhite : undefined,
+    );
 
-    // Animated charge fill bar inside button (`0%..100%`)
     const innerW = rect.w - 2;
     const innerH = rect.h - 2;
     if (ultActive) {
-      const activeFrac = Math.max(0, Math.min(1, (snapshot.ultActiveTimer ?? 0) / 6));
-      ctx.fillStyle = pulse ? PALETTE.ultGold : PALETTE.ultAmber;
+      const activeFrac = specActive && snapshot.spectacle
+        ? Math.max(0, Math.min(1, 1 - snapshot.spectacle.elapsed / Math.max(0.1, snapshot.spectacle.duration)))
+        : Math.max(0, Math.min(1, (snapshot.ultActiveTimer ?? 0) / 6));
+      ctx.fillStyle = pulse ? specDef.accentColor : specDef.secondaryColor;
       ctx.fillRect(rect.x + 1, rect.y + 1, Math.round(innerW * activeFrac), innerH);
     } else if (isReady) {
-      ctx.fillStyle = pulse ? PALETTE.ultGold : PALETTE.ultAmber;
+      ctx.fillStyle = pulse ? PALETTE.ultGold : specDef.accentColor;
       ctx.fillRect(rect.x + 1, rect.y + 1, innerW, innerH);
-      // Shimmering diagonal sweep highlight across ready Ultimate button!
-      const sweepX = rect.x + 1 + Math.floor((this.time * 48) % Math.max(6, innerW));
-      ctx.fillStyle = rgba(PALETTE.zxWhite, 0.55);
+      const sweepX = rect.x + 1 + Math.floor((this.time * 54) % Math.max(6, innerW));
+      ctx.fillStyle = rgba(PALETTE.zxWhite, 0.65);
       ctx.fillRect(sweepX, rect.y + 1, Math.min(4, rect.x + rect.w - 1 - sweepX), innerH);
     } else if (charge > 0) {
       const fillW = Math.round(innerW * (charge / 100));
-      ctx.fillStyle = '#6B4610';
+      ctx.fillStyle = rgba(specDef.accentColor, 0.35);
       ctx.fillRect(rect.x + 1, rect.y + 1, fillW, innerH);
-      ctx.fillStyle = PALETTE.ultAmber;
+      ctx.fillStyle = specDef.accentColor;
       ctx.fillRect(rect.x + 1, rect.y + innerH - 2, fillW, 3);
     }
 
-    const label = ultActive
-      ? `⚡${(snapshot.ultActiveTimer ?? 0).toFixed(1)}s`
-      : isReady
-        ? isPortrait
-          ? '⚡大招'
-          : '⚡大招[X]'
-        : isPortrait
-          ? `⚡${Math.floor(charge)}%`
-          : `⚡${Math.floor(charge)}%[X]`;
+    const icon = specDef.icon;
+    const label = specActive && snapshot.spectacle
+      ? `${icon}${Math.max(0, snapshot.spectacle.duration - snapshot.spectacle.elapsed).toFixed(1)}s`
+      : ultActive
+        ? `${icon}${(snapshot.ultActiveTimer ?? 0).toFixed(1)}s`
+        : isReady
+          ? isPortrait
+            ? `${icon}大招`
+            : `${icon}大招[X]`
+          : isPortrait
+            ? `${icon}${Math.floor(charge)}%`
+            : `${icon}${Math.floor(charge)}%[X]`;
 
     this.queueHdText(55, label, rect.x + rect.w / 2, rect.y + rect.h / 2, {
-      size: isPortrait ? 10 : 7.3,
+      size: isPortrait ? 9.5 : 7.2,
       minCssSize: 12,
       maxLogicalHeight: rect.h - 5,
       maxWidth: rect.w - 4,
@@ -7740,6 +8649,60 @@ export class PixelRenderer {
     }
   }
 
+  private drawSpectacleBorder(
+    ctx: CanvasRenderingContext2D,
+    w: number,
+    h: number,
+    spec: SpectacleState,
+  ): void {
+    const def = SPECTACLE_DEFINITIONS[spec.kind] ?? SPECTACLE_DEFINITIONS.golden_oil_tower;
+    const step = 10;
+    const phase = Math.floor(this.time * 22);
+    ctx.fillStyle = rgba(def.accentColor, 0.18);
+    ctx.fillRect(0, 0, w, 5);
+    ctx.fillRect(0, h - 5, w, 5);
+    ctx.fillRect(0, 0, 5, h);
+    ctx.fillRect(w - 5, 0, 5, h);
+
+    for (let x = 0, idx = 0; x < w; x += step, idx++) {
+      const m = (idx + phase) % 3;
+      const col = m === 0 ? PALETTE.zxWhite : m === 1 ? def.accentColor : def.secondaryColor;
+      ctx.fillStyle = col;
+      ctx.fillRect(x, 0, Math.min(step - 1, w - x), 3);
+      ctx.fillRect(x, h - 3, Math.min(step - 1, w - x), 3);
+    }
+    for (let y = 0, idx = 0; y < h; y += step, idx++) {
+      const m = (idx + phase) % 3;
+      const col = m === 0 ? def.accentColor : m === 1 ? PALETTE.zxWhite : def.secondaryColor;
+      ctx.fillStyle = col;
+      ctx.fillRect(0, y, 3, Math.min(step - 1, h - y));
+      ctx.fillRect(w - 3, y, 3, Math.min(step - 1, h - y));
+    }
+  }
+
+  private drawOverclockBorder(ctx: CanvasRenderingContext2D, w: number, h: number): void {
+    const step = 12;
+    const phase = Math.floor(this.time * 16);
+    ctx.fillStyle = rgba(PALETTE.frenzyGold, 0.11);
+    ctx.fillRect(0, 0, w, 3);
+    ctx.fillRect(0, h - 3, w, 3);
+    ctx.fillRect(0, 0, 3, h);
+    ctx.fillRect(w - 3, 0, 3, h);
+
+    for (let x = 0, idx = 0; x < w; x += step, idx++) {
+      const col = (idx + phase) % 2 === 0 ? PALETTE.frenzyGold : PALETTE.frenzyOrange;
+      ctx.fillStyle = col;
+      ctx.fillRect(x, 0, Math.min(step - 2, w - x), 2);
+      ctx.fillRect(x, h - 2, Math.min(step - 2, w - x), 2);
+    }
+    for (let y = 0, idx = 0; y < h; y += step, idx++) {
+      const col = (idx + phase) % 2 === 0 ? PALETTE.frenzyOrange : PALETTE.frenzyGold;
+      ctx.fillStyle = col;
+      ctx.fillRect(0, y, 2, Math.min(step - 2, h - y));
+      ctx.fillRect(w - 2, y, 2, Math.min(step - 2, h - y));
+    }
+  }
+
   private drawFeverBorder(ctx: CanvasRenderingContext2D, w: number, h: number): void {
     const step = 12;
     const phase = Math.floor(this.time * 14);
@@ -7757,4 +8720,3 @@ export class PixelRenderer {
     }
   }
 }
-

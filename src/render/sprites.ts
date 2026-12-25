@@ -2345,4 +2345,359 @@ export function drawTakeoutScooterBag(
   ctx.fillRect(ix - 1, iy + 2, 2, 1);
 }
 
+// ============================================================================
+// 10. v5.0 SPINNING PHYSICS COINS, DIVING PIGEON RAID, GOLDEN CUTLET TOWER,
+//     SEALED CARD TALISMAN, BLUE PIXEL FLAMES & PURPLE-GOLD LIGHTNING
+// ============================================================================
 
+/**
+ * 4-frame crisp pixel-art spinning golden coin for the physical bouncing coin waterfall!
+ * Frame 0: Full round coin face | Frame 1: 3/4 left turn | Frame 2: Thin gleaming edge | Frame 3: 3/4 right turn
+ */
+export function drawSpinningCoinSprite(
+  ctx: CanvasRenderingContext2D,
+  cx: number,
+  cy: number,
+  frame: number,
+  scale = 1,
+): void {
+  const s = Math.max(1, Math.floor(scale));
+  const ix = Math.floor(cx);
+  const iy = Math.floor(cy);
+  const f = ((frame % 4) + 4) % 4;
+
+  if (f === 0) {
+    // Full face (7x7)
+    ctx.fillStyle = '#5C3204';
+    ctx.fillRect(ix - 2 * s, iy - 3 * s, 5 * s, 7 * s);
+    ctx.fillRect(ix - 3 * s, iy - 2 * s, 7 * s, 5 * s);
+    ctx.fillStyle = PALETTE.zxYellowDark;
+    ctx.fillRect(ix - 2 * s, iy - 2 * s, 5 * s, 5 * s);
+    ctx.fillStyle = PALETTE.zxYellow;
+    ctx.fillRect(ix - 2 * s, iy - 2 * s, 4 * s, 4 * s);
+    // Embossed center glint & specular highlight
+    ctx.fillStyle = PALETTE.zxYellowLight;
+    ctx.fillRect(ix - 1 * s, iy - 2 * s, 2 * s, 1 * s);
+    ctx.fillRect(ix - 2 * s, iy - 1 * s, 1 * s, 2 * s);
+    ctx.fillStyle = PALETTE.zxWhite;
+    ctx.fillRect(ix - 1 * s, iy - 1 * s, 1 * s, 1 * s);
+    ctx.fillStyle = '#B87206';
+    ctx.fillRect(ix, iy - 1 * s, 1 * s, 3 * s);
+    return;
+  }
+
+  if (f === 1 || f === 3) {
+    // 3/4 oblique coin (5x7)
+    ctx.fillStyle = '#5C3204';
+    ctx.fillRect(ix - 2 * s, iy - 3 * s, 5 * s, 7 * s);
+    ctx.fillStyle = PALETTE.zxYellowDark;
+    ctx.fillRect(ix - 1 * s, iy - 2 * s, 3 * s, 5 * s);
+    const brightX = f === 1 ? ix - 1 * s : ix;
+    ctx.fillStyle = PALETTE.zxYellow;
+    ctx.fillRect(brightX, iy - 2 * s, 2 * s, 5 * s);
+    ctx.fillStyle = PALETTE.zxWhite;
+    ctx.fillRect(brightX, iy - 1 * s, 1 * s, 2 * s);
+    return;
+  }
+
+  // Frame 2: Thin gleaming edge glint (2x7 + sparkle!)
+  ctx.fillStyle = '#6B3D06';
+  ctx.fillRect(ix - 1 * s, iy - 3 * s, 3 * s, 7 * s);
+  ctx.fillStyle = PALETTE.zxYellowLight;
+  ctx.fillRect(ix, iy - 2 * s, 1 * s, 5 * s);
+  ctx.fillStyle = PALETTE.zxWhite;
+  ctx.fillRect(ix, iy - 1 * s, 1 * s, 2 * s);
+}
+
+/**
+ * Aerodynamic diving pixel pigeon for 《百鸽朝凤 · 狂掠金街》 spectacle!
+ * Flaps wings rapidly with speed-streak trails and carries a mini sausage/cutlet/coin in beak!
+ */
+export function drawDivingPigeonSprite(
+  ctx: CanvasRenderingContext2D,
+  cx: number,
+  cy: number,
+  time: number,
+  isKing: boolean,
+  carryKind: 'cutlet' | 'sausage' | 'coin',
+  scale = 1,
+  flipX = false,
+): void {
+  const s = Math.max(1, Math.floor(scale));
+  const ix = Math.floor(cx);
+  const iy = Math.floor(cy);
+  const dir = flipX ? 1 : -1; // facing right when flipX=true, left when flipX=false
+
+  // High-speed diagonal motion streaks behind diving pigeon
+  ctx.fillStyle = rgba(isKing ? PALETTE.ultGold : PALETTE.zxWhite, isKing ? 0.72 : 0.45);
+  ctx.fillRect(ix - dir * (11 * s), iy - 3 * s, 8 * s, 1 * s);
+  ctx.fillRect(ix - dir * (14 * s), iy, 10 * s, 1 * s);
+  if (isKing) {
+    ctx.fillStyle = rgba(PALETTE.zxYellowLight, 0.8);
+    ctx.fillRect(ix - dir * (16 * s), iy + 3 * s, 12 * s, 2 * s);
+  }
+
+  // Reuse crisp Worker Pigeon / Golden Crown Pigeon King art with rapid dive flap!
+  drawWorkerPigeonSprite(ctx, ix, iy, time * 1.45, isKing, s, flipX);
+
+  // Mini loot carried in beak!
+  const beakX = ix + dir * (isKing ? 11 : 9) * s;
+  const beakY = iy + (isKing ? 1 : 0) * s;
+  if (carryKind === 'sausage') {
+    ctx.fillStyle = '#4A120A';
+    ctx.fillRect(beakX - 3 * s, beakY, 7 * s, 3 * s);
+    ctx.fillStyle = PALETTE.sausageMid;
+    ctx.fillRect(beakX - 2 * s, beakY + s, 5 * s, 1 * s);
+    ctx.fillStyle = PALETTE.sausageScore;
+    ctx.fillRect(beakX - s, beakY + s, s, s);
+    ctx.fillRect(beakX + s, beakY + s, s, s);
+  } else if (carryKind === 'cutlet') {
+    ctx.fillStyle = '#5C2B04';
+    ctx.fillRect(beakX - 3 * s, beakY - s, 6 * s, 5 * s);
+    ctx.fillStyle = PALETTE.cookPerfectMid;
+    ctx.fillRect(beakX - 2 * s, beakY, 4 * s, 3 * s);
+    ctx.fillStyle = PALETTE.cookPerfectLight;
+    ctx.fillRect(beakX - s, beakY, 2 * s, s);
+  } else {
+    drawSpinningCoinSprite(ctx, beakX, beakY + s, Math.floor(time * 16), Math.max(1, Math.floor(s * 0.7)));
+  }
+}
+
+/**
+ * Huge gleaming crispy golden cutlet slab for 《黄金油龙 · 冲天爆塔》 spiraling skyscraper!
+ */
+export function drawGoldenCutletTowerTile(
+  ctx: CanvasRenderingContext2D,
+  cx: number,
+  cy: number,
+  w: number,
+  h: number,
+  layerIdx: number,
+  time: number,
+): void {
+  const iw = Math.max(24, Math.floor(w));
+  const ih = Math.max(10, Math.floor(h));
+  const x = Math.floor(cx - iw / 2);
+  const y = Math.floor(cy - ih / 2);
+  const flash = Math.floor(time * 14 + layerIdx) % 3 === 0;
+
+  // Molten golden radiant outer aura behind each cutlet layer
+  ctx.fillStyle = rgba(flash ? PALETTE.zxYellowLight : PALETTE.ultGold, 0.36);
+  ctx.fillRect(x - 3, y - 2, iw + 6, ih + 4);
+
+  // Dark crispy crust outline with jagged breaded silhouette
+  ctx.fillStyle = '#4A1D03';
+  ctx.fillRect(x + 2, y, iw - 4, ih);
+  ctx.fillRect(x, y + 2, iw, ih - 4);
+
+  // Rich golden-fried interior
+  ctx.fillStyle = PALETTE.cookPerfectDark;
+  ctx.fillRect(x + 2, y + 2, iw - 4, ih - 3);
+  ctx.fillStyle = flash ? PALETTE.ultGold : PALETTE.cookPerfectMid;
+  ctx.fillRect(x + 3, y + 1, iw - 6, ih - 4);
+
+  // Crispy serrated top breading highlights
+  ctx.fillStyle = PALETTE.cookPerfectLight;
+  ctx.fillRect(x + 4, y + 2, iw - 8, Math.max(2, Math.floor(ih * 0.32)));
+
+  // Crunchy pixel breading crumb nodules across the surface
+  for (let i = 0; i < 6; i++) {
+    const nx = x + 5 + ((i * 17 + layerIdx * 7) % Math.max(8, iw - 12));
+    const ny = y + 2 + ((i * 5 + layerIdx * 3) % Math.max(3, ih - 5));
+    ctx.fillStyle = i % 2 === 0 ? PALETTE.zxWhite : PALETTE.frenzyOrange;
+    ctx.fillRect(nx, ny, 2, 2);
+  }
+
+  // Specular glint slash sweeping across tower layers
+  const glintShift = Math.floor((time * 48 + layerIdx * 11) % Math.max(8, iw - 8));
+  ctx.fillStyle = rgba(PALETTE.zxWhite, 0.85);
+  ctx.fillRect(x + 4 + glintShift, y + 2, 3, Math.max(2, ih - 5));
+}
+
+/**
+ * Striking diagonal crimson-red paper talisman with yellow border (`#C81D25` / `#FFE44D`)
+ * slapped across a sealed Build Chain Bar card during Boss 3 Rule Rewrite!
+ * Layer 1 pure pixel art — bold HD `封` character is drawn on Layer 2.
+ */
+export function drawSealedTalismanSprite(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  time: number,
+): void {
+  const ix = Math.floor(x);
+  const iy = Math.floor(y);
+  const iw = Math.floor(w);
+  const ih = Math.floor(h);
+  const pulse = Math.floor(time * 8) % 2 === 0;
+
+  // Darken sealed card underneath
+  ctx.fillStyle = rgba('#1C0307', 0.62);
+  ctx.fillRect(ix + 1, iy + 1, Math.max(2, iw - 2), Math.max(2, ih - 2));
+
+  // Diagonal crimson paper strip crossing from top-left to bottom-right
+  const steps = Math.max(6, Math.min(iw, ih + 8));
+  for (let i = 0; i < steps; i++) {
+    const t = i / Math.max(1, steps - 1);
+    const sx = Math.floor(ix + 1 + t * Math.max(1, iw - 7));
+    const sy = Math.floor(iy + 1 + t * Math.max(1, ih - 5));
+    // Yellow paper border
+    ctx.fillStyle = pulse ? PALETTE.talismanYellow : '#E8BA24';
+    ctx.fillRect(sx - 1, sy, 7, 4);
+    // Crimson talisman core
+    ctx.fillStyle = PALETTE.talismanRed;
+    ctx.fillRect(sx, sy + 1, 5, 2);
+  }
+
+  // Center square seal medallion backing for crisp Layer-2 `封` glyph
+  const cx = ix + Math.floor(iw / 2);
+  const cy = iy + Math.floor(ih / 2);
+  ctx.fillStyle = PALETTE.talismanDark;
+  ctx.fillRect(cx - 6, cy - 6, 12, 12);
+  ctx.fillStyle = pulse ? PALETTE.talismanYellow : '#E0B224';
+  ctx.fillRect(cx - 5, cy - 5, 10, 10);
+  ctx.fillStyle = PALETTE.talismanRed;
+  ctx.fillRect(cx - 4, cy - 4, 8, 8);
+}
+
+/**
+ * Animated rising BLUE PIXEL FLAMES (`#38E2F2` / `#1E90FF` / `#E0FFFF`)
+ * licking above & across the Top Revenue Bar at Fire Tier 2 (`>= 200%`)!
+ */
+export function drawBluePixelFlames(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  time: number,
+): void {
+  const ix = Math.floor(x);
+  const iy = Math.floor(y);
+  const iw = Math.floor(w);
+  const ih = Math.floor(h);
+
+  // Bright cyan-blue plasma aura around bar
+  const pulse = 0.5 + 0.5 * Math.sin(time * 12);
+  ctx.fillStyle = rgba(PALETTE.fireBlueBright, 0.24 + pulse * 0.14);
+  ctx.fillRect(ix - 2, iy - 3, iw + 4, ih + 5);
+
+  // Rising pixel flame tongues licking across the top edge & upper bar interior!
+  const tongueStep = 6;
+  const count = Math.max(4, Math.floor(iw / tongueStep));
+  for (let i = 0; i < count; i++) {
+    const phase = time * 14 + i * 1.7;
+    const wave = Math.sin(phase) * 0.5 + 0.5;
+    const flameH = Math.max(3, Math.round(3 + wave * 5));
+    const fx = ix + 2 + i * tongueStep + Math.round(Math.sin(phase * 0.7) * 1);
+    const baseY = iy + 3;
+
+    // Outer royal blue tongue
+    ctx.fillStyle = PALETTE.fireBlueMid;
+    ctx.fillRect(fx, Math.max(0, baseY - flameH), 4, flameH + 2);
+    // Mid bright cyan flame body
+    ctx.fillStyle = PALETTE.fireBlueBright;
+    ctx.fillRect(fx + 1, Math.max(0, baseY - flameH + 1), 2, Math.max(2, flameH));
+    // Hot white-cyan core spark at base + dancing tip
+    ctx.fillStyle = PALETTE.fireBlueCore;
+    ctx.fillRect(fx + 1, Math.max(0, baseY - 2), 2, 2);
+    if (wave > 0.72) {
+      ctx.fillRect(fx + (i % 2), Math.max(0, baseY - flameH - 1), 1, 1);
+    }
+  }
+}
+
+/**
+ * Blazing PURPLE-GOLD PIXEL LIGHTNING BOLTS (`#D678FF` / `#FFE41E` / `#FFFFFF`)
+ * crackling across the Top Revenue Bar at Fire Tier 3 (`>= 500%`)!
+ */
+export function drawPurpleGoldLightning(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  time: number,
+): void {
+  const ix = Math.floor(x);
+  const iy = Math.floor(y);
+  const iw = Math.floor(w);
+  const ih = Math.floor(h);
+  const tick = Math.floor(time * 20);
+  const pulse = tick % 2 === 0;
+
+  // Vibrant violet-gold plasma outer glow
+  ctx.fillStyle = rgba(pulse ? PALETTE.lightningPurple : PALETTE.lightningGold, 0.34);
+  ctx.fillRect(ix - 3, Math.max(0, iy - 3), iw + 6, ih + 6);
+
+  // Horizontal crackling zigzag plasma arc spanning the entire bar!
+  const segments = Math.max(6, Math.floor(iw / 9));
+  const segW = Math.max(4, Math.floor(iw / segments));
+  let prevY = iy + Math.floor(ih * 0.45);
+  for (let s = 0; s < segments; s++) {
+    const hash = ((tick * 13 + s * 29) % 11) - 5;
+    const nextY = Math.max(Math.max(0, iy - 2), Math.min(iy + ih + 1, iy + Math.floor(ih * 0.5) + hash));
+    const sx = ix + s * segW;
+    const col = (s + tick) % 2 === 0 ? PALETTE.lightningPurple : PALETTE.lightningGold;
+    // Outer glow pixel stroke
+    ctx.fillStyle = col;
+    ctx.fillRect(sx, Math.min(prevY, nextY), segW + 1, Math.abs(nextY - prevY) + 2);
+    // Razor-sharp white-hot core
+    ctx.fillStyle = PALETTE.lightningWhite;
+    ctx.fillRect(sx, Math.round((prevY + nextY) / 2), segW, 1);
+    prevY = nextY;
+  }
+
+  // Vertical crackling lightning forks bursting off the edges!
+  for (let b = 0; b < 4; b++) {
+    const bx = ix + 4 + (((tick * 19 + b * 37) % Math.max(8, iw - 8)));
+    const by = Math.max(0, iy - 2 + (b % 2) * (ih - 2));
+    ctx.fillStyle = b % 2 === 0 ? PALETTE.lightningGold : PALETTE.lightningPurple;
+    ctx.fillRect(bx, by, 2, 4);
+    ctx.fillRect(bx + (b % 2 === 0 ? 2 : -2), by + 3, 2, 3);
+    ctx.fillStyle = PALETTE.lightningWhite;
+    ctx.fillRect(bx, by + 1, 1, 2);
+  }
+}
+
+/**
+ * Cute pulsing crimson-gold night-market lantern icon for the Close-Shift CTA banner!
+ */
+export function drawMiniLanternSprite(
+  ctx: CanvasRenderingContext2D,
+  cx: number,
+  cy: number,
+  time: number,
+): void {
+  const ix = Math.floor(cx);
+  const iy = Math.floor(cy);
+  const sway = Math.round(Math.sin(time * 5.5) * 1);
+  const glow = 0.5 + 0.5 * Math.sin(time * 8);
+
+  // Warm lantern halo
+  ctx.fillStyle = rgba(PALETTE.lanternGold, 0.25 + glow * 0.16);
+  ctx.fillRect(ix - 8 + sway, iy - 8, 16, 16);
+
+  // Top gold cap & hanging string
+  ctx.fillStyle = PALETTE.lanternGold;
+  ctx.fillRect(ix - 1, iy - 9, 2, 2);
+  ctx.fillRect(ix - 3 + sway, iy - 7, 6, 2);
+
+  // Rounded red lantern body
+  ctx.fillStyle = PALETTE.lanternRedDeep;
+  ctx.fillRect(ix - 5 + sway, iy - 5, 10, 9);
+  ctx.fillStyle = PALETTE.lanternRed;
+  ctx.fillRect(ix - 4 + sway, iy - 4, 8, 7);
+  ctx.fillStyle = PALETTE.zxRedLight;
+  ctx.fillRect(ix - 2 + sway, iy - 3, 4, 5);
+  ctx.fillStyle = PALETTE.lanternGold;
+  ctx.fillRect(ix - 1 + sway, iy - 2, 2, 3);
+
+  // Bottom gold rim & swaying tassel
+  ctx.fillStyle = PALETTE.lanternGold;
+  ctx.fillRect(ix - 3 + sway, iy + 4, 6, 2);
+  ctx.fillStyle = PALETTE.zxRedLight;
+  ctx.fillRect(ix - 1 + sway * 2, iy + 6, 2, 3);
+}

@@ -1,13 +1,14 @@
 /**
- * Dual-orientation responsive pixel geometry & hitbox engine for 《正新鸡排：像素深夜摊》 v4.0.
+ * Dual-orientation responsive pixel geometry & hitbox engine for 《正新鸡排：像素深夜摊》 v5.0.
  * Landscape: 640x360 logical pixels.
  * Portrait:  360x640 logical pixels.
- * Every button, slot, Oil Heat + Cool-Oil bar, Circuit Breaker overlay, Dual Rascal threat,
- * chain bar, ultimate button, and zone is mathematically placed with zero overlap across all
- * upgrade levels and Boss Phase-2 states, preserving >= 24px CSS mobile targets.
+ * Every button, slot, Speed toggle (`1x`/`1.5x`), Evolving Revenue Bar, Positive Frenzy Gauge,
+ * 2-Row Boss Rule Bar, Manual Close-Shift CTA, Dual Rascal threat, chain bar, spectacle ultimate
+ * button, and zone is mathematically placed with zero overlap across all upgrade levels and
+ * Boss states, preserving >= 23 logical px (>= 24px CSS) mobile touch targets.
  */
 
-import { FOODS, SEASONINGS, SEASONING_LIST } from '../config/gameData';
+import { FOODS, SEASONINGS, SEASONING_LIST, SPECTACLE_DEFINITIONS } from '../config/gameData';
 import type {
   HitboxRect,
   HudSnapshot,
@@ -38,6 +39,9 @@ export interface StallLayout {
 
 export interface StallZoneBoxes {
   hudBar: Rect;
+  hudRevenueRect: Rect;
+  hudWalletRect: Rect;
+  hudSpeed: Rect;
   hudUlt: Rect;
   hudBuild: Rect;
   hudMute: Rect;
@@ -49,6 +53,7 @@ export interface StallZoneBoxes {
   tutorialBar: Rect;
   bossBar: Rect;
   inspectionBadge: Rect;
+  closeShiftRect: Rect;
   chainBar: Rect;
   smartSpaceCue: Rect;
   prepZone: Rect;
@@ -58,9 +63,7 @@ export interface StallZoneBoxes {
   rawNuggetsRect: Rect;
   rawLockedRect: Rect;
   fryerZone: Rect;
-  oilGaugeRect: Rect;
-  coolOilBtn: Rect;
-  breakerOverlay: Rect;
+  frenzyGaugeRect: Rect;
   platingZone: Rect;
   seasonRects: [Rect, Rect, Rect, Rect];
   burgerRect: Rect;
@@ -97,17 +100,21 @@ export function getStallZones(
 
     return {
       hudBar: { x: 0, y: 0, w: 640, h: 28 },
-      hudUlt: { x: 450, y: 2, w: 54, h: 24 },
-      hudBuild: { x: 507, y: 2, w: 48, h: 24 },
-      hudMute: { x: 558, y: 2, w: 24, h: 24 },
-      hudSettings: { x: 585, y: 2, w: 24, h: 24 },
-      hudPause: { x: 612, y: 2, w: 24, h: 24 },
+      hudRevenueRect: { x: 133, y: 3, w: 102, h: 22 },
+      hudWalletRect: { x: 285, y: 3, w: 66, h: 22 },
+      hudSpeed: { x: 425, y: 2, w: 28, h: 24 },
+      hudUlt: { x: 455, y: 2, w: 56, h: 24 },
+      hudBuild: { x: 513, y: 2, w: 46, h: 24 },
+      hudMute: { x: 561, y: 2, w: 24, h: 24 },
+      hudSettings: { x: 587, y: 2, w: 24, h: 24 },
+      hudPause: { x: 613, y: 2, w: 24, h: 24 },
       signboard: { x: 168, y: 29, w: 304, h: 32 },
       helperSpot: { x: 8, y: 115, w: 46, h: 62 },
       comboSign: { x: 6, y: 66, w: 86, h: 18 },
       tutorialBar: { x: 96, y: 76, w: 448, h: 14 },
-      bossBar: { x: 60, y: 75, w: 564, h: 18 },
+      bossBar: { x: 60, y: 71, w: 564, h: 25 },
       inspectionBadge: { x: 112, y: 74, w: 416, h: 16 },
+      closeShiftRect: { x: 175, y: 112, w: 290, h: 48 },
       chainBar: { x: 6, y: 180, w: 510, h: 16 },
       smartSpaceCue: { x: 520, y: 180, w: 114, h: 16 },
       prepZone: { x: 6, y: 197, w: 120, h: 159 },
@@ -117,9 +124,7 @@ export function getStallZones(
       rawNuggetsRect,
       rawLockedRect,
       fryerZone: { x: 132, y: 197, w: 194, h: 159 },
-      oilGaugeRect: { x: 135, y: 211, w: 121, h: 22 },
-      coolOilBtn: { x: 259, y: 210, w: 64, h: 24 },
-      breakerOverlay: { x: 476, y: 204, w: 152, h: 48 },
+      frenzyGaugeRect: { x: 135, y: 211, w: 188, h: 21 },
       platingZone: { x: 332, y: 197, w: 184, h: 159 },
       seasonRects: [
         { x: 335, y: 291, w: 43, h: 29 },
@@ -145,17 +150,21 @@ export function getStallZones(
 
   return {
     hudBar: { x: 0, y: 0, w: 360, h: 44 },
-    hudUlt: { x: 208, y: 8, w: 35, h: 28 },
-    hudBuild: { x: 245, y: 8, w: 34, h: 28 },
-    hudMute: { x: 281, y: 8, w: 24, h: 28 },
-    hudSettings: { x: 307, y: 8, w: 24, h: 28 },
-    hudPause: { x: 333, y: 8, w: 24, h: 28 },
+    hudRevenueRect: { x: 3, y: 23, w: 112, h: 19 },
+    hudWalletRect: { x: 137, y: 2, w: 46, h: 19 },
+    hudSpeed: { x: 186, y: 8, w: 24, h: 28 },
+    hudUlt: { x: 212, y: 8, w: 34, h: 28 },
+    hudBuild: { x: 248, y: 8, w: 32, h: 28 },
+    hudMute: { x: 282, y: 8, w: 24, h: 28 },
+    hudSettings: { x: 308, y: 8, w: 24, h: 28 },
+    hudPause: { x: 334, y: 8, w: 24, h: 28 },
     signboard: { x: 65, y: 45, w: 230, h: 33 },
     helperSpot: { x: 24, y: 48, w: 28, h: 30 },
     comboSign: { x: 136, y: 94, w: 88, h: 15 },
     tutorialBar: { x: 6, y: 94, w: 348, h: 16 },
-    bossBar: { x: 6, y: 94, w: 348, h: 18 },
+    bossBar: { x: 6, y: 90, w: 348, h: 27 },
     inspectionBadge: { x: 6, y: 93, w: 348, h: 16 },
+    closeShiftRect: { x: 35, y: 142, w: 290, h: 48 },
     chainBar: { x: 4, y: 218, w: 352, h: 14 },
     smartSpaceCue: { x: 232, y: 465, w: 120, h: 11 },
     prepZone: { x: 4, y: 234, w: 179, h: 99 },
@@ -165,9 +174,7 @@ export function getStallZones(
     rawNuggetsRect,
     rawLockedRect,
     fryerZone: { x: 4, y: 335, w: 352, h: 127 },
-    oilGaugeRect: { x: 7, y: 349, w: 248, h: 22 },
-    coolOilBtn: { x: 259, y: 348, w: 94, h: 24 },
-    breakerOverlay: { x: 196, y: 256, w: 152, h: 48 },
+    frenzyGaugeRect: { x: 7, y: 349, w: 346, h: 21 },
     platingZone: { x: 4, y: 464, w: 352, h: 172 },
     seasonRects: [
       { x: 6, y: 554, w: 84, h: 40 },
@@ -311,14 +318,14 @@ export function computeLayout(
 
   const zones = getStallZones(orientation, hasDrumstickNuggets);
 
-  // Shift customer top cleanly below the dedicated Boss Bar while ending strictly above chainBar!
+  // Shift customer top cleanly below the dedicated 2-row Boss Rule Bar while ending strictly above chainBar!
   const customerSlots: Rect[] =
     orientation === 'landscape'
       ? hasBoss
         ? [
-            { x: 60, y: 95, w: 184, h: 84 },
-            { x: 250, y: 95, w: 184, h: 84 },
-            { x: 440, y: 95, w: 184, h: 84 },
+            { x: 60, y: 98, w: 184, h: 81 },
+            { x: 250, y: 98, w: 184, h: 81 },
+            { x: 440, y: 98, w: 184, h: 81 },
           ]
         : [
             { x: 60, y: 92, w: 184, h: 87 },
@@ -327,9 +334,9 @@ export function computeLayout(
           ]
       : hasBoss
         ? [
-            { x: 5, y: 114, w: 114, h: 102 },
-            { x: 123, y: 114, w: 114, h: 102 },
-            { x: 241, y: 114, w: 114, h: 102 },
+            { x: 5, y: 119, w: 114, h: 97 },
+            { x: 123, y: 119, w: 114, h: 97 },
+            { x: 241, y: 119, w: 114, h: 97 },
           ]
         : [
             { x: 5, y: 111, w: 114, h: 105 },
@@ -340,14 +347,14 @@ export function computeLayout(
   const fryerRects: Rect[] =
     orientation === 'landscape'
       ? [
-          { x: 135, y: 237, w: 60, h: 116 },
-          { x: 199, y: 237, w: 60, h: 116 },
-          { x: 263, y: 237, w: 60, h: 116 },
+          { x: 135, y: 235, w: 60, h: 118 },
+          { x: 199, y: 235, w: 60, h: 118 },
+          { x: 263, y: 235, w: 60, h: 118 },
         ]
       : [
-          { x: 6, y: 375, w: 112, h: 85 },
-          { x: 124, y: 375, w: 112, h: 85 },
-          { x: 242, y: 375, w: 112, h: 85 },
+          { x: 6, y: 374, w: 112, h: 86 },
+          { x: 124, y: 374, w: 112, h: 86 },
+          { x: 242, y: 374, w: 112, h: 86 },
         ];
 
   const platingRects: Rect[] =
@@ -366,14 +373,23 @@ export function computeLayout(
         ];
 
   const hitboxes: HitboxRect[] = [];
+  const specDef =
+    SPECTACLE_DEFINITIONS[snapshot.activeSpectacleKind] ?? SPECTACLE_DEFINITIONS.golden_oil_tower;
+  const showCloseShift = Boolean(snapshot.shiftReadyToClose && !snapshot.spectacle?.active);
 
-  // 1. 5 Clean Top-Right HUD Buttons (`hud_ult`, `hud_build`, `hud_mute`, `hud_settings`, `hud_pause`)
+  // 1. 6 Clean Top-Right HUD Buttons (`hud_speed`, `hud_ult`, `hud_build`, `hud_mute`, `hud_settings`, `hud_pause`)
   hitboxes.push(
+    {
+      id: 'hud_speed',
+      ...zones.hudSpeed,
+      action: { type: 'toggle_speed' },
+      label: snapshot.simSpeed === 1.5 ? '切回 1x 速度' : '切换 1.5x 极速',
+    },
     {
       id: 'hud_ult',
       ...zones.hudUlt,
       action: { type: 'activate_ult' },
-      label: '鸡王黄金时刻 [X]',
+      label: `${specDef.icon} ${specDef.name} [X]`,
     },
     {
       id: 'hud_build',
@@ -401,19 +417,25 @@ export function computeLayout(
     },
   );
 
-  // 1B. Note: zones.smartSpaceCue is rendered as a crisp visual keyboard hint badge on Landscape
-  // (not pushed as a 16px hitbox so compact Mobile Landscape viewports maintain >= 24px CSS targets).
-
-  // 2. Customer Serve Slots
-  for (let i = 0; i < customerSlots.length; i++) {
-    const c = snapshot.customers[i];
-    if (c && !c.leaving && !c.satisfied) {
-      hitboxes.push({
-        id: `customer_${i}`,
-        ...customerSlots[i],
-        action: { type: 'serve_customer', slotIndex: i },
-        label: `出餐给${c.name}`,
-      });
+  // 2. Customer Serve Slots OR Manual Close-Shift Banner (`close_shift`) — strictly mutually exclusive!
+  if (showCloseShift) {
+    hitboxes.push({
+      id: 'close_shift',
+      ...zones.closeShiftRect,
+      action: { type: 'close_shift' },
+      label: '本夜客潮清场 · 点击打烊结算 [Enter]',
+    });
+  } else {
+    for (let i = 0; i < customerSlots.length; i++) {
+      const c = snapshot.customers[i];
+      if (c && !c.leaving && !c.satisfied) {
+        hitboxes.push({
+          id: `customer_${i}`,
+          ...customerSlots[i],
+          action: { type: 'serve_customer', slotIndex: i },
+          label: `出餐给${c.name}`,
+        });
+      }
     }
   }
 
@@ -447,13 +469,7 @@ export function computeLayout(
     );
   }
 
-  // 4. Oil Cool Button (`cool_oil`) + Unlocked Fryers (zero overlap: coolOilBtn sits cleanly above fryerRects!)
-  hitboxes.push({
-    id: 'cool_oil',
-    ...zones.coolOilBtn,
-    action: { type: 'cool_oil' },
-    label: '换油降火 [C]',
-  });
+  // 4. Unlocked Fryers (positive Frenzy Overclock auto-ignites at 100%, zero cool_oil clutter!)
   for (let i = 0; i < fryerRects.length; i++) {
     const slot = snapshot.fryers[i];
     if (slot && slot.unlocked) {
@@ -566,16 +582,6 @@ export function computeLayout(
     });
   }
 
-  // 11. Hardcore Circuit Overload Electric Breaker Overlay — highest-priority interactive threat
-  if (snapshot.circuitBreaker?.active) {
-    hitboxes.push({
-      id: 'repair_breaker',
-      ...zones.breakerOverlay,
-      action: { type: 'repair_breaker' },
-      label: '抢修跳闸电闸 [V]',
-    });
-  }
-
   return {
     orientation,
     width,
@@ -647,7 +653,7 @@ function pointInRect(px: number, py: number, rect: Rect): boolean {
 /**
  * Hit test logical canvas coordinates against layout hitboxes.
  * Priority:
- *   1) `repair_breaker`, `flick_rascal` (0 & 1), and `shoo_pigeon` ALWAYS win first if present.
+ *   1) `close_shift`, `flick_rascal` (0 & 1), and `shoo_pigeon` ALWAYS win first if present.
  *   2) `trash_plated_*` wins over `select_plated`.
  *   3) Top-most (reverse order) for all remaining hitboxes.
  */
@@ -655,7 +661,7 @@ export function hitTest(layout: StallLayout, px: number, py: number): HitboxRect
   for (let i = layout.hitboxes.length - 1; i >= 0; i--) {
     const h = layout.hitboxes[i];
     if (
-      (h.action.type === 'repair_breaker' ||
+      (h.action.type === 'close_shift' ||
         h.action.type === 'flick_rascal' ||
         h.action.type === 'shoo_pigeon') &&
       pointInRect(px, py, h)

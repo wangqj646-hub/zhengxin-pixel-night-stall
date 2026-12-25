@@ -21,6 +21,8 @@ import type {
   RunOverSummary,
   SaveData,
   ShiftSummary,
+  SimSpeed,
+  SpectacleKind,
   StarterId,
   TacticalItemId,
   UpgradeId,
@@ -102,16 +104,22 @@ interface GameDebugBridge {
   smartPrep: () => boolean;
   recruitPigeon: () => void;
 
-  // v4 6-Slot Balatro Deck, Oil Overheat, Circuit Breaker, Bullet-Time, Boss Phase-2 & Takeout Overflow Hooks
+  // v4/v5 6-Slot Deck, Bullet-Time, Boss Phase-2, Takeout Overflow, Wave-Queue, Spectacles & Frenzy Hooks
   getUsedCardSlots: () => number;
   canAcquireCard: (cardId: RogueCardId) => boolean;
   sellCard: (cardId: RogueCardId) => { ok: boolean; refund?: number; reason?: string };
-  coolOil: () => boolean;
-  repairBreaker: () => boolean;
-  setOilHeat: (heat: number) => void;
   forceBulletTime: (title?: string, sub?: string) => void;
   forceBossPhase2: () => void;
   fillPlatingOverflow: () => void;
+  closeShift: () => ShiftSummary | null;
+  toggleSimSpeed: () => SimSpeed;
+  getActiveSpectacleKind: () => SpectacleKind;
+  triggerSpectacle: (kind?: SpectacleKind) => boolean;
+  setFrenzyFull: () => void;
+  finishWaveToClose: () => void;
+  forceBossSeal: () => RogueCardId | null;
+  setMoney: (amount: number) => void;
+  setShiftEarnings: (amount: number) => void;
 }
 
 declare global {
@@ -520,15 +528,15 @@ function bootstrap(): void {
         flushEffectsAndAudio();
         return handled;
       }
-      case 'cool_oil': {
-        const handled = engine.coolOil();
-        flushEffectsAndAudio();
-        return handled;
+      case 'close_shift': {
+        const summary = engine.closeShift();
+        syncNow(true);
+        return Boolean(summary);
       }
-      case 'repair_breaker': {
-        const handled = engine.repairBreaker();
-        flushEffectsAndAudio();
-        return handled;
+      case 'toggle_speed': {
+        engine.toggleSimSpeed();
+        syncNow(true);
+        return true;
       }
       default: {
         const handled = engine.handleAction(action);
@@ -723,11 +731,15 @@ function bootstrap(): void {
       case 'KeyX':
         dispatchHitboxAction({ type: 'activate_ult' });
         break;
-      case 'KeyC':
-        dispatchHitboxAction({ type: 'cool_oil' });
+      case 'KeyZ':
+        dispatchHitboxAction({ type: 'toggle_speed' });
         break;
-      case 'KeyV':
-        dispatchHitboxAction({ type: 'repair_breaker' });
+      case 'Enter':
+      case 'NumpadEnter':
+        if (snapshot.shiftReadyToClose) {
+          e.preventDefault();
+          dispatchHitboxAction({ type: 'close_shift' });
+        }
         break;
       case 'Digit1':
         dispatchHitboxAction({ type: 'serve_customer', slotIndex: 0 });
@@ -995,27 +1007,13 @@ function bootstrap(): void {
       syncNow(true);
     },
 
-    // v4 6-Slot Balatro Deck, Oil Overheat, Circuit Breaker, Bullet-Time, Boss Phase-2 & Takeout Overflow Hooks
+    // v4/v5 6-Slot Deck, Bullet-Time, Boss Phase-2, Takeout Overflow, Wave-Queue, Spectacles & Frenzy Hooks
     getUsedCardSlots: () => engine.getUsedCardSlots(),
     canAcquireCard: (cardId: RogueCardId) => engine.canAcquireCard(cardId),
     sellCard: (cardId: RogueCardId) => {
       const res = engine.sellCard(cardId);
       syncNow(true);
       return res;
-    },
-    coolOil: () => {
-      const ok = engine.coolOil();
-      syncNow(true);
-      return ok;
-    },
-    repairBreaker: () => {
-      const ok = engine.repairBreaker();
-      syncNow(true);
-      return ok;
-    },
-    setOilHeat: (heat: number) => {
-      engine.setDebugOilHeat(heat);
-      syncNow(true);
     },
     forceBulletTime: (title?: string, sub?: string) => {
       engine.forceTriggerBulletTime(title, sub);
@@ -1027,6 +1025,43 @@ function bootstrap(): void {
     },
     fillPlatingOverflow: () => {
       engine.forceFillPlatingOverflow();
+      syncNow(true);
+    },
+    closeShift: () => {
+      const r = engine.closeShift();
+      syncNow(true);
+      return r;
+    },
+    toggleSimSpeed: () => {
+      const s = engine.toggleSimSpeed();
+      syncNow(true);
+      return s;
+    },
+    getActiveSpectacleKind: () => engine.getActiveSpectacleKind(),
+    triggerSpectacle: (kind?: SpectacleKind) => {
+      const ok = engine.forceTriggerSpectacle(kind);
+      syncNow(true);
+      return ok;
+    },
+    setFrenzyFull: () => {
+      engine.setDebugFrenzyFull();
+      syncNow(true);
+    },
+    finishWaveToClose: () => {
+      engine.forceFinishWaveToClose();
+      syncNow(true);
+    },
+    forceBossSeal: () => {
+      const sealed = engine.forceBossSeal();
+      syncNow(true);
+      return sealed;
+    },
+    setMoney: (amount: number) => {
+      engine.setDebugMoney(amount);
+      syncNow(true);
+    },
+    setShiftEarnings: (amount: number) => {
+      engine.setDebugShiftEarnings(amount);
       syncNow(true);
     },
   };
@@ -1047,7 +1082,7 @@ function bootstrap(): void {
     const isRush =
       snapshot.activeEvent?.id === 'delivery_rush' ||
       snapshot.activeEvent?.id === 'vlogger_spotlight' ||
-      (isPlaying && snapshot.timeRemaining <= 20);
+      (isPlaying && !snapshot.shiftReadyToClose && snapshot.queueRemaining <= 4 && snapshot.queueTotal > 0);
     const isBossActive = isPlaying && Boolean(snapshot.boss && !snapshot.boss.defeated);
 
     sound.setBgmState({
@@ -1057,6 +1092,8 @@ function bootstrap(): void {
       boss: isBossActive,
       ultActive: isPlaying && snapshot.ultActiveTimer > 0,
       bulletTime: isPlaying && snapshot.bulletTime.active,
+      spectacle: isPlaying && Boolean(snapshot.spectacle?.active),
+      overclock: isPlaying && snapshot.overclockTimer > 0,
       rainIntensity: snapshot.rainIntensity,
       activeFryers: isPlaying ? engine.getActiveFryingCount() : 0,
     });

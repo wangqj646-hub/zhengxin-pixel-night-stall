@@ -36,7 +36,7 @@ import type {
 
 export const SAVE_STORAGE_KEY = 'zhengxin_pixel_night_stall_v1';
 
-export const CURRENT_SAVE_VERSION = 4;
+export const CURRENT_SAVE_VERSION = 5;
 
 function getStorage(): Storage | null {
   try {
@@ -173,7 +173,7 @@ function sanitizeShopMarket(raw: unknown): ShopMarketState | null {
     const def = ROGUE_CARD_MAP[obj.cardId];
     cardOffers.push({
       cardId: obj.cardId,
-      price: Math.max(10, toSafeNonNegInt(obj.price, def.shopPrice)),
+      price: Math.max(10, toSafeMoney(obj.price, def.shopPrice)),
       sold: Boolean(obj.sold),
     });
   }
@@ -183,7 +183,7 @@ function sanitizeShopMarket(raw: unknown): ShopMarketState | null {
   return {
     cardOffers,
     rerollCount: toSafeNonNegInt(src.rerollCount, 0),
-    rerollCost: Math.max(10, toSafeNonNegInt(src.rerollCost, 30)),
+    rerollCost: Math.max(10, toSafeMoney(src.rerollCost, 30)),
     boughtTacticals: sanitizeTacticals(src.boughtTacticals),
   };
 }

@@ -1866,6 +1866,287 @@ body {
   color: var(--zx-yellow);
 }
 
+/* =========================================================================
+   v5.0 Balatro × Raccoon Coin Pusher Styles:
+   Spectacle Preview Badge, Boss Rule Rewrite Box, Sealed Card Talisman,
+   Revenue Fire Tier Badges, Featured Crit Boost & Next-Night Strip
+   ========================================================================= */
+
+.spectacle-preview-badge {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  padding: 9px 12px;
+  background: linear-gradient(
+    115deg,
+    rgba(22, 16, 48, 0.96) 0%,
+    rgba(30, 22, 64, 0.92) 55%,
+    rgba(16, 26, 56, 0.95) 100%
+  );
+  border: 2.5px solid var(--spec-accent, var(--zx-yellow));
+  box-shadow:
+    inset 0 0 0 1px rgba(255, 255, 255, 0.14),
+    0 0 16px color-mix(in srgb, var(--spec-accent, #ffe41e) 30%, transparent),
+    0 4px 0 #070a18;
+  min-width: 0;
+}
+
+.spectacle-preview-icon {
+  width: 44px;
+  height: 44px;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 24px;
+  background: radial-gradient(
+    circle at 50% 40%,
+    color-mix(in srgb, var(--spec-accent, #ffe41e) 26%, #131b3a),
+    #0b1026
+  );
+  border: 2px solid var(--spec-accent, var(--zx-yellow));
+  box-shadow: 0 2px 0 #070a18;
+}
+
+.spectacle-preview-body {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+  flex: 1;
+}
+
+.spectacle-preview-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.spectacle-preview-kicker {
+  font-size: 11px;
+  font-weight: 900;
+  color: var(--spec-accent, var(--zx-yellow));
+  letter-spacing: 0.4px;
+}
+
+.spectacle-preview-name {
+  font-size: 14px;
+  font-weight: 900;
+  color: #fffde6;
+  text-shadow: 1.5px 1.5px 0 #070a18;
+  overflow-wrap: break-word;
+}
+
+.spectacle-preview-tagline {
+  font-size: 11px;
+  color: var(--zx-cream);
+  line-height: 1.42;
+  overflow-wrap: break-word;
+}
+
+.spectacle-preview-badge.compact {
+  flex-wrap: wrap;
+  gap: 5px 8px;
+  padding: 6px 10px;
+  border-width: 2px;
+  box-shadow:
+    inset 0 0 0 1px rgba(255, 255, 255, 0.1),
+    0 0 12px color-mix(in srgb, var(--spec-accent, #ffe41e) 24%, transparent),
+    0 3px 0 #070a18;
+}
+
+.spectacle-preview-badge.compact .spectacle-preview-name {
+  font-size: 12px;
+  color: var(--spec-accent, var(--zx-yellow));
+}
+
+.spectacle-preview-tagline-inline {
+  font-size: 11px;
+  color: var(--text-muted);
+  line-height: 1.35;
+  flex: 1 1 220px;
+  min-width: 0;
+}
+
+/* Boss Rule Rewrite Highlight Box (Contract Preview, Build Inspector & Codex) */
+.boss-rule-box {
+  background: linear-gradient(95deg, rgba(84, 10, 24, 0.92) 0%, rgba(46, 12, 44, 0.9) 100%);
+  border: 2px solid var(--zx-yellow);
+  border-left: 5px solid #ff3b5c;
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  box-shadow:
+    inset 0 0 0 1px rgba(255, 228, 30, 0.22),
+    0 3px 0 rgba(7, 10, 24, 0.72);
+}
+
+.boss-rule-box.compact {
+  padding: 6px 8px;
+  border-left-width: 4px;
+  gap: 2px;
+}
+
+.boss-rule-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.boss-rule-title {
+  font-size: 12px;
+  font-weight: 900;
+  color: var(--zx-yellow);
+  line-height: 1.35;
+  text-shadow: 1px 1px 0 #38050b;
+}
+
+.boss-rule-subtitle {
+  font-size: 12px;
+  font-weight: 900;
+  color: #ffd8e0;
+  line-height: 1.35;
+}
+
+.boss-rule-desc {
+  font-size: 11px;
+  color: var(--zx-cream);
+  line-height: 1.42;
+}
+
+.boss-rule-target {
+  font-size: 11px;
+}
+
+/* Next-Night Preview Strip (Non-Boss Contracts) */
+.contract-night-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  padding: 7px 11px;
+  background: var(--bg-panel-deep);
+  border: 2px solid var(--zx-cyan);
+  font-size: 12px;
+  color: var(--zx-cream);
+}
+
+/* Boss 3 Sealed Card Crimson Talisman Badge */
+.card-sealed-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 2px 7px;
+  font-size: 11px;
+  font-weight: 900;
+  letter-spacing: 0.6px;
+  background: linear-gradient(180deg, #d91c26 0%, #990d16 100%);
+  color: #fff6b8;
+  border: 2px solid var(--zx-yellow);
+  box-shadow:
+    0 2px 0 #070a18,
+    0 0 10px rgba(220, 22, 30, 0.72);
+  white-space: nowrap;
+  transform: rotate(-2deg);
+}
+
+.build-card-item.is-sealed-card {
+  border-color: #e62632;
+  background: linear-gradient(180deg, #33101d 0%, #1a1229 100%);
+  box-shadow:
+    inset 0 0 0 1px rgba(255, 78, 98, 0.55),
+    0 0 14px rgba(220, 22, 30, 0.4);
+}
+
+.card-sealed-note {
+  background: rgba(130, 12, 24, 0.72);
+  border: 1.5px dashed var(--zx-yellow);
+  padding: 4px 8px;
+  font-size: 11px;
+  font-weight: 800;
+  color: #ffea9c;
+  line-height: 1.35;
+}
+
+/* Settlement Revenue Fire Tier Badges (100% Gold / 200% Blue Flame / 500% Purple-Gold Lightning) */
+.px-tag.fire-tier-1 {
+  border-color: #ffe41e;
+  background: linear-gradient(90deg, #6b4704 0%, #b87c07 50%, #6b4704 100%);
+  color: #fffbe0;
+  text-shadow: 1px 1px 0 #3d2200;
+  box-shadow: 0 0 12px rgba(255, 228, 30, 0.52);
+}
+
+.px-tag.fire-tier-2 {
+  border-color: #6ff4ff;
+  background: linear-gradient(90deg, #0b4a80 0%, #1698d4 50%, #0b4a80 100%);
+  color: #e8ffff;
+  text-shadow: 1px 1px 0 #052647;
+  box-shadow: 0 0 14px rgba(56, 226, 242, 0.68);
+  animation: blueFlamePulse 1.35s ease-in-out infinite;
+}
+
+.px-tag.fire-tier-3 {
+  border-color: #ffe41e;
+  background: linear-gradient(90deg, #5c149e 0%, #c933ff 45%, #e8a400 100%);
+  color: #fffef0;
+  text-shadow: 1px 1px 0 #2b064d;
+  box-shadow:
+    0 0 0 1px #d678ff,
+    0 0 18px rgba(214, 120, 255, 0.75);
+  animation: lightningTierPulse 1.05s ease-in-out infinite;
+}
+
+@keyframes blueFlamePulse {
+  0%,
+  100% {
+    box-shadow: 0 0 10px rgba(56, 226, 242, 0.55);
+    filter: brightness(1);
+  }
+  50% {
+    box-shadow: 0 0 18px rgba(56, 226, 242, 0.92);
+    filter: brightness(1.14);
+  }
+}
+
+@keyframes lightningTierPulse {
+  0%,
+  100% {
+    box-shadow:
+      0 0 0 1px #d678ff,
+      0 0 14px rgba(214, 120, 255, 0.65);
+    filter: brightness(1);
+  }
+  50% {
+    box-shadow:
+      0 0 0 1px #ffe41e,
+      0 0 22px rgba(255, 228, 30, 0.9);
+    filter: brightness(1.18);
+  }
+}
+
+/* Featured Infinite Multiplier Price Boost (spice_crit_price ×1.22) */
+.price-boost-card.price-boost-featured {
+  border: 2.5px solid #e082ff;
+  background: linear-gradient(180deg, #331954 0%, #1c1842 62%, #141936 100%);
+  box-shadow:
+    inset 0 0 0 1px rgba(255, 228, 30, 0.35),
+    0 0 18px rgba(194, 91, 255, 0.36);
+}
+
+.god-gear-badge.price-nuke-badge {
+  background: linear-gradient(90deg, #5e1780 0%, #a85200 100%);
+  border-color: var(--zx-yellow);
+  color: #fff6c2;
+  box-shadow: 0 0 10px rgba(255, 228, 30, 0.38);
+}
+
 /* Responsive: Tablet & Narrow Desktop */
 @media (max-width: 780px) {
   .deck-slot-grid {
@@ -1904,6 +2185,18 @@ body {
     min-height: 36px;
     font-size: 11px;
     padding: 5px 4px;
+  }
+  .spectacle-preview-badge {
+    padding: 8px 9px;
+    gap: 8px;
+  }
+  .spectacle-preview-icon {
+    width: 36px;
+    height: 36px;
+    font-size: 20px;
+  }
+  .spectacle-preview-tagline-inline {
+    flex-basis: 100%;
   }
 }
 
@@ -1988,6 +2281,37 @@ body {
   }
   .deck-slot-empty {
     min-height: 36px;
+  }
+  .spectacle-preview-badge {
+    padding: 5px 8px;
+    gap: 7px;
+  }
+  .spectacle-preview-icon {
+    width: 30px;
+    height: 30px;
+    font-size: 16px;
+  }
+  .spectacle-preview-name {
+    font-size: 12px;
+  }
+  .spectacle-preview-tagline,
+  .spectacle-preview-tagline-inline {
+    font-size: 10px;
+  }
+  .boss-rule-box {
+    padding: 5px 8px;
+    gap: 2px;
+  }
+  .boss-rule-title,
+  .boss-rule-subtitle {
+    font-size: 11px;
+  }
+  .boss-rule-desc {
+    font-size: 10px;
+  }
+  .contract-night-strip {
+    padding: 5px 8px;
+    font-size: 11px;
   }
   .title-hero {
     gap: 3px;

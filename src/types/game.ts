@@ -1,7 +1,9 @@
 /**
- * Core shared types for 《正新鸡排：像素深夜摊》 v4.0
- * Bounded Economy + 6-Slot Balatro Deck + Oil Overheat + Hardcore Active Events
- * + Dense Queue & 2-Phase Enraged Bosses + Bullet-Time Mega Burst + Zero-Deadlock Plating.
+ * Core shared types for 《正新鸡排：像素深夜摊》 v5.0
+ * Balatro × Raccoon Coin Pusher Edition:
+ * Wave-Queue Mode + Manual Close Shift + 4 Full-Screen Pixel Spectacle Ultimates
+ * + Order-of-Magnitude Progression (百→千→万→十万→百万→亿) + Rule-Rewriting Bosses
+ * + Physics Coin Waterfall + Evolving On-Fire Revenue Bar + Positive Frenzy Overclock.
  */
 
 export type FriedFoodKind = 'cutlet' | 'drumstick' | 'nuggets';
@@ -21,6 +23,8 @@ export type DifficultyMode = 'normal' | 'hard';
 
 /** Heat ladder 0..3 for Meta replayability */
 export type HeatLevel = 0 | 1 | 2 | 3;
+
+export type SimSpeed = 1 | 1.5;
 
 export type GamePhase =
   | 'title'
@@ -135,7 +139,6 @@ export type RandomEventId =
   | 'vlogger_spotlight'
   | 'power_flicker'
   | 'patrol_uncle'
-  | 'circuit_overload'
   | 'inspection_audit';
 
 export interface ActiveEventState {
@@ -147,17 +150,7 @@ export interface ActiveEventState {
   bannerTimer: number;
 }
 
-/** ⚡ Hardcore Event 1: Circuit Overload Blackout (must manually repair breaker 4 taps!) */
-export interface CircuitBreakerState {
-  active: boolean;
-  remaining: number;
-  duration: number;
-  clicksDone: number;
-  clicksNeeded: number;
-  flashTimer: number;
-}
-
-/** 🕵️ Hardcore Event 2: Midnight Food-Safety & Reputation Inspection (15s zero-mistake test!) */
+/** 🕵️ Optional high-stakes bonus inspection event (never locks automation!) */
 export interface InspectionAuditState {
   active: boolean;
   remaining: number;
@@ -172,13 +165,61 @@ export interface BulletTimeState {
   active: boolean;
   timer: number;
   duration: number;
-  timeScale: number; // dips to 0.2 then snaps back to 1.0
-  zoom: number; // 1.0 -> 1.055 -> 1.0
-  shockwaveProgress: number; // 0..1 expanding golden shockwave
+  timeScale: number;
+  zoom: number;
+  shockwaveProgress: number;
   bannerTitle: string;
   bannerSub: string;
   color: string;
   cooldown: number;
+}
+
+/**
+ * 🎆 Four Signature Full-Screen Pixel Spectacle Ultimates (2.8–3.4s Full-Stage Takeover!)
+ * 1. golden_oil_tower    - 🔥 爆油流《黄金油龙 · 冲天爆塔》
+ * 2. chili_street_takeover - 🌶️ 香气传染流《魔鬼辣浪 · 整街沦陷》
+ * 3. hundred_pigeon_raid - 🕊️ 鸽王宠物流《百鸽朝凤 · 狂掠金街》
+ * 4. aurora_chip_nuke    - 🧋 冰火套餐流《冰火极光 · 芯片核爆》
+ */
+export type SpectacleKind =
+  | 'golden_oil_tower'
+  | 'chili_street_takeover'
+  | 'hundred_pigeon_raid'
+  | 'aurora_chip_nuke';
+
+export interface SpectacleDefinition {
+  kind: SpectacleKind;
+  archetype: RogueArchetype;
+  name: string;
+  shortName: string;
+  icon: string;
+  duration: number;
+  accentColor: string;
+  secondaryColor: string;
+  tagline: string;
+}
+
+export interface SpectacleState {
+  active: boolean;
+  kind: SpectacleKind;
+  title: string;
+  tagline: string;
+  /** Elapsed time 0..duration (runs in real-time, never cut off by wave end!) */
+  elapsed: number;
+  duration: number;
+  /** Discrete step progress (e.g. tower layer 0..9, contagion stage 0..8, pigeon waves 0..6, chip slam index 0..6) */
+  step: number;
+  maxSteps: number;
+  /** Live escalating spectacle multiplier (×2 -> ×5 -> ×12 -> ×30 / ×50!) */
+  currentMult: number;
+  /** Accumulated payout awarded across this spectacle */
+  accumulatedPayout: number;
+  /** Climax explosion fired flag (around 80% progress) */
+  climaxFired: boolean;
+  /** Chip IDs flying into center line for aurora_chip_nuke (or featured deck cards) */
+  featuredCards: Array<{ id: RogueCardId; level: number; multContribution: number }>;
+  /** City skyline red infection ratio 0..1 for chili_street_takeover */
+  streetRedness: number;
 }
 
 export interface PigeonState {
@@ -200,7 +241,6 @@ export interface PigeonSquadState {
   actionFlashTimer: number;
 }
 
-/** Boss 3 Rascal Kid mischief target (supports up to 2 simultaneous in Phase 2!) */
 export interface RascalMischiefState {
   active: boolean;
   phase: 'incoming' | 'mischief' | 'flicked' | 'struck';
@@ -222,6 +262,9 @@ export interface BossDefinition {
   name: string;
   subtitle: string;
   tagline: string;
+  /** Crisp Rule-Rewrite rule banner displayed during Boss night & Contract preview */
+  ruleTitle: string;
+  ruleDesc: string;
   mechanicHint: string;
   phase2Title: string;
   phase2Hint: string;
@@ -235,16 +278,17 @@ export interface BossState {
   id: BossId;
   name: string;
   subtitle: string;
+  ruleTitle: string;
+  ruleDesc: string;
   mechanicHint: string;
   empoweredTier: number;
+  /** Boss revenue progress vs target (= shiftEarnings vs nightQuota!) */
   progress: number;
   target: number;
-  /** 1 = normal phase, 2 = 50% HP Enraged Phase 2! */
   phase: 1 | 2;
   phase2Title: string;
   phase2Hint: string;
   phase2BannerTimer: number;
-  /** Active Phase-2 pressure timer (Boss 1: 20s surge, Boss 2: 16s auto-serve disable, Boss 3: 25s dual rascal!) */
   phase2Timer: number;
   defeated: boolean;
   introTimer: number;
@@ -254,6 +298,10 @@ export interface BossState {
   grudgeAlertTimer: number;
   mischiefCleared: number;
   flavorSwaps: number;
+  /** Boss 3 Rule Rewrite: seals 1 random card every 4 served orders! */
+  sealedCardId: RogueCardId | null;
+  sealedServesRemaining: number;
+  servesUntilNextSeal: number;
 }
 
 export type RogueArchetype = 'blaze' | 'spice' | 'side' | 'curse' | 'flex';
@@ -522,10 +570,14 @@ export type AudioCue =
   | { type: 'crit_burst' }
   | { type: 'chain_trigger'; step: number }
   | { type: 'oil_chain_pop'; chainCount: number }
-  | { type: 'oil_cool' }
-  | { type: 'oil_overheat' }
-  | { type: 'breaker_trip' }
-  | { type: 'breaker_click'; restored: boolean }
+  | { type: 'overclock_ignite' }
+  | { type: 'spectacle_start'; kind: SpectacleKind }
+  | { type: 'spectacle_tick'; step: number; kind: SpectacleKind }
+  | { type: 'spectacle_climax'; kind: SpectacleKind }
+  | { type: 'coin_vacuum_ping'; step: number }
+  | { type: 'revenue_fire_up'; tier: 1 | 2 | 3 }
+  | { type: 'card_seal' }
+  | { type: 'wave_clear' }
   | { type: 'inspection_start' }
   | { type: 'inspection_pass' }
   | { type: 'inspection_fail' }
@@ -569,7 +621,7 @@ export type VisualEffectEvent =
   | { type: 'flour_puff'; xNorm: number; yNorm: number }
   | { type: 'oil_splash'; fryerIndex: number }
   | { type: 'oil_chain_arc'; fromFryer: number; toFryer: number; mult: number }
-  | { type: 'oil_cool_mist' }
+  | { type: 'overclock_burst' }
   | { type: 'takeout_overflow'; platingIndex: number; payout: number; foodName: string }
   | { type: 'crisp_burst'; fryerIndex: number; perfect: boolean }
   | { type: 'season_dust'; platingIndex: number; color: string }
@@ -593,8 +645,10 @@ export type VisualEffectEvent =
       total: number;
       tag: string;
     }
+  | { type: 'coin_waterfall'; xNorm: number; yNorm: number; count: number; valuePerCoin?: number }
   | { type: 'firework_burst'; xNorm: number; yNorm: number; color: string }
   | { type: 'ult_burst' }
+  | { type: 'card_sealed_fx'; cardId: RogueCardId }
   | { type: 'floating_text'; xNorm: number; yNorm: number; text: string; color: string; big?: boolean }
   | { type: 'feathers'; xNorm: number; yNorm: number }
   | { type: 'burnt_smoke'; fryerIndex: number }
@@ -620,6 +674,7 @@ export interface ShiftSummary {
   netProfit: number;
   nightQuota: number;
   quotaMet: boolean;
+  revenueRatio: number; // e.g. 2.4 = 240%
   heartsRemaining: number;
   maxHearts: number;
   heartDelta: number;
@@ -628,6 +683,7 @@ export interface ShiftSummary {
   perfectPulls: number;
   maxCombo: number;
   chainTriggers: number;
+  spectaclesFired: number;
   takeoutClears: number;
   reputationDelta: number;
   rank: ShiftRank;
@@ -727,12 +783,13 @@ export interface BuildSummary {
   starterId: StarterId;
   heat: HeatLevel;
   activeContract: NightContractId | null;
-  cards: Array<{ id: RogueCardId; stacks: number }>;
+  cards: Array<{ id: RogueCardId; stacks: number; sealed?: boolean }>;
   usedCardSlots: number;
   maxCardSlots: number;
   totalCards: number;
   archetypeCounts: Record<RogueArchetype, number>;
   dominantArchetype: RogueArchetype | null;
+  activeSpectacleKind: SpectacleKind;
   upgrades: Record<UpgradeId, number>;
   priceBoosts: Record<PriceBoostId, number>;
   activeTacticals: TacticalItemId[];
@@ -751,6 +808,7 @@ export interface ChainRuntimeState {
     id: RogueCardId;
     level: number;
     glowTimer: number;
+    sealed?: boolean;
   }>;
 }
 
@@ -763,11 +821,19 @@ export interface HudSnapshot {
   day: number;
   act: 1 | 2 | 3 | 4;
   dayTitle: string;
-  timeRemaining: number;
-  shiftDuration: number;
+  /** Wave-Queue Mode (NO stopwatch!) */
+  queueRemaining: number; // customers not yet spawned
+  queueActive: number; // customers currently at stall
+  queueTotal: number; // total customers this night
+  shiftReadyToClose: boolean; // true once wave cleared & spectacles finished -> manual close button!
+  simSpeed: SimSpeed; // 1 or 1.5
+  /** Elapsed shift seconds (purely informational / animation clock) */
+  shiftElapsed: number;
   money: number;
   shiftEarnings: number;
   nightQuota: number;
+  /** Top Revenue Bar fire tier: 0 (<100%), 1 (100% Gold), 2 (200% Blue Flame), 3 (500% Purple-Gold Lightning!) */
+  revenueFireTier: 0 | 1 | 2 | 3;
   hearts: number;
   maxHearts: number;
   reputation: number;
@@ -776,19 +842,16 @@ export interface HudSnapshot {
   feverTimer: number;
   ultCharge: number;
   ultActiveTimer: number;
-  /** 🔥 Oil Overheat Risk Gauge (0..100; >=75 danger, 100 triggers black-smoke lockout!) */
-  oilHeat: number;
-  oilLockTimer: number;
-  /** ⚡ Hardcore Event 1: Circuit Overload Blackout */
-  circuitBreaker: CircuitBreakerState;
-  /** 🕵️ Hardcore Event 2: Midnight Food-Safety Inspection Audit */
+  /** Active Spectacle Ultimate corresponding to player's dominant archetype */
+  activeSpectacleKind: SpectacleKind;
+  spectacle: SpectacleState | null;
+  /** 🔥 Positive Frenzy Overclock Gauge (0..100 -> auto-ignites 8s 超频爆金态! Zero punishment!) */
+  frenzyHeat: number;
+  overclockTimer: number;
   inspection: InspectionAuditState;
-  /** 🎬 Cinematic Bullet-Time Slow-Motion State */
   bulletTime: BulletTimeState;
-  /** 6-slot Balatro card deck counter */
   usedCardSlots: number;
   maxCardSlots: number;
-  /** Auto-clear takeout counter this shift */
   takeoutCount: number;
   chain: ChainRuntimeState;
   pigeonSquad: PigeonSquadState;
@@ -805,7 +868,6 @@ export interface HudSnapshot {
   activeEvent: ActiveEventState | null;
   activeContract: NightContractId | null;
   boss: BossState | null;
-  /** Legacy primary rascal alias (= rascals[0]) + full dual-rascal array for Boss 3 Phase 2! */
   rascal: RascalMischiefState;
   rascals: [RascalMischiefState, RascalMischiefState];
   draft: DraftState | null;
@@ -839,8 +901,6 @@ export type HitboxAction =
   | { type: 'smart_space' }
   | { type: 'refill_flour' }
   | { type: 'pull_fryer'; index: number }
-  | { type: 'cool_oil' }
-  | { type: 'repair_breaker' }
   | { type: 'select_plated'; index: number }
   | { type: 'trash_plated'; index: number }
   | { type: 'season'; seasoning: SeasoningKind }
@@ -851,6 +911,8 @@ export type HitboxAction =
   | { type: 'shoo_pigeon' }
   | { type: 'flick_rascal'; index?: number }
   | { type: 'activate_ult' }
+  | { type: 'close_shift' }
+  | { type: 'toggle_speed' }
   | { type: 'toggle_mute' }
   | { type: 'toggle_pause' }
   | { type: 'open_settings' }

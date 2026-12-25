@@ -78,7 +78,7 @@ export const PALETTE = {
   kingPigeonGold: '#FFC824',
   kingPigeonShade: '#D4B76A',
 
-  // v4.0 Oil Overheat, Circuit Breaker, Inspection Audit, Phase-2 Enrage & Bullet-Time Cinema
+  // v4.0 Inspection Audit, Phase-2 Enrage & Bullet-Time Cinema
   oilCoolCyan: '#38E8FF',
   oilCoolDeep: '#0C3A4F',
   oilWarmAmber: '#FFB422',
@@ -98,6 +98,34 @@ export const PALETTE = {
   enrageGold: '#FFD93B',
   bulletGold: '#FFE45E',
   bulletCrimson: '#E01E37',
+
+  // v5.0 Evolving Revenue Fire Tiers, Positive Frenzy Overclock, 4 Spectacles & Sealed Talisman
+  fireBlueCore: '#E0FFFF',
+  fireBlueBright: '#38E2F2',
+  fireBlueMid: '#1E90FF',
+  fireBlueDeep: '#0B3D8C',
+  lightningPurple: '#D678FF',
+  lightningViolet: '#8E2DE2',
+  lightningGold: '#FFE41E',
+  lightningWhite: '#FFFFFF',
+  frenzyOrange: '#FF7A1A',
+  frenzyGold: '#FFD93B',
+  frenzyHotWhite: '#FFF8C4',
+  frenzyDeep: '#451A05',
+  auroraPurple: '#C25BFF',
+  auroraCyan: '#38E2F2',
+  auroraDeep: '#1A0A36',
+  chiliCrimson: '#FF2A55',
+  chiliMagenta: '#D91E63',
+  chiliSmokeDark: '#4A081E',
+  talismanRed: '#C81D25',
+  talismanYellow: '#FFE44D',
+  talismanDark: '#59080E',
+  speedActiveBg: '#6B4205',
+  speedActiveBorder: '#FFE41E',
+  lanternRed: '#C91822',
+  lanternRedDeep: '#4F080E',
+  lanternGold: '#FFD63B',
 
   // Warm Tungsten Stall Lighting & Stainless Counter
   bulbCore: '#FFFBE0',
