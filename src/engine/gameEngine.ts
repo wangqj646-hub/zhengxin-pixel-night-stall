@@ -1830,6 +1830,9 @@ export class GameEngine {
     this.helperAutoServeTimer += dt;
     if (this.helperAutoServeTimer < 0.65) return;
 
+    // Auto-season unseasoned plated fried items so the 3 Automation God-Gear upgrades run 100% hands-free even with auto_seasoner === 0!
+    this.autoSeasonPlatingForCustomers();
+
     const waiting = this.getWaitingCustomersSortedByUrgency();
     // Prefer readyAll first, fallback to readyPartial
     let targetSlot = -1;
@@ -1895,14 +1898,8 @@ export class GameEngine {
         ? `🕊️ 打工鸽叼来${droppedSnack} +¥${tip}!`
         : `🕊️ 打工鸽塞小费 +¥${tip}!`;
       this.pigeonActionFlashTimer = 1.7;
-      this.emitFx({ type: 'coin_shower', xNorm: 0.52, yNorm: 0.28, count: 8 });
-      this.emitFx({
-        type: 'floating_text',
-        xNorm: 0.52,
-        yNorm: 0.25,
-        text: this.pigeonLastActionText,
-        color: '#ffe41e',
-      });
+      // Rely on pigeonSquad.lastActionText on the awning + coin_shower (avoid duplicate floating_text over Boss Bar!)
+      this.emitFx({ type: 'coin_shower', xNorm: 0.52, yNorm: 0.42, count: 8 });
       this.emitChainLink('side_pigeon_bounty', 'pigeon', 0, '#ffe41e', `打工+¥${tip}`);
     }
 
@@ -1924,13 +1921,13 @@ export class GameEngine {
           this.emitFx({
             type: 'coin_shower',
             xNorm: customerXNorm(ready.slotIndex),
-            yNorm: 0.28,
+            yNorm: 0.42,
             count: 16,
           });
           this.emitFx({
             type: 'floating_text',
             xNorm: customerXNorm(ready.slotIndex),
-            yNorm: 0.22,
+            yNorm: 0.42,
             text: '👑 金冠鸽王俯冲送餐! +¥60',
             color: '#ffe41e',
             big: true,
@@ -4280,7 +4277,7 @@ export class GameEngine {
       this.emitFx({
         type: 'floating_text',
         xNorm: customerXNorm(slotIndex),
-        yNorm: 0.22,
+        yNorm: 0.42,
         text: `👑 鸽王金币雨 +¥${rain}!`,
         color: '#ffe41e',
         big: true,

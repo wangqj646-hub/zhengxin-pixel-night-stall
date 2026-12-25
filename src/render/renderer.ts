@@ -147,6 +147,7 @@ interface AromaWaveItem {
 interface MultiplierAvalancheItem {
   x: number;
   y: number;
+  lane: 0 | 1;
   base: number;
   factors: number[];
   total: number;
@@ -1005,18 +1006,9 @@ export class PixelRenderer {
         }
 
         case 'floating_text': {
-          const x = Math.max(32, Math.min(layout.width - 32, ev.xNorm * layout.width));
-          const y = Math.max(40, Math.min(layout.height - 24, ev.yNorm * layout.height));
-          this.floatingTexts.push({
-            x,
-            y,
-            vy: ev.big ? -28 : -22,
-            text: ev.text,
-            color: ev.color,
-            big: Boolean(ev.big),
-            life: ev.big ? 1.2 : 0.95,
-            maxLife: ev.big ? 1.2 : 0.95,
-          });
+          const x = Math.max(36, Math.min(layout.width - 36, ev.xNorm * layout.width));
+          const y = Math.max(44, Math.min(layout.height - 24, ev.yNorm * layout.height));
+          this.pushFloatingText(x, y, ev.text, ev.color, Boolean(ev.big), zones, snapshot.boss !== null, layout);
           break;
         }
 
@@ -1092,17 +1084,18 @@ export class PixelRenderer {
               phase: 0,
             });
           }
-          if (ev.text) {
-            this.floatingTexts.push({
-              x: Math.max(48, hx + 16),
-              y: Math.max(44, hy - 6),
-              vy: -18,
-              text: ev.text,
-              color: PALETTE.zxYellow,
-              big: false,
-              life: 1.0,
-              maxLife: 1.0,
-            });
+          // Skip duplicating text if helperSpeech white bubble is already showing!
+          if (ev.text && !snapshot.helperSpeech) {
+            this.pushFloatingText(
+              Math.max(52, hx + 18),
+              Math.max(46, hy - 6),
+              ev.text,
+              PALETTE.zxYellow,
+              false,
+              zones,
+              snapshot.boss !== null,
+              layout,
+            );
           }
           break;
         }
@@ -1462,13 +1455,19 @@ export class PixelRenderer {
         }
 
         case 'multiplier_avalanche': {
-          const padX = this.orientation === 'portrait' ? 92 : 112;
-          const ax = Math.max(padX, Math.min(layout.width - padX, ev.xNorm * layout.width));
-          const ay = Math.max(58, Math.min(layout.height - 54, ev.yNorm * layout.height));
+          // Cap simultaneous avalanches to <= 2 (dropping oldest) with distinct non-overlapping vertical lanes!
+          while (this.avalanches.length >= 2) {
+            this.avalanches.shift();
+          }
+          const lane: 0 | 1 = this.avalanches.some((a) => a.lane === 0) ? 1 : 0;
+          const isPortrait = this.orientation === 'portrait';
+          const laneY = isPortrait ? (lane === 0 ? 140 : 180) : lane === 0 ? 113 : 151;
+          const ax = layout.width * 0.5;
 
           this.avalanches.push({
             x: ax,
-            y: ay,
+            y: laneY,
+            lane,
             base: ev.base,
             factors: [...ev.factors],
             total: ev.total,
@@ -1483,7 +1482,7 @@ export class PixelRenderer {
             const spd = 38 + Math.random() * 52;
             this.particles.push({
               x: ax,
-              y: ay,
+              y: laneY,
               vx: Math.cos(ang) * spd,
               vy: Math.sin(ang) * spd - 10,
               life: 0.45 + Math.random() * 0.3,
@@ -1579,6 +1578,78 @@ export class PixelRenderer {
         }
       }
     }
+  }
+
+  /**
+   * Push a floating text with Boss-bar clearance, duplicate suppression, and arcade vertical
+   * de-stacking so simultaneous fryer/chain bursts never pile on the exact same pixel line.
+   */
+  private pushFloatingText(
+    rawX: number,
+    rawY: number,
+    text: string,
+    color: string,
+    big: boolean,
+    zones: StallZoneBoxes,
+    hasBoss: boolean,
+    layout: StallLayout,
+  ): void {
+    if (!text) return;
+    const x = Math.max(40, Math.min(layout.width - 40, rawX));
+    let y = Math.max(46, Math.min(layout.height - 20, rawY));
+
+    // Keep floating text strictly clear of Boss progress bar (`0 / 10`)!
+    if (hasBoss) {
+      const bTop = zones.bossBar.y - 6;
+      const bBot = zones.bossBar.y + zones.bossBar.h + 6;
+      if (y >= bTop && y <= bBot) {
+        y = zones.bossBar.y + zones.bossBar.h + 11;
+      }
+    }
+
+    // Suppress identical rapid duplicate at virtually the same spot
+    for (let i = 0; i < this.floatingTexts.length; i++) {
+      const ft = this.floatingTexts[i];
+      if (
+        ft.text === text &&
+        ft.maxLife - ft.life < 0.25 &&
+        Math.abs(ft.x - x) < 36 &&
+        Math.abs(ft.y - y) < 22
+      ) {
+        return;
+      }
+    }
+
+    // Vertically de-stack nearby bursts by 13px increments
+    const step = 13;
+    const minY = hasBoss ? zones.bossBar.y + zones.bossBar.h + 9 : 48;
+    for (let attempt = 0; attempt < 6; attempt++) {
+      const collides = this.floatingTexts.some(
+        (ft) => Math.abs(ft.x - x) < 56 && Math.abs(ft.y - y) < step,
+      );
+      if (!collides) break;
+      if (y - step >= minY) {
+        y -= step;
+      } else {
+        y = Math.min(layout.height - 20, y + step);
+      }
+    }
+
+    while (this.floatingTexts.length >= 8) {
+      this.floatingTexts.shift();
+    }
+
+    const life = big ? 1.15 : 0.92;
+    this.floatingTexts.push({
+      x,
+      y,
+      vy: big ? -24 : -18,
+      text,
+      color,
+      big,
+      life,
+      maxLife: life,
+    });
   }
 
   private spawnFireworkBurst(cx: number, cy: number, primaryColor: string): void {
@@ -1760,16 +1831,16 @@ export class PixelRenderer {
           });
         }
         if (arc.reward > 0) {
-          this.floatingTexts.push({
-            x: arc.endX,
-            y: arc.endY - 8,
-            vy: -26,
-            text: `+¥${arc.reward}${arc.perfect ? ' ★' : ''}`,
-            color: arc.perfect ? PALETTE.zxYellow : PALETTE.neonGreen,
-            big: arc.perfect || arc.combo >= 3,
-            life: 1.0,
-            maxLife: 1.0,
-          });
+          this.pushFloatingText(
+            arc.endX,
+            arc.endY - 8,
+            `+¥${arc.reward}${arc.perfect ? ' ★' : ''}`,
+            arc.perfect ? PALETTE.zxYellow : PALETTE.neonGreen,
+            arc.perfect || arc.combo >= 3,
+            zones,
+            snapshot.boss !== null,
+            layout,
+          );
         }
         this.serveArcs.splice(i, 1);
       }
@@ -1782,8 +1853,8 @@ export class PixelRenderer {
         this.chainBeams.splice(i, 1);
       }
     }
-    if (this.chainBeams.length > 16) {
-      this.chainBeams.splice(0, this.chainBeams.length - 16);
+    if (this.chainBeams.length > 10) {
+      this.chainBeams.splice(0, this.chainBeams.length - 10);
     }
 
     // Update v3.0 Oil Splash Arcs (emitting sizzling gold droplets along flight!)
@@ -1847,7 +1918,7 @@ export class PixelRenderer {
       }
     }
 
-    // Update v3.0 Multiplier Avalanche Equation Popups
+    // Update v3.0 Multiplier Avalanche Equation Popups (strictly <= 2 simultaneous lanes)
     for (let i = this.avalanches.length - 1; i >= 0; i--) {
       const av = this.avalanches[i];
       av.life -= dt;
@@ -1855,8 +1926,8 @@ export class PixelRenderer {
         this.avalanches.splice(i, 1);
       }
     }
-    if (this.avalanches.length > 6) {
-      this.avalanches.splice(0, this.avalanches.length - 6);
+    if (this.avalanches.length > 2) {
+      this.avalanches.splice(0, this.avalanches.length - 2);
     }
 
     // Update particles
@@ -2370,14 +2441,18 @@ export class PixelRenderer {
 
     // Brief celebratory floating badge when worker pigeon / 金冠鸽王 drops snack or coin rain!
     if ((squad.actionFlashTimer ?? 0) > 0 && squad.lastActionText) {
-      const badgeW = Math.min(136, Math.max(66, squad.lastActionText.length * 9 + 18));
-      const badgeH = 15;
+      const hasLeadingIcon = /^(👑|🕊️|🕊)/.test(squad.lastActionText);
+      const displayText = hasLeadingIcon
+        ? squad.lastActionText
+        : `${isKing ? '👑 ' : '🕊️ '}${squad.lastActionText}`;
+      const badgeW = Math.min(138, Math.max(70, displayText.length * 8.5 + 16));
+      const badgeH = 14;
       const bx = Math.max(6, Math.min(layout.width - badgeW - 6, leadX - badgeW / 2));
-      const by = Math.max(
-        layout.orientation === 'portrait' ? 46 : 30,
-        leadY - 17,
-      );
-      const prefix = isKing ? '👑 ' : '🕊️ ';
+      const minY = layout.orientation === 'portrait' ? 46 : 30;
+      // Keep badge strictly above awning/Boss Bar (`stallRoofY`) so it never touches Boss Bar text!
+      const maxY = Math.max(minY, layout.stallRoofY - badgeH - 3);
+      const by = Math.max(minY, Math.min(maxY, leadY - 17));
+
       this.queueHdDraw(45, (hdCtx, metrics) => {
         drawHdBox(
           hdCtx,
@@ -2390,10 +2465,10 @@ export class PixelRenderer {
           isKing ? PALETTE.ultGold : PALETTE.neonCyan,
           isKing ? PALETTE.zxYellowLight : undefined,
         );
-        drawHdText(hdCtx, `${prefix}${squad.lastActionText}`, bx + badgeW / 2, by + badgeH / 2, metrics, {
+        drawHdText(hdCtx, displayText, bx + badgeW / 2, by + badgeH / 2, metrics, {
           size: layout.orientation === 'portrait' ? 9.5 : 7.5,
           minCssSize: 11.5,
-          maxLogicalHeight: badgeH - 3,
+          maxLogicalHeight: badgeH - 2,
           maxWidth: badgeW - 6,
           color: isKing ? PALETTE.zxYellowLight : PALETTE.zxWhite,
           outlineColor: '#0A0D18',
@@ -3413,10 +3488,9 @@ export class PixelRenderer {
       cursorX += pill.w + 2;
     }
 
-    // Landscape clickable `Space 一键收锅/出餐` shortcut badge beside chainBar!
+    // Landscape visual keyboard cue badge `Space 一键收锅/出餐` beside chainBar!
     if (!isPortrait) {
       const sc = zones.smartSpaceCue;
-      const isHovered = this.hoverHitboxId === 'smart_space';
       const hasReadyAction =
         snapshot.fryers.some(
           (f) => f.unlocked && f.food !== null && (f.quality === 'perfect' || f.quality === 'good'),
@@ -3432,15 +3506,15 @@ export class PixelRenderer {
         sc.y,
         sc.w,
         sc.h,
-        isHovered ? '#2E437A' : pulse ? '#3D2E0A' : '#141D38',
-        isHovered || pulse ? PALETTE.zxYellow : hasReadyAction ? PALETTE.neonGreen : PALETTE.steelMid,
+        pulse ? '#3D2E0A' : '#141D38',
+        pulse ? PALETTE.zxYellow : hasReadyAction ? PALETTE.neonGreen : PALETTE.steelMid,
       );
       this.queueHdText(42, 'Space 一键收锅/出餐', sc.x + sc.w / 2, sc.y + sc.h / 2, {
         size: 7,
         minCssSize: 11,
         maxLogicalHeight: sc.h - 3,
         maxWidth: sc.w - 6,
-        color: isHovered || hasReadyAction ? PALETTE.zxYellowLight : PALETTE.steelBright,
+        color: hasReadyAction ? PALETTE.zxYellowLight : PALETTE.steelBright,
         outlineColor: '#070A17',
         outlineWidth: 1.8,
         align: 'center',
@@ -5168,7 +5242,11 @@ export class PixelRenderer {
    */
   private drawChainBeams(ctx: CanvasRenderingContext2D): void {
     const logicalW = getLogicalDimensions(this.orientation).width;
-    for (const beam of this.chainBeams) {
+    const placedTags: Array<{ x: number; y: number }> = [];
+    const labelStartIdx = Math.max(0, this.chainBeams.length - 3);
+
+    for (let bIdx = 0; bIdx < this.chainBeams.length; bIdx++) {
+      const beam = this.chainBeams[bIdx];
       const alpha = Math.max(0, Math.min(1, beam.life / beam.maxLife));
       const progress = 1 - alpha;
       const dx = beam.endX - beam.startX;
@@ -5217,12 +5295,19 @@ export class PixelRenderer {
       ctx.lineWidth = 1;
       ctx.strokeRect(ex - r, ey - r, r * 2, r * 2);
 
-      // Mini tag near target/midpoint (`连环爆锅!`, `香气蔓延!`, `鸽王金币雨!`, `冰火烟花!`)
-      if (beam.label) {
-        const lx = Math.max(36, Math.min(logicalW - 36, beam.startX + dx * 0.72));
-        const ly = Math.max(46, beam.startY + dy * 0.72 + arch * 0.6 - 8 - progress * 8);
-        const tagW = Math.min(86, Math.max(46, beam.label.length * 8.5 + 10));
+      // Mini tag near target/midpoint (capped to 3 newest & vertically de-stacked!)
+      if (beam.label && bIdx >= labelStartIdx) {
+        const tagW = Math.min(84, Math.max(46, beam.label.length * 8 + 10));
         const tagH = 13;
+        const lx = Math.max(tagW / 2 + 4, Math.min(logicalW - tagW / 2 - 4, beam.startX + dx * 0.72));
+        let ly = Math.max(48, beam.startY + dy * 0.72 + arch * 0.6 - 8 - progress * 6);
+        for (let attempt = 0; attempt < 4; attempt++) {
+          const hit = placedTags.some((pt) => Math.abs(pt.x - lx) < 62 && Math.abs(pt.y - ly) < 15);
+          if (!hit) break;
+          ly = ly > 66 ? ly - 15 : ly + 15;
+        }
+        placedTags.push({ x: lx, y: ly });
+
         this.queueHdDraw(52, (hdCtx, metrics) => {
           hdCtx.save();
           hdCtx.globalAlpha = Math.min(1, alpha * 1.4);
@@ -5354,24 +5439,29 @@ export class PixelRenderer {
   }
 
   /**
-   * Render bold, bouncy Progressive Scaling Multiplier Avalanche HD Equation Popups (`z = 88`):
+   * Render bold, bouncy Progressive Scaling Multiplier Avalanche HD Equation Popups (`z = 88`)
+   * in 2 strictly non-overlapping vertical lanes inside the customer alley!
    * e.g. Top tag `🎆 冰火雪崩!` + Main blazing gold formula `¥24 × 2.2 × 1.8 = +¥95!`
    */
   private queueMultiplierAvalanches(): void {
     const isPortrait = this.orientation === 'portrait';
     const { width } = getLogicalDimensions(this.orientation);
+    const baseH = isPortrait ? 31 : 29;
+    const laneSpacing = baseH + 7; // guaranteed >= 6px gap between Lane 0 and Lane 1!
+    const lane0BaseY = isPortrait ? 138 : 114;
 
     for (const av of this.avalanches) {
       const elapsed = av.maxLife - av.life;
       const alpha = Math.min(1, Math.min(elapsed / 0.08, av.life / 0.35));
 
-      // Punchy bouncy scale: starts at ~1.35x and smoothly settles to 1.05x!
+      // Punchy bouncy scale: starts ~1.30x on arrival and settles smoothly to 1.04x!
       const bounceScale =
-        elapsed < 0.28
-          ? 1.05 + 0.32 * Math.exp(-elapsed * 12) * Math.cos(elapsed * 20)
-          : 1.05;
+        elapsed < 0.26
+          ? 1.04 + 0.26 * Math.exp(-elapsed * 13) * Math.cos(elapsed * 20)
+          : 1.04;
 
-      const floatY = Math.max(52, av.y - elapsed * 18);
+      // Subtle vertical float capped at 4px so Lane 0 & Lane 1 NEVER collide!
+      const laneCenterY = lane0BaseY + av.lane * laneSpacing - Math.min(4, elapsed * 3.5);
       const validFactors = av.factors.filter((f) => Number.isFinite(f) && f > 1.01);
       const factorPart = validFactors.map((f) => `× ${formatFactor(f)}`).join(' ');
       const formulaText = factorPart
@@ -5379,13 +5469,16 @@ export class PixelRenderer {
         : `¥${Math.round(av.base)} → +¥${Math.round(av.total)}!`;
 
       const boxW = Math.min(
-        width - 16,
-        Math.max(isPortrait ? 196 : 210, Math.round((formulaText.length * 8.4 + 26) * Math.min(1.18, bounceScale))),
+        width - 24,
+        Math.max(
+          isPortrait ? 186 : 204,
+          Math.round((formulaText.length * 7.2 + 24) * Math.min(1.08, bounceScale)),
+        ),
       );
-      const boxH = Math.round((isPortrait ? 36 : 33) * Math.min(1.14, bounceScale));
-      const cx = Math.max(boxW / 2 + 6, Math.min(width - boxW / 2 - 6, av.x));
+      const boxH = Math.round(baseH * Math.min(1.06, bounceScale));
+      const cx = width * 0.5;
       const bx = cx - boxW / 2;
-      const by = floatY - boxH / 2;
+      const by = laneCenterY - boxH / 2;
       const flash = Math.floor(this.time * 14) % 2 === 0;
 
       this.queueHdDraw(88, (hdCtx, metrics) => {
@@ -5399,34 +5492,34 @@ export class PixelRenderer {
           boxW,
           boxH,
           metrics,
-          rgba('#1A0918', 0.92),
+          rgba('#1A0918', 0.94),
           flash ? PALETTE.zxYellow : PALETTE.ultAmber,
           PALETTE.zxYellowLight,
-          1.35,
+          1.3,
         );
 
         // Top mini tag (`🎆 冰火雪崩!` / `🔥 爆油暴击!` / `⚡ 黄金时刻!`)
         drawHdText(hdCtx, av.tag, cx, by + boxH * 0.28, metrics, {
-          size: (isPortrait ? 9.5 : 8) * bounceScale,
-          minCssSize: 12.5,
+          size: (isPortrait ? 9 : 7.5) * Math.min(1.12, bounceScale),
+          minCssSize: 12,
           maxLogicalHeight: boxH * 0.36,
           maxWidth: boxW - 12,
           color: PALETTE.neonCyan,
           outlineColor: '#0A0614',
-          outlineWidth: 2.3,
+          outlineWidth: 2.2,
           align: 'center',
           baseline: 'middle',
         });
 
         // Main blazing gold equation formula with thick dark stroke!
         drawHdText(hdCtx, formulaText, cx, by + boxH * 0.7, metrics, {
-          size: (isPortrait ? 12 : 10.5) * bounceScale,
-          minCssSize: 15.5,
-          maxLogicalHeight: boxH * 0.5,
-          maxWidth: boxW - 10,
+          size: (isPortrait ? 11 : 9.8) * Math.min(1.14, bounceScale),
+          minCssSize: 14.5,
+          maxLogicalHeight: boxH * 0.48,
+          maxWidth: boxW - 12,
           color: flash ? PALETTE.zxYellowLight : PALETTE.zxYellow,
           outlineColor: '#2B0804',
-          outlineWidth: 3.6,
+          outlineWidth: 3.4,
           align: 'center',
           baseline: 'middle',
           mono: false,
@@ -5550,15 +5643,17 @@ export class PixelRenderer {
   }
 
   private queueFloatingTexts(): void {
+    const maxW = Math.min(168, getLogicalDimensions(this.orientation).width - 20);
     for (let i = 0; i < this.floatingTexts.length; i++) {
       const ft = this.floatingTexts[i];
       const alpha = Math.min(1, (ft.life / ft.maxLife) * 1.6);
       this.queueHdText(80, ft.text, ft.x, ft.y, {
-        size: ft.big ? 12.5 : 9.5,
-        minCssSize: ft.big ? 17 : 14,
+        size: ft.big ? 10.5 : 8.5,
+        minCssSize: ft.big ? 14.5 : 12.5,
+        maxWidth: maxW,
         color: ft.color,
         outlineColor: '#050712',
-        outlineWidth: ft.big ? 3.2 : 2.5,
+        outlineWidth: ft.big ? 2.9 : 2.3,
         align: 'center',
         baseline: 'middle',
         alpha,

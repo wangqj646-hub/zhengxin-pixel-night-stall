@@ -388,15 +388,8 @@ export function computeLayout(
     },
   );
 
-  // 1B. Landscape Smart Space Quick-Action Pill in Counter Rail (>= 24px CSS on Desktop)
-  if (orientation === 'landscape') {
-    hitboxes.push({
-      id: 'smart_space',
-      ...zones.smartSpaceCue,
-      action: { type: 'smart_space' },
-      label: '一键收锅/出餐 [Space]',
-    });
-  }
+  // 1B. Note: zones.smartSpaceCue is rendered as a crisp visual keyboard hint badge on Landscape
+  // (not pushed as a 16px hitbox so compact Mobile Landscape viewports maintain >= 24px CSS targets).
 
   // 2. Customer Serve Slots
   for (let i = 0; i < customerSlots.length; i++) {

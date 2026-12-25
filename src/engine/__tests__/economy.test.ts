@@ -1788,25 +1788,72 @@ describe('7. Automation God-Gear, Golden Time Ultimate & Rogue Grand Market', ()
     expect(engine.getSnapshot().combo).toBe(1);
   });
 
-  it('41. Full Automation God-Gear Trio runs a completely hands-free shift autonomously', () => {
+  it('41. Full Automation God-Gear Trio runs 100% hands-free autonomously EVEN with auto_seasoner === 0 (incl. Night 8 + 8 chain cards + Pigeon King)', () => {
     const engine = createEngineWithBuild({
       upgrades: {
         dual_fryer: 2,
         auto_fryer_arm: 2,
         smart_conveyor: 2,
         helper_king: 3,
-        auto_seasoner: 2,
+        auto_seasoner: 0,
       },
       seed: 2404,
     });
     engine.startShift({ day: 1 });
 
-    // ZERO player inputs for 25 seconds!
+    // ZERO player inputs for 25 seconds with auto_seasoner === 0!
     engine.update(25);
     const snap = engine.getSnapshot();
+    expect(snap.upgrades.auto_seasoner).toBe(0);
     expect(snap.serveCount).toBeGreaterThanOrEqual(4);
     expect(snap.perfectCount).toBeGreaterThanOrEqual(4);
     expect(snap.shiftEarnings).toBeGreaterThanOrEqual(80);
+
+    // Exact QA Night 8 perpetual-motion God-Gear Trio check (auto_seasoner === 0, 8 chain cards, Pigeon King)
+    const engBoss = createEngineWithBuild({
+      day: 8,
+      upgrades: {
+        dual_fryer: 2,
+        auto_fryer_arm: 2,
+        smart_conveyor: 2,
+        helper_king: 3,
+        auto_seasoner: 0,
+        unlock_sausage: 1,
+        unlock_drinks: 1,
+        unlock_drumstick_nuggets: 1,
+        unlock_burger: 1,
+        unlock_combos: 1,
+        neon_sign: 3,
+      },
+      cards: {
+        blaze_overclock: 3,
+        blaze_chain_explosion: 2,
+        spice_contagion: 3,
+        spice_devil_fever: 2,
+        side_pigeon_bounty: 3,
+        side_sausage_tycoon: 2,
+        side_iced_combo: 2,
+        flex_express_bag: 2,
+      },
+      pigeonWorkers: 3,
+      pigeonKingTier: 1,
+      seed: 2404,
+    });
+    engBoss.startShift({ day: 8 });
+    engBoss.drainVisualEffects();
+    engBoss.update(8.0); // zero manual clicks!
+    const snapB = engBoss.getSnapshot();
+    expect(snapB.pigeonSquad.kingEvolved).toBe(true);
+    expect(snapB.serveCount).toBeGreaterThanOrEqual(1);
+    expect(snapB.chain.chainTriggerCount).toBeGreaterThanOrEqual(2);
+    expect(snapB.shiftEarnings).toBeGreaterThan(50);
+
+    // Ensure pigeon drop/coin-rain floating texts never overlap the Boss Bar zone (yNorm < 0.35)
+    const fx = engBoss.drainVisualEffects();
+    const highPigeonTexts = fx.filter(
+      (f) => f.type === 'floating_text' && f.text.includes('鸽') && f.yNorm < 0.35,
+    );
+    expect(highPigeonTexts).toHaveLength(0);
   });
 
   it('42. Golden Time Ultimate: charges to 100%, activates 6s 2.5x zero-burn auto-serve & 2x payout multiplier', () => {
