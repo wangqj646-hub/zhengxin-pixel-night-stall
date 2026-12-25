@@ -799,7 +799,12 @@ export class PixelRenderer {
         this.queueTutorialRibbon(zones.tutorialBar, snapshot.tutorialHint);
       }
 
-      if (hasInspection && snapshot.inspection) {
+      const hasBossCutIn = Boolean(
+        hasBoss &&
+          snapshot.boss &&
+          (snapshot.boss.introTimer > 0 || (snapshot.boss.phase2BannerTimer ?? 0) > 0),
+      );
+      if (hasInspection && snapshot.inspection && !hasBossCutIn) {
         this.queueInspectionBadge(
           layout,
           zones.inspectionBadge,
@@ -4488,11 +4493,46 @@ export class PixelRenderer {
         dangerPulse ? PALETTE.zxYellow : PALETTE.oilDangerRed,
       );
 
-      // Crisp opaque HD alert banner on Layer 2 (`z = 48`)
-      const bw = Math.min(lw - 6, isPortrait ? 286 : 184);
-      const bh = isPortrait ? 26 : 30;
-      const bx = lx + (lw - bw) / 2;
-      const by = ly + (lh - bh) / 2;
+      // Crisp opaque HD alert banner on Layer 2 (`z = 48`) — repositioned clear of any active Fryer Rascal!
+      const fryerRascal = rascals.find(
+        (r) =>
+          r.active &&
+          r.targetStation === 'fryer' &&
+          (r.phase === 'incoming' || r.phase === 'mischief'),
+      );
+      let bw = Math.min(lw - 6, isPortrait ? 286 : 184);
+      let bh = isPortrait ? 26 : 30;
+      let bx = lx + (lw - bw) / 2;
+      let by = ly + (lh - bh) / 2;
+
+      if (fryerRascal) {
+        if (isPortrait) {
+          if (fryerRascal.targetFryerIndex === 2) {
+            bw = Math.min(224, lw - 120);
+            bh = 24;
+            bx = lx + 4;
+            by = ly + (lh - bh) / 2;
+          } else if (fryerRascal.targetFryerIndex === 0) {
+            bw = Math.min(224, lw - 120);
+            bh = 24;
+            bx = lx + lw - bw - 4;
+            by = ly + (lh - bh) / 2;
+          } else {
+            // Center fryer occupied: dock compact strip cleanly below Rascal feet (`y: 444..459`)!
+            bw = Math.min(lw - 8, 286);
+            bh = 15;
+            bx = lx + (lw - bw) / 2;
+            by = ly + lh - bh - 1;
+          }
+        } else {
+          // Landscape: dock compact 2-line lockout strip cleanly at bottom of fryers (`y: 325..351`, below Rascal `y <= 321`)!
+          bw = Math.min(lw - 4, 184);
+          bh = 26;
+          bx = lx + (lw - bw) / 2;
+          by = ly + lh - bh - 2;
+        }
+      }
+
       this.queueHdDraw(48, (hdCtx, metrics) => {
         drawHdBox(
           hdCtx,
@@ -4514,13 +4554,13 @@ export class PixelRenderer {
             by + bh / 2,
             metrics,
             {
-              size: 10.5,
-              minCssSize: 13,
-              maxLogicalHeight: bh - 6,
+              size: bh <= 18 ? 9.5 : 10.5,
+              minCssSize: 12,
+              maxLogicalHeight: bh - 4,
               maxWidth: bw - 10,
               color: dangerPulse ? PALETTE.zxYellowLight : PALETTE.zxWhite,
               outlineColor: '#120205',
-              outlineWidth: 2.5,
+              outlineWidth: 2.3,
               align: 'center',
               baseline: 'middle',
             },
@@ -4530,16 +4570,16 @@ export class PixelRenderer {
             hdCtx,
             `🔥黑烟锁锅 ${oilLockTimer.toFixed(1)}s`,
             bx + bw / 2,
-            by + 9.5,
+            by + bh * 0.32,
             metrics,
             {
-              size: 8.5,
-              minCssSize: 13,
-              maxLogicalHeight: 13,
+              size: 8.2,
+              minCssSize: 12.5,
+              maxLogicalHeight: bh * 0.44,
               maxWidth: bw - 10,
               color: dangerPulse ? PALETTE.zxYellow : PALETTE.oilDangerRed,
               outlineColor: '#120205',
-              outlineWidth: 2.5,
+              outlineWidth: 2.4,
               align: 'center',
               baseline: 'middle',
             },
@@ -4548,16 +4588,16 @@ export class PixelRenderer {
             hdCtx,
             '点上方 🧊换油 [C] 立刻解锁!',
             bx + bw / 2,
-            by + 21.5,
+            by + bh * 0.72,
             metrics,
             {
-              size: 7.5,
-              minCssSize: 12,
-              maxLogicalHeight: 11.5,
+              size: 7.3,
+              minCssSize: 11.5,
+              maxLogicalHeight: bh * 0.4,
               maxWidth: bw - 10,
               color: PALETTE.oilCoolCyan,
               outlineColor: '#061521',
-              outlineWidth: 2.1,
+              outlineWidth: 2.0,
               align: 'center',
               baseline: 'middle',
             },
@@ -5737,7 +5777,9 @@ export class PixelRenderer {
 
   /**
    * ⚡ Hardcore Event 1: Interactive Electric Breaker Panel Overlay (`id: 'repair_breaker'`).
-   * Pure pixel housing/lever/sparks on Layer 1 + crisp opaque HD readout & 4 progress pips on Layer 2!
+   * Draws subtle glow on Layer 1 AND full opaque HD steel cabinet, hazard caution stripes,
+   * mechanical flip lever, targeting corners, readout & 4 progress pips on Layer 2 (`z = 63..64`)
+   * so ZERO underlying Layer-2 station labels (`烤肠·冰饮`, `酸梅`, `甘梅`, etc.) ever bleed through!
    */
   private drawCircuitBreakerOverlay(
     ctx: CanvasRenderingContext2D,
@@ -5749,8 +5791,10 @@ export class PixelRenderer {
     const hovered = this.hoverHitboxId === 'repair_breaker';
     const pulse = Math.floor(this.time * 12) % 2 === 0;
     const urgent = cb.remaining <= 2.5;
+    const flash = hovered || cb.flashTimer > 0;
+    const frac = Math.max(0, Math.min(1, clicksDone / clicksNeeded));
 
-    // Layer 1 pure pixel breaker panel, mechanical flip lever & crackling electric arcs!
+    // Layer 1 backing glow & sparks (keeps Layer 1 ambient consistency)
     drawCircuitBreakerPanelSprite(
       ctx,
       rect.x,
@@ -5760,10 +5804,93 @@ export class PixelRenderer {
       clicksDone,
       clicksNeeded,
       this.time,
-      hovered ? 1 : cb.flashTimer,
+      flash ? 1 : 0,
     );
 
-    // Layer 2 crisp HD labels + 4 segmented progress pips (`z = 64`)
+    // Layer 2 (`z = 63`) FULL OPAQUE HD CABINET + HAZARD STRIPES + SWITCH LEVER
+    // Completely occludes all z=20..40 station text underneath `zones.breakerOverlay`!
+    this.queueHdDraw(63, (hdCtx, metrics) => {
+      const sx = metrics.scaleX;
+      const sy = metrics.scaleY;
+      const x = Math.round((rect.x + metrics.shakeX) * sx);
+      const y = Math.round((rect.y + metrics.shakeY) * sy);
+      const w = Math.round(rect.w * sx);
+      const h = Math.round(rect.h * sy);
+      const bw = Math.max(2, Math.round(2 * metrics.scale));
+
+      // Pulsing outer electric danger glow + dark drop shadow
+      hdCtx.fillStyle = rgba(
+        flash ? PALETTE.zxWhite : pulse ? PALETTE.breakerHazardYellow : PALETTE.breakerSparkCyan,
+        flash ? 0.42 : 0.24,
+      );
+      hdCtx.fillRect(x - bw * 2, y - bw * 2, w + bw * 4, h + bw * 4);
+
+      // 100% OPAQUE heavy steel cabinet backing (occludes every pixel of underlying text!)
+      hdCtx.fillStyle = '#070A17';
+      hdCtx.fillRect(x - bw, y - bw, w + bw * 2, h + bw * 2);
+
+      const frameCol = flash
+        ? PALETTE.zxWhite
+        : pulse
+          ? PALETTE.breakerHazardYellow
+          : PALETTE.breakerDangerRed;
+      hdCtx.fillStyle = frameCol;
+      hdCtx.fillRect(x, y, w, h);
+
+      hdCtx.fillStyle = PALETTE.breakerPanelBg;
+      hdCtx.fillRect(x + bw, y + bw, w - bw * 2, h - bw * 2);
+
+      // Top & bottom animated yellow-black hazard caution stripes
+      const stripeH = Math.max(3, Math.round(3.5 * sy));
+      const stripeW = Math.max(6, Math.round(8 * sx));
+      const shift = Math.floor((this.time * 24 * sx) % (stripeW * 2));
+      const innerLeft = x + bw;
+      const innerRight = x + w - bw;
+      for (let px = innerLeft; px < innerRight; px += stripeW) {
+        const idx = Math.floor((px + shift) / stripeW);
+        const segW = Math.min(stripeW, innerRight - px);
+        hdCtx.fillStyle = idx % 2 === 0 ? PALETTE.breakerHazardYellow : '#151822';
+        hdCtx.fillRect(px, y + bw, segW, stripeH);
+        hdCtx.fillRect(px, y + h - bw - stripeH, segW, stripeH);
+      }
+
+      // Left chunky mechanical breaker switch housing & progressive flip lever
+      const lx = Math.round((rect.x + 6 + metrics.shakeX) * sx);
+      const ly = Math.round((rect.y + 8 + metrics.shakeY) * sy);
+      const lw = Math.max(12, Math.round(18 * sx));
+      const lh = Math.max(18, Math.round((rect.h - 16) * sy));
+      const pad = Math.max(1, Math.round(1.5 * metrics.scale));
+
+      hdCtx.fillStyle = '#080C18';
+      hdCtx.fillRect(lx, ly, lw, lh);
+      hdCtx.fillStyle = PALETTE.steelMid;
+      hdCtx.fillRect(lx + pad, ly + pad, lw - pad * 2, lh - pad * 2);
+      hdCtx.fillStyle = '#0B1020';
+      hdCtx.fillRect(lx + pad * 3, ly + pad * 2, lw - pad * 6, lh - pad * 4);
+
+      const knobH = Math.max(6, Math.round(8 * sy));
+      const travel = Math.max(2, lh - pad * 4 - knobH);
+      const knobY = Math.round(ly + pad * 2 + travel * (1 - frac));
+      hdCtx.fillStyle = frac >= 0.75 ? PALETTE.neonGreen : PALETTE.breakerDangerRed;
+      hdCtx.fillRect(lx + pad * 2, knobY, lw - pad * 4, knobH);
+      hdCtx.fillStyle = PALETTE.zxWhite;
+      hdCtx.fillRect(lx + pad * 3, knobY + pad, lw - pad * 6, Math.max(1, Math.round(1.5 * sy)));
+
+      // Crisp animated L-shaped targeting corner brackets
+      const brLen = Math.max(8, Math.round(11 * metrics.scale));
+      const brThick = Math.max(2, Math.round(2 * metrics.scale));
+      hdCtx.fillStyle = pulse ? PALETTE.breakerHazardYellow : PALETTE.breakerSparkCyan;
+      hdCtx.fillRect(x - brThick, y - brThick, brLen, brThick);
+      hdCtx.fillRect(x - brThick, y - brThick, brThick, brLen);
+      hdCtx.fillRect(x + w + brThick - brLen, y - brThick, brLen, brThick);
+      hdCtx.fillRect(x + w, y - brThick, brThick, brLen);
+      hdCtx.fillRect(x - brThick, y + h, brLen, brThick);
+      hdCtx.fillRect(x - brThick, y + h + brThick - brLen, brThick, brLen);
+      hdCtx.fillRect(x + w + brThick - brLen, y + h, brLen, brThick);
+      hdCtx.fillRect(x + w, y + h + brThick - brLen, brThick, brLen);
+    });
+
+    // Layer 2 (`z = 64`) crisp HD labels + 4 segmented progress pips
     const textLeft = rect.x + 28;
     const textW = rect.w - 33;
     const textCx = textLeft + textW / 2;
@@ -5774,7 +5901,7 @@ export class PixelRenderer {
         hdCtx,
         `⚡电路跳闸! ${Math.max(0, cb.remaining).toFixed(1)}s`,
         textCx,
-        rect.y + 12.5,
+        rect.y + 13,
         metrics,
         {
           size: 8.5,
@@ -5815,7 +5942,7 @@ export class PixelRenderer {
       const pipW = Math.max(10, Math.floor((pipAreaW - (clicksNeeded - 1) * pipGap) / clicksNeeded));
       const totalPipsW = clicksNeeded * pipW + (clicksNeeded - 1) * pipGap;
       const pipStartX = textCx - totalPipsW / 2;
-      const pipY = rect.y + rect.h - 12;
+      const pipY = rect.y + rect.h - 12.5;
       const pipH = 6;
 
       for (let p = 0; p < clicksNeeded; p++) {

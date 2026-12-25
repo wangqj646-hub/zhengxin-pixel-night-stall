@@ -1934,7 +1934,7 @@ export class GameEngine {
     this.emitFx({
       type: 'floating_text',
       xNorm: 0.36,
-      yNorm: 0.56,
+      yNorm: 0.44,
       text: '🔥油温爆表锁锅! 点[C]换油!',
       color: '#ff3b30',
       big: true,
@@ -3059,7 +3059,7 @@ export class GameEngine {
     this.emitFx({
       type: 'floating_text',
       xNorm: 0.36,
-      yNorm: 0.58,
+      yNorm: 0.46,
       text: wasHotOrLocked ? '🧊换油降火! 护锅奖+¥18' : '🧊换油降火!',
       color: '#38e2f2',
       big: wasHotOrLocked,
