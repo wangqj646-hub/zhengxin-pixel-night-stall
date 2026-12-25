@@ -1,0 +1,1328 @@
+/**
+ * Pure procedural pixel-art sprite engine for 《正新鸡排：像素深夜摊》.
+ * Zero external image assets — every character, food, logo, mascot, and icon
+ * is drawn on integer pixel grids for razor-sharp retro craft.
+ */
+
+import { SEASONINGS } from '../config/gameData';
+import type {
+  CustomerArchetypeId,
+  CustomerMood,
+  FoodKind,
+  FryerQuality,
+  PigeonState,
+  SeasoningKind,
+} from '../types/game';
+import { PALETTE, rgba } from './palette';
+
+/**
+ * Draw an ASCII pixel matrix using batched horizontal runs for speed and crispness.
+ */
+export function drawPixelMap(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  rows: readonly string[],
+  colors: Readonly<Record<string, string>>,
+  scale = 1,
+  flipX = false,
+): void {
+  const ix = Math.floor(x);
+  const iy = Math.floor(y);
+  const s = Math.max(1, Math.floor(scale));
+
+  for (let r = 0; r < rows.length; r++) {
+    const row = rows[r];
+    const len = row.length;
+    let c = 0;
+    while (c < len) {
+      const ch = row[c];
+      const color = colors[ch];
+      if (!color) {
+        c++;
+        continue;
+      }
+      let end = c + 1;
+      while (end < len && row[end] === ch) {
+        end++;
+      }
+      const runLen = end - c;
+      ctx.fillStyle = color;
+      if (flipX) {
+        ctx.fillRect(ix + (len - end) * s, iy + r * s, runLen * s, s);
+      } else {
+        ctx.fillRect(ix + c * s, iy + r * s, runLen * s, s);
+      }
+      c = end;
+    }
+  }
+}
+
+// ============================================================================
+// 1. AUTHENTIC 正新鸡王 LOGO MEDALLION (24x24 & 12x12)
+// Crimson ring, vivid yellow circle, 5-pointed crimson crown with ball tips,
+// white rooster profile facing left, golden beak with red outline,
+// red eye-patch + white eye + black pupil, red dangling wattle.
+// ============================================================================
+
+const LOGO_24_ROWS = [
+  '.......KKKKKKKKKK.......',
+  '.....KKRRRRRRRRRRKK.....',
+  '...KKRRYYYYYYYYYYRRKK...',
+  '..KRRYYyYYYYRYyYYYYRRK..',
+  '.KRRYYyYRYYRRYRYyYYYRRK.',
+  '.KRYYRYYRRYRRYRRYYRYYRK.',
+  'KRYyYRRyRRRRRRRRyRRYyYRK',
+  'KRYyYYRRRRRRRRRRRRYYyYRK',
+  'KRYYYYYRRRRRRRRRRYYYYYRK',
+  'KRYYYYYYWWWWWWWWYYYYYYRK',
+  'KRYYYYYWWWRRRRWWWYYYYYRK',
+  'KRYYYYWWWRWEWRWWWSYYYYRK',
+  'KRYYRRWWWRRRRRWWWSYYYYRK',
+  'KRWRBBBRWWWWWWWWWSYYYYRK',
+  'KRYRRBBWWWWWWWWWWSSYYYRK',
+  'KRYYRRRWWWWWWWWWWSSYYYRK',
+  'KRYyYYRRWWWWWWWWWSSYYYRK',
+  '.KRYYYRRWWWWWWWWWSSYYRK.',
+  '.KRRYYYRWWWWWWWWSSSYYRK.',
+  '..KRRYYYWWWWWWWSSYYRRK..',
+  '...KKRRYYWWWWSSYYRRKK...',
+  '.....KKRRRRRRRRRRKK.....',
+  '.......KKKKKKKKKK.......',
+] as const;
+
+const LOGO_COLORS: Record<string, string> = {
+  K: PALETTE.zxRedDeep,
+  R: PALETTE.zxRed,
+  r: PALETTE.zxRedLight,
+  Y: PALETTE.zxYellow,
+  y: PALETTE.zxYellowLight,
+  W: PALETTE.zxWhite,
+  S: PALETTE.zxCreamShade,
+  B: '#FFB81C',
+  E: '#11131C',
+};
+
+const LOGO_12_ROWS = [
+  '...KKKKKK...',
+  '.KKRRRRRRKK.',
+  '.KRYYRRYYRK.',
+  'KRYRRYRRYYRK',
+  'KRYYRRRRYYRK',
+  'KRYWWWRWWYRK',
+  'KRBWWWEWWYRK',
+  'KRBRWWWWWSRK',
+  'KRYRWWWWWSRK',
+  '.KRYWWWWSRK.',
+  '.KKRRRRRRKK.',
+  '...KKKKKK...',
+] as const;
+
+export function drawZhengxinLogo(
+  ctx: CanvasRenderingContext2D,
+  cx: number,
+  cy: number,
+  scale = 1,
+  compact = false,
+  glowPulse = 0,
+): void {
+  const ix = Math.floor(cx);
+  const iy = Math.floor(cy);
+
+  if (glowPulse > 0) {
+    const r = (compact ? 7 : 13) * scale;
+    ctx.fillStyle = rgba(PALETTE.zxYellow, 0.18 + glowPulse * 0.14);
+    ctx.fillRect(ix - r - 2, iy - r - 1, (r + 2) * 2, (r + 1) * 2);
+  }
+
+  if (compact) {
+    drawPixelMap(ctx, ix - 6 * scale, iy - 6 * scale, LOGO_12_ROWS, LOGO_COLORS, scale);
+  } else {
+    drawPixelMap(ctx, ix - 12 * scale, iy - 12 * scale, LOGO_24_ROWS, LOGO_COLORS, scale);
+  }
+}
+
+// ============================================================================
+// 2. 正新鸡王 IP MASCOT / HELPER
+// Plump white rooster, 5-point crimson ball-tipped crown, cool triangular
+// black sunglasses (starry eyes in FEVER!), flowing crimson royal cape with
+// yellow collar trim, yellow chicken feet, animated flapping wings.
+// ============================================================================
+
+export function drawChickenKingMascot(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  scale: number,
+  time: number,
+  fever: boolean,
+  animTimer: number,
+  helperLevel = 1,
+): void {
+  const s = Math.max(1, Math.floor(scale));
+  const bob = Math.round(Math.sin(time * (animTimer > 0 ? 14 : 4.5)) * (animTimer > 0 ? 2 : 1));
+  const ix = Math.floor(x);
+  const iy = Math.floor(y) + bob * s;
+  const wingUp = animTimer > 0 ? Math.floor(time * 16) % 2 === 0 : Math.floor(time * 4) % 2 === 0;
+  const capeShift = Math.round(Math.sin(time * 6) * 1);
+
+  // Subtle golden master aura (lv2 or fever)
+  if (helperLevel >= 2 || fever) {
+    const auraColor = fever ? PALETTE.neonPink : PALETTE.zxYellow;
+    ctx.fillStyle = rgba(auraColor, 0.22 + 0.12 * Math.sin(time * 8));
+    ctx.fillRect(ix - 2 * s, iy + 2 * s, 26 * s, 26 * s);
+  }
+
+  // Flowing crimson royal cape behind body (with dynamic flutter)
+  const capeX = ix + (1 + capeShift) * s;
+  ctx.fillStyle = PALETTE.zxRedDeep;
+  ctx.fillRect(capeX - 1 * s, iy + 14 * s, 22 * s, 12 * s);
+  ctx.fillStyle = PALETTE.zxRed;
+  ctx.fillRect(capeX, iy + 14 * s, 20 * s, 11 * s);
+  ctx.fillStyle = PALETTE.zxRedDark;
+  ctx.fillRect(capeX + 2 * s, iy + 17 * s, 3 * s, 7 * s);
+  ctx.fillRect(capeX + 15 * s, iy + 17 * s, 3 * s, 7 * s);
+  ctx.fillStyle = PALETTE.zxYellow;
+  ctx.fillRect(capeX + 1 * s, iy + 24 * s, 18 * s, 1 * s);
+
+  // 5-pointed crimson ball-tipped crown
+  const crownRows = [
+    '......R......',
+    '...R..R..R...',
+    '.R.R.RRR.R.R.',
+    '.RRRRRRRRRRR.',
+    '..RRRRRRRRR..',
+    '..YYYYYYYYY..',
+  ];
+  drawPixelMap(
+    ctx,
+    ix + 5 * s,
+    iy,
+    crownRows,
+    {
+      R: PALETTE.zxRed,
+      Y: PALETTE.zxYellow,
+    },
+    s,
+  );
+  // Highlight dots on the 5 crown ball tips
+  ctx.fillStyle = PALETTE.zxRedLight;
+  ctx.fillRect(ix + 6 * s, iy + 2 * s, s, s);
+  ctx.fillRect(ix + 8 * s, iy + 1 * s, s, s);
+  ctx.fillRect(ix + 11 * s, iy, s, s);
+  ctx.fillRect(ix + 14 * s, iy + 1 * s, s, s);
+  ctx.fillRect(ix + 16 * s, iy + 2 * s, s, s);
+
+  // Plump white rooster head + body silhouette
+  const bodyRows = [
+    '.....KKKKKKKK.....',
+    '...KKWWWWWWWWKK...',
+    '..KWWWWWWWWWWWWK..',
+    '..KWWWWWWWWWWWWK..',
+    '..KWWWWWWWWWWWWK..',
+    '...KWWWWWWWWWWK...',
+    '..KYYYYYYYYYYYYK..',
+    '.KKYRRRRRRRRRRYKK.',
+    '.KWWWWWWWWWWWWWWK.',
+    'KWWWWWWWWWWWWWWWWK',
+    'KWWWWWWWWWWWWWWWSK',
+    'KWWWWWWWWWWWWWWWSK',
+    'KWWWWWWSWWWWWWSSSK',
+    '.KWWWWWWSSSSSSSWK.',
+    '..KWWWWWWWWWWWWK..',
+    '...KKWWWWWWWWKK...',
+    '.....KKKKKKKK.....',
+  ];
+  drawPixelMap(
+    ctx,
+    ix + 2 * s,
+    iy + 6 * s,
+    bodyRows,
+    {
+      K: '#1B1E2E',
+      W: PALETTE.zxWhite,
+      S: '#D9E1F0',
+      Y: PALETTE.zxYellow,
+      R: PALETTE.zxRed,
+    },
+    s,
+  );
+
+  // Yellow royal cape clasp on chest
+  ctx.fillStyle = PALETTE.zxYellow;
+  ctx.fillRect(ix + 9 * s, iy + 13 * s, 4 * s, 2 * s);
+  ctx.fillStyle = PALETTE.zxRedLight;
+  ctx.fillRect(ix + 10 * s, iy + 13 * s, 2 * s, 1 * s);
+
+  // Cool triangular black sunglasses OR starry eyes in FEVER!
+  if (fever) {
+    // Ecstatic wide starry golden eyes!
+    ctx.fillStyle = '#121524';
+    ctx.fillRect(ix + 6 * s, iy + 8 * s, 4 * s, 4 * s);
+    ctx.fillRect(ix + 12 * s, iy + 8 * s, 4 * s, 4 * s);
+    const starCol = Math.floor(time * 12) % 2 === 0 ? PALETTE.zxYellow : PALETTE.zxWhite;
+    ctx.fillStyle = starCol;
+    ctx.fillRect(ix + 7 * s, iy + 8 * s, 2 * s, 4 * s);
+    ctx.fillRect(ix + 6 * s, iy + 9 * s, 4 * s, 2 * s);
+    ctx.fillRect(ix + 13 * s, iy + 8 * s, 2 * s, 4 * s);
+    ctx.fillRect(ix + 12 * s, iy + 9 * s, 4 * s, 2 * s);
+  } else {
+    // Iconic triangular cool black shades with cyan specular slash!
+    const shadesRows = [
+      'KKKKKKKKKKKK',
+      'KGGGGKKGGGGK',
+      '.KGGK..KGGK.',
+      '..KK....KK..',
+    ];
+    drawPixelMap(
+      ctx,
+      ix + 5 * s,
+      iy + 8 * s,
+      shadesRows,
+      {
+        K: '#0E111C',
+        G: '#1F2845',
+      },
+      s,
+    );
+    // Cyan cool lens gleam
+    ctx.fillStyle = PALETTE.neonCyan;
+    ctx.fillRect(ix + 6 * s, iy + 9 * s, 2 * s, s);
+    ctx.fillRect(ix + 12 * s, iy + 9 * s, 2 * s, s);
+  }
+
+  // Golden beak & red wattle
+  ctx.fillStyle = PALETTE.zxRed;
+  ctx.fillRect(ix + 9 * s, iy + 11 * s, 4 * s, 3 * s);
+  ctx.fillStyle = '#FFBE1A';
+  ctx.fillRect(ix + 10 * s, iy + 11 * s, 2 * s, 2 * s);
+  ctx.fillStyle = PALETTE.zxRedLight;
+  ctx.fillRect(ix + 10 * s, iy + 13 * s, 2 * s, 2 * s);
+
+  // Flapping wings (left & right)
+  const wingOffset = wingUp ? -2 * s : 1 * s;
+  // Left wing
+  ctx.fillStyle = '#1B1E2E';
+  ctx.fillRect(ix - 1 * s, iy + 15 * s + wingOffset, 4 * s, 5 * s);
+  ctx.fillStyle = PALETTE.zxWhite;
+  ctx.fillRect(ix, iy + 16 * s + wingOffset, 3 * s, 3 * s);
+  // Right wing (waving higher!)
+  const rightWingY = wingUp ? iy + 12 * s : iy + 16 * s;
+  ctx.fillStyle = '#1B1E2E';
+  ctx.fillRect(ix + 19 * s, rightWingY, 4 * s, 5 * s);
+  ctx.fillStyle = PALETTE.zxWhite;
+  ctx.fillRect(ix + 19 * s, rightWingY + 1 * s, 3 * s, 3 * s);
+
+  // Cute golden-yellow chicken feet
+  const footTap = Math.floor(time * 5) % 2;
+  ctx.fillStyle = '#E08B0A';
+  ctx.fillRect(ix + 7 * s, iy + 23 * s, 2 * s, 3 * s);
+  ctx.fillRect(ix + 13 * s, iy + 23 * s, 2 * s, 3 * s);
+  ctx.fillStyle = PALETTE.zxYellow;
+  ctx.fillRect(ix + 5 * s, iy + (25 + (footTap === 0 ? 0 : -1)) * s, 5 * s, 2 * s);
+  ctx.fillRect(ix + 12 * s, iy + (25 + (footTap === 1 ? 0 : -1)) * s, 5 * s, 2 * s);
+}
+
+// ============================================================================
+// 3. FOOD PIXEL SPRITES (All 7 Menu Items + Cook Stages + Seasoning Specks)
+// ============================================================================
+
+function getCookColors(quality: FryerQuality): {
+  light: string;
+  mid: string;
+  dark: string;
+  outline: string;
+} {
+  switch (quality) {
+    case 'raw':
+      return {
+        light: PALETTE.cookRawLight,
+        mid: PALETTE.cookRawMid,
+        dark: PALETTE.cookRawDark,
+        outline: '#594A36',
+      };
+    case 'good':
+      return {
+        light: PALETTE.cookGoodLight,
+        mid: PALETTE.cookGoodMid,
+        dark: PALETTE.cookGoodDark,
+        outline: '#4D2505',
+      };
+    case 'perfect':
+      return {
+        light: PALETTE.cookPerfectLight,
+        mid: PALETTE.cookPerfectMid,
+        dark: PALETTE.cookPerfectDark,
+        outline: '#5C2B04',
+      };
+    case 'overcooked':
+      return {
+        light: PALETTE.cookOverLight,
+        mid: PALETTE.cookOverMid,
+        dark: PALETTE.cookOverDark,
+        outline: '#290E04',
+      };
+    case 'burnt':
+      return {
+        light: PALETTE.cookBurntLight,
+        mid: PALETTE.cookBurntMid,
+        dark: PALETTE.cookBurntDark,
+        outline: '#090606',
+      };
+  }
+}
+
+const CUTLET_ROWS = [
+  '.....KKKKKKKKK......',
+  '...KKLLLLLLLLLKK....',
+  '..KLLMMMMMLMMMMMK...',
+  '.KLMMMLMMMMMMMLMMK..',
+  'KLMMLMMMMMMMMMLMMMK.',
+  'KLMMMMMMMLMMMMMMMDK.',
+  'KMMMLMMMMMMMMMLMMDK.',
+  'KMMMMMMMMMMMLMMMMDK.',
+  '.KMMMDMMMMMMMDMMDK..',
+  '..KMMMDMMMMMDMMDK...',
+  '...KKDDDDDDDDDKK....',
+  '.....KKKKKKKKK......',
+] as const;
+
+const DRUMSTICK_ROWS = [
+  '........KKKKKKK...',
+  '......KKLLLLLLLKK.',
+  '.....KLLMMMMMLMMMK',
+  '....KLMMMLMMMMMMDK',
+  'KKK.KMMMMMMMMMLMDK',
+  'KWWKKMMMLMMMMMMMDK',
+  'KWWKKMMMMMMMMMMMDK',
+  'KKK..KMMMDMMMMMDK.',
+  '......KKDDDDDDDKK.',
+  '........KKKKKKK...',
+] as const;
+
+const NUGGETS_ROWS = [
+  '..KKKKK.....KKKKK.',
+  '.KLLLLLK...KLLLLLK',
+  'KLMMMMMDK.KLMMMMDK',
+  'KMMMLMMDK.KMMMLMDK',
+  '.KDDDDDK...KDDDDK.',
+  '..KKKKK.KKKKKKK...',
+  '.......KLLLLLLLK..',
+  '......KLMMMLMMMDK.',
+  '......KMMMMMMMMDK.',
+  '.......KDDDDDDDK..',
+  '........KKKKKKK...',
+] as const;
+
+const BURGER_ROWS = [
+  '....KKKKKKKKKK....',
+  '..KKBBBBBBBBBBKK..',
+  '.KBBSSBBBBSBBBBBK.',
+  'KBBBBBBBBBBBBBBBDK',
+  'KKKKKKKKKKKKKKKKKK',
+  'KGGgGGgGGgGGgGGgGK',
+  'KTTTTTTTTTTTTTTTTK',
+  'KLLMMMMMMMMMMMMMDK',
+  'KMMMMMMMMMMMMMMMDK',
+  'KKKKKKKKKKKKKKKKKK',
+  '.KBBBBBBBBBBBBBDK.',
+  '..KKKKKKKKKKKKKK..',
+] as const;
+
+const SAUSAGE_ROWS = [
+  '.....KKKKKKKKKKKK...',
+  '...KKLLLLLLLLLLLLK..',
+  '..KLLMMSSMMSSMMSSMK.',
+  'KKKMMMSMMMSMMMSMMDK.',
+  'KWWMMMMSSMMSSMMSSDK.',
+  'KKKDDDDDDDDDDDDDDK..',
+  '...KKKKKKKKKKKKKK...',
+] as const;
+
+const DRINK_CUP_ROWS = [
+  '......KK....',
+  '.....KSSK...',
+  '..KKKKKKKK..',
+  '.KIIIIIIIIK.',
+  'KKKKKKKKKKKK',
+  '.KLLLLLLLLK.',
+  '.KLLCCCCLLK.',
+  '.KLMMMMMMLK.',
+  '.KRRRRRRRRK.',
+  '.KYYYYYYYYK.',
+  '.KMMMMMMMMK.',
+  '..KMMMMMMK..',
+  '..KDDDDDDK..',
+  '...KKKKKK...',
+] as const;
+
+export interface FoodSpriteOptions {
+  quality?: FryerQuality;
+  seasoning?: SeasoningKind | null;
+  scale?: number;
+  sparkleTime?: number;
+}
+
+export function drawFoodSprite(
+  ctx: CanvasRenderingContext2D,
+  kind: FoodKind,
+  cx: number,
+  cy: number,
+  opts: FoodSpriteOptions = {},
+): void {
+  const { quality = 'perfect', seasoning = null, scale = 1, sparkleTime = 0 } = opts;
+  const s = Math.max(1, Math.floor(scale));
+
+  if (kind === 'cutlet' || kind === 'drumstick' || kind === 'nuggets') {
+    const c = getCookColors(quality);
+    const palette: Record<string, string> = {
+      K: c.outline,
+      L: c.light,
+      M: c.mid,
+      D: c.dark,
+      W: PALETTE.zxWhite,
+    };
+    const rows =
+      kind === 'cutlet' ? CUTLET_ROWS : kind === 'drumstick' ? DRUMSTICK_ROWS : NUGGETS_ROWS;
+    const w = rows[0].length * s;
+    const h = rows.length * s;
+    const ox = Math.floor(cx - w / 2);
+    const oy = Math.floor(cy - h / 2);
+    drawPixelMap(ctx, ox, oy, rows, palette, s);
+
+    // Seasoning powder granules visibly sprinkled on top!
+    if (seasoning) {
+      drawSeasoningSpecks(ctx, ox + 3 * s, oy + 2 * s, w - 6 * s, h - 4 * s, seasoning, s);
+    }
+
+    // Golden crisp sparkle for perfect quality!
+    if (quality === 'perfect' && sparkleTime > 0) {
+      const blink = Math.floor(sparkleTime * 7) % 2 === 0;
+      ctx.fillStyle = PALETTE.zxWhite;
+      if (blink) {
+        ctx.fillRect(ox + 3 * s, oy + 1 * s, s, 3 * s);
+        ctx.fillRect(ox + 2 * s, oy + 2 * s, 3 * s, s);
+      } else {
+        ctx.fillRect(ox + w - 5 * s, oy + 2 * s, s, 3 * s);
+        ctx.fillRect(ox + w - 6 * s, oy + 3 * s, 3 * s, s);
+      }
+    }
+    return;
+  }
+
+  if (kind === 'burger') {
+    const c = getCookColors(quality === 'raw' ? 'perfect' : quality);
+    const w = BURGER_ROWS[0].length * s;
+    const h = BURGER_ROWS.length * s;
+    drawPixelMap(
+      ctx,
+      Math.floor(cx - w / 2),
+      Math.floor(cy - h / 2),
+      BURGER_ROWS,
+      {
+        K: '#3B1D08',
+        B: PALETTE.bunMid,
+        S: PALETTE.zxCream,
+        D: PALETTE.bunDark,
+        G: PALETTE.lettuceLight,
+        g: PALETTE.lettuceDark,
+        T: PALETTE.tomatoRed,
+        L: c.light,
+        M: c.mid,
+      },
+      s,
+    );
+    return;
+  }
+
+  if (kind === 'sausage') {
+    const w = SAUSAGE_ROWS[0].length * s;
+    const h = SAUSAGE_ROWS.length * s;
+    drawPixelMap(
+      ctx,
+      Math.floor(cx - w / 2),
+      Math.floor(cy - h / 2),
+      SAUSAGE_ROWS,
+      {
+        K: '#4A120A',
+        L: PALETTE.sausageLight,
+        M: PALETTE.sausageMid,
+        D: PALETTE.sausageDark,
+        S: PALETTE.sausageScore,
+        W: '#E8C88E',
+      },
+      s,
+    );
+    return;
+  }
+
+  // Drinks: plum_juice or lemon_tea
+  const isPlum = kind === 'plum_juice';
+  const w = DRINK_CUP_ROWS[0].length * s;
+  const h = DRINK_CUP_ROWS.length * s;
+  drawPixelMap(
+    ctx,
+    Math.floor(cx - w / 2),
+    Math.floor(cy - h / 2),
+    DRINK_CUP_ROWS,
+    {
+      K: '#1B1F36',
+      S: PALETTE.zxRedLight,
+      I: PALETTE.iceLight,
+      L: isPlum ? PALETTE.plumLight : PALETTE.lemonLight,
+      C: isPlum ? PALETTE.iceMid : '#FFF578',
+      M: isPlum ? PALETTE.plumMid : PALETTE.lemonMid,
+      D: isPlum ? PALETTE.plumDark : PALETTE.lemonDark,
+      R: PALETTE.zxRed,
+      Y: PALETTE.zxYellow,
+    },
+    s,
+  );
+}
+
+export function drawSeasoningSpecks(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  seasoning: SeasoningKind,
+  scale = 1,
+): void {
+  const def = SEASONINGS[seasoning];
+  const s = Math.max(1, Math.floor(scale));
+  const offsets: ReadonlyArray<[number, number, boolean]> = [
+    [0.15, 0.2, false],
+    [0.35, 0.15, true],
+    [0.58, 0.28, false],
+    [0.78, 0.22, true],
+    [0.24, 0.52, true],
+    [0.48, 0.56, false],
+    [0.72, 0.58, false],
+    [0.36, 0.78, false],
+    [0.62, 0.76, true],
+  ];
+  for (const [ox, oy, isAccent] of offsets) {
+    ctx.fillStyle = isAccent ? def.accent : def.color;
+    ctx.fillRect(Math.floor(x + ox * w), Math.floor(y + oy * h), s, s);
+  }
+}
+
+/**
+ * Draw authentic kraft-yellow 正新鸡排 delivery paper bag with mini Chicken King medallion!
+ */
+export function drawDeliveryBag(
+  ctx: CanvasRenderingContext2D,
+  cx: number,
+  cy: number,
+  scale = 1,
+): void {
+  const s = Math.max(1, Math.floor(scale));
+  const ix = Math.floor(cx - 7 * s);
+  const iy = Math.floor(cy - 8 * s);
+
+  // Folded jagged paper bag top
+  ctx.fillStyle = '#734B1D';
+  ctx.fillRect(ix, iy, 14 * s, 16 * s);
+  ctx.fillStyle = '#E8BE74';
+  ctx.fillRect(ix + s, iy + s, 12 * s, 14 * s);
+  // Crisp red-yellow stripe on top fold
+  ctx.fillStyle = PALETTE.zxRed;
+  ctx.fillRect(ix + s, iy + 2 * s, 12 * s, 2 * s);
+  ctx.fillStyle = PALETTE.zxYellow;
+  ctx.fillRect(ix + s, iy + 4 * s, 12 * s, s);
+  // Subtle bag side crease
+  ctx.fillStyle = '#C99B51';
+  ctx.fillRect(ix + 11 * s, iy + 5 * s, 2 * s, 10 * s);
+
+  // Mini 正新 medallion printed on the bag center!
+  ctx.fillStyle = PALETTE.zxRed;
+  ctx.fillRect(ix + 4 * s, iy + 7 * s, 6 * s, 6 * s);
+  ctx.fillStyle = PALETTE.zxYellow;
+  ctx.fillRect(ix + 5 * s, iy + 8 * s, 4 * s, 4 * s);
+  ctx.fillStyle = PALETTE.zxWhite;
+  ctx.fillRect(ix + 6 * s, iy + 9 * s, 2 * s, 2 * s);
+}
+
+// ============================================================================
+// 4. ALL 8 DISTINCT CUSTOMER ARCHETYPE PIXEL PORTRAITS
+// Each ~24x28 pixels with unique silhouette, outfit, props & dynamic moods!
+// ============================================================================
+
+interface ArchetypeStyle {
+  skin: string;
+  skinShade: string;
+  hair: string;
+  hairLight: string;
+  shirt: string;
+  shirtAccent: string;
+}
+
+const ARCHETYPE_STYLES: Record<CustomerArchetypeId, ArchetypeStyle> = {
+  coder: {
+    skin: '#F5CCA8',
+    skinShade: '#D9A782',
+    hair: '#1D2233',
+    hairLight: '#36415E',
+    shirt: '#233254',
+    shirtAccent: '#36E5F5',
+  },
+  rider: {
+    skin: '#EDBC92',
+    skinShade: '#C9956D',
+    hair: '#2B221D',
+    hairLight: '#4A3B32',
+    shirt: '#F2C12E',
+    shirtAccent: '#1D3354',
+  },
+  vlogger: {
+    skin: '#FFE0C8',
+    skinShade: '#E6B89A',
+    hair: '#4D2338',
+    hairLight: '#853D62',
+    shirt: '#FF709E',
+    shirtAccent: '#FFF2CC',
+  },
+  jogger: {
+    skin: '#E6B287',
+    skinShade: '#C28A61',
+    hair: '#525A6B',
+    hairLight: '#8F9BB3',
+    shirt: '#2A72B5',
+    shirtAccent: '#FFFDF5',
+  },
+  student: {
+    skin: '#FFE2CC',
+    skinShade: '#E3B99D',
+    hair: '#1F1B2E',
+    hairLight: '#3D355C',
+    shirt: '#264385',
+    shirtAccent: '#FFFDF5',
+  },
+  tipsy: {
+    skin: '#F5BFA1',
+    skinShade: '#D99375',
+    hair: '#2E231E',
+    hairLight: '#523F36',
+    shirt: '#E8EDF5',
+    shirtAccent: '#D92B36',
+  },
+  superfan: {
+    skin: '#F7CCA6',
+    skinShade: '#D6A37A',
+    hair: '#261D19',
+    hairLight: '#4A3930',
+    shirt: PALETTE.zxRed,
+    shirtAccent: PALETTE.zxYellow,
+  },
+  critic: {
+    skin: '#E8C5AD',
+    skinShade: '#C49C82',
+    hair: '#14161F',
+    hairLight: '#2E344A',
+    shirt: '#1B1E2B',
+    shirtAccent: '#B81425',
+  },
+};
+
+export function drawCustomerSprite(
+  ctx: CanvasRenderingContext2D,
+  archetype: CustomerArchetypeId,
+  x: number,
+  y: number,
+  mood: CustomerMood,
+  time: number,
+  isRain: boolean,
+  pulseTimer: number,
+  scale = 1,
+): void {
+  const s = Math.max(1, Math.floor(scale));
+  const style = ARCHETYPE_STYLES[archetype];
+  const speed = mood === 'impatient' || mood === 'angry' ? 9 : mood === 'ecstatic' ? 11 : 3.6;
+  const amp = mood === 'ecstatic' ? 2 : 1;
+  const bob = Math.round(Math.sin(time * speed + (archetype.length % 5)) * amp);
+  const sway = archetype === 'tipsy' ? Math.round(Math.sin(time * 3.2) * 1.4) : 0;
+
+  const ix = Math.floor(x) + sway * s;
+  const iy = Math.floor(y) + bob * s;
+
+  // Translucent rain umbrella tucked behind customer when raining
+  if (isRain) {
+    ctx.fillStyle = rgba(PALETTE.neonCyan, 0.28);
+    ctx.fillRect(ix - 3 * s, iy - 4 * s, 28 * s, 5 * s);
+    ctx.fillStyle = rgba('#D8F6FF', 0.45);
+    ctx.fillRect(ix - 1 * s, iy - 5 * s, 24 * s, 2 * s);
+    ctx.fillStyle = '#52688F';
+    ctx.fillRect(ix + 21 * s, iy + 1 * s, 1 * s, 14 * s);
+  }
+
+  // Match flash glow when item matches!
+  if (pulseTimer > 0) {
+    ctx.fillStyle = rgba(PALETTE.zxYellow, Math.min(0.45, pulseTimer * 0.6));
+    ctx.fillRect(ix - 2 * s, iy - 2 * s, 26 * s, 30 * s);
+  }
+
+  // --- TORSO / SHOULDERS (y + 18 .. y + 27) ---
+  ctx.fillStyle = '#111524';
+  ctx.fillRect(ix + 2 * s, iy + 17 * s, 18 * s, 11 * s);
+  ctx.fillStyle = style.shirt;
+  ctx.fillRect(ix + 3 * s, iy + 18 * s, 16 * s, 9 * s);
+
+  // Archetype-specific outfit details
+  if (archetype === 'coder') {
+    // Hoodie strings & lanyard badge
+    ctx.fillStyle = '#162038';
+    ctx.fillRect(ix + 5 * s, iy + 18 * s, 12 * s, 3 * s);
+    ctx.fillStyle = style.shirtAccent;
+    ctx.fillRect(ix + 10 * s, iy + 20 * s, 2 * s, 4 * s);
+    ctx.fillStyle = PALETTE.zxWhite;
+    ctx.fillRect(ix + 9 * s, iy + 23 * s, 4 * s, 3 * s);
+  } else if (archetype === 'rider') {
+    // High-vis blue reflective chest band
+    ctx.fillStyle = style.shirtAccent;
+    ctx.fillRect(ix + 3 * s, iy + 21 * s, 16 * s, 3 * s);
+    ctx.fillStyle = '#E8F7FF';
+    ctx.fillRect(ix + 3 * s, iy + 22 * s, 16 * s, 1 * s);
+  } else if (archetype === 'jogger') {
+    // White gym towel draped around neck
+    ctx.fillStyle = PALETTE.zxWhite;
+    ctx.fillRect(ix + 5 * s, iy + 18 * s, 3 * s, 8 * s);
+    ctx.fillRect(ix + 14 * s, iy + 18 * s, 3 * s, 8 * s);
+    ctx.fillStyle = '#D1D9E8';
+    ctx.fillRect(ix + 6 * s, iy + 24 * s, 2 * s, 2 * s);
+  } else if (archetype === 'student') {
+    // Sailor collar + red bow
+    ctx.fillStyle = PALETTE.zxWhite;
+    ctx.fillRect(ix + 5 * s, iy + 18 * s, 12 * s, 3 * s);
+    ctx.fillStyle = PALETTE.zxRed;
+    ctx.fillRect(ix + 9 * s, iy + 20 * s, 4 * s, 3 * s);
+    // Backpack straps
+    ctx.fillStyle = '#D99138';
+    ctx.fillRect(ix + 4 * s, iy + 18 * s, 2 * s, 9 * s);
+    ctx.fillRect(ix + 16 * s, iy + 18 * s, 2 * s, 9 * s);
+  } else if (archetype === 'tipsy') {
+    // Vest sides + crooked loosened red necktie
+    ctx.fillStyle = '#2B3347';
+    ctx.fillRect(ix + 3 * s, iy + 18 * s, 5 * s, 9 * s);
+    ctx.fillRect(ix + 14 * s, iy + 18 * s, 5 * s, 9 * s);
+    ctx.fillStyle = style.shirtAccent;
+    ctx.fillRect(ix + 10 * s, iy + 18 * s, 2 * s, 3 * s);
+    ctx.fillRect(ix + 11 * s, iy + 21 * s, 2 * s, 5 * s);
+  } else if (archetype === 'superfan') {
+    // Bright yellow 正新 star emblem on crimson tee
+    ctx.fillStyle = PALETTE.zxYellow;
+    ctx.fillRect(ix + 8 * s, iy + 20 * s, 6 * s, 5 * s);
+    ctx.fillStyle = PALETTE.zxRed;
+    ctx.fillRect(ix + 10 * s, iy + 21 * s, 2 * s, 3 * s);
+  } else if (archetype === 'critic') {
+    // Dramatic crimson scarf & upturned coat lapels
+    ctx.fillStyle = style.shirtAccent;
+    ctx.fillRect(ix + 6 * s, iy + 18 * s, 10 * s, 4 * s);
+    ctx.fillRect(ix + 12 * s, iy + 21 * s, 3 * s, 6 * s);
+  } else if (archetype === 'vlogger') {
+    // Pastel jacket collar + sparkling ring-light phone prop on right!
+    ctx.fillStyle = style.shirtAccent;
+    ctx.fillRect(ix + 7 * s, iy + 18 * s, 8 * s, 4 * s);
+  }
+
+  // --- NECK & HEAD (y + 5 .. y + 18) ---
+  ctx.fillStyle = style.skinShade;
+  ctx.fillRect(ix + 9 * s, iy + 16 * s, 4 * s, 3 * s);
+
+  // Head outline + face
+  ctx.fillStyle = '#111524';
+  ctx.fillRect(ix + 4 * s, iy + 5 * s, 14 * s, 12 * s);
+  ctx.fillStyle = style.skin;
+  ctx.fillRect(ix + 5 * s, iy + 6 * s, 12 * s, 10 * s);
+  ctx.fillStyle = style.skinShade;
+  ctx.fillRect(ix + 5 * s, iy + 14 * s, 12 * s, 2 * s);
+
+  // --- HAIR & HEADGEAR (distinctive silhouette per archetype!) ---
+  if (archetype === 'rider') {
+    // Bright yellow delivery helmet with raised dark visor & cute ear nubs!
+    ctx.fillStyle = '#111524';
+    ctx.fillRect(ix + 3 * s, iy + 1 * s, 16 * s, 8 * s);
+    ctx.fillStyle = '#FFD426';
+    ctx.fillRect(ix + 4 * s, iy + 2 * s, 14 * s, 6 * s);
+    // Cute little helmet ears
+    ctx.fillRect(ix + 5 * s, iy, 3 * s, 2 * s);
+    ctx.fillRect(ix + 14 * s, iy, 3 * s, 2 * s);
+    // Raised glossy visor bar
+    ctx.fillStyle = '#20304F';
+    ctx.fillRect(ix + 5 * s, iy + 5 * s, 12 * s, 3 * s);
+    ctx.fillStyle = PALETTE.neonCyan;
+    ctx.fillRect(ix + 6 * s, iy + 6 * s, 4 * s, 1 * s);
+  } else if (archetype === 'vlogger') {
+    // Long flowing hair + stylish coral-pink beret!
+    ctx.fillStyle = style.hair;
+    ctx.fillRect(ix + 3 * s, iy + 6 * s, 3 * s, 12 * s);
+    ctx.fillRect(ix + 16 * s, iy + 6 * s, 3 * s, 12 * s);
+    ctx.fillRect(ix + 5 * s, iy + 5 * s, 12 * s, 3 * s);
+    // Pink beret tilted right
+    ctx.fillStyle = '#111524';
+    ctx.fillRect(ix + 4 * s, iy + 1 * s, 15 * s, 5 * s);
+    ctx.fillStyle = '#FF5C94';
+    ctx.fillRect(ix + 5 * s, iy + 2 * s, 13 * s, 3 * s);
+    ctx.fillStyle = '#FFA3C4';
+    ctx.fillRect(ix + 7 * s, iy + 2 * s, 5 * s, 1 * s);
+  } else if (archetype === 'jogger') {
+    // Short spiky hair + bright red sweatband!
+    ctx.fillStyle = style.hair;
+    ctx.fillRect(ix + 4 * s, iy + 2 * s, 14 * s, 5 * s);
+    ctx.fillStyle = style.hairLight;
+    ctx.fillRect(ix + 6 * s, iy + 3 * s, 4 * s, 1 * s);
+    ctx.fillRect(ix + 13 * s, iy + 3 * s, 3 * s, 1 * s);
+    // Red headband
+    ctx.fillStyle = PALETTE.zxRed;
+    ctx.fillRect(ix + 4 * s, iy + 6 * s, 14 * s, 2 * s);
+    ctx.fillStyle = PALETTE.zxWhite;
+    ctx.fillRect(ix + 9 * s, iy + 6 * s, 4 * s, 1 * s);
+  } else if (archetype === 'student') {
+    // Cute twin pigtails + yellow hairclips!
+    ctx.fillStyle = style.hair;
+    ctx.fillRect(ix + 4 * s, iy + 3 * s, 14 * s, 5 * s);
+    // Pigtails on sides
+    ctx.fillRect(ix + 1 * s, iy + 7 * s, 3 * s, 8 * s);
+    ctx.fillRect(ix + 18 * s, iy + 7 * s, 3 * s, 8 * s);
+    // Yellow hairclips
+    ctx.fillStyle = PALETTE.zxYellow;
+    ctx.fillRect(ix + 3 * s, iy + 7 * s, 2 * s, 2 * s);
+    ctx.fillRect(ix + 17 * s, iy + 7 * s, 2 * s, 2 * s);
+  } else if (archetype === 'superfan') {
+    // Authentic 正新 red-yellow fan crown headband!
+    ctx.fillStyle = style.hair;
+    ctx.fillRect(ix + 4 * s, iy + 4 * s, 14 * s, 4 * s);
+    ctx.fillStyle = PALETTE.zxRed;
+    ctx.fillRect(ix + 5 * s, iy + 1 * s, 2 * s, 4 * s);
+    ctx.fillRect(ix + 10 * s, iy, 2 * s, 5 * s);
+    ctx.fillRect(ix + 15 * s, iy + 1 * s, 2 * s, 4 * s);
+    ctx.fillRect(ix + 5 * s, iy + 3 * s, 12 * s, 2 * s);
+    ctx.fillStyle = PALETTE.zxYellow;
+    ctx.fillRect(ix + 5 * s, iy + 5 * s, 12 * s, 2 * s);
+  } else if (archetype === 'critic') {
+    // Dramatic dark fedora hat with crimson hatband!
+    ctx.fillStyle = '#0B0D14';
+    ctx.fillRect(ix + 1 * s, iy + 5 * s, 20 * s, 3 * s);
+    ctx.fillRect(ix + 5 * s, iy + 1 * s, 12 * s, 5 * s);
+    ctx.fillStyle = '#272D42';
+    ctx.fillRect(ix + 6 * s, iy + 2 * s, 10 * s, 2 * s);
+    ctx.fillStyle = PALETTE.zxRed;
+    ctx.fillRect(ix + 5 * s, iy + 4 * s, 12 * s, 1 * s);
+  } else {
+    // Coder & Tipsy messy hair
+    ctx.fillStyle = style.hair;
+    ctx.fillRect(ix + 4 * s, iy + 3 * s, 14 * s, 5 * s);
+    ctx.fillRect(ix + 6 * s, iy + 2 * s, 3 * s, 2 * s);
+    ctx.fillRect(ix + 12 * s, iy + 2 * s, 4 * s, 2 * s);
+    ctx.fillStyle = style.hairLight;
+    ctx.fillRect(ix + 7 * s, iy + 4 * s, 5 * s, 1 * s);
+  }
+
+  // --- FACIAL EXPRESSION (eyes, brows, mouth, cheeks) ---
+  if (archetype === 'tipsy') {
+    // Rosy drunk blush cheeks!
+    ctx.fillStyle = '#FF6E8A';
+    ctx.fillRect(ix + 6 * s, iy + 11 * s, 2 * s, 2 * s);
+    ctx.fillRect(ix + 14 * s, iy + 11 * s, 2 * s, 2 * s);
+  }
+
+  if (mood === 'ecstatic') {
+    // Sparkling gold eyes + big happy smile!
+    ctx.fillStyle = PALETTE.zxYellow;
+    ctx.fillRect(ix + 7 * s, iy + 9 * s, 2 * s, 2 * s);
+    ctx.fillRect(ix + 13 * s, iy + 9 * s, 2 * s, 2 * s);
+    ctx.fillStyle = '#732929';
+    ctx.fillRect(ix + 9 * s, iy + 13 * s, 4 * s, 2 * s);
+    ctx.fillStyle = '#FF7A8A';
+    ctx.fillRect(ix + 10 * s, iy + 14 * s, 2 * s, 1 * s);
+  } else if (mood === 'angry') {
+    // Furrowed angry brows + frowning mouth
+    ctx.fillStyle = '#12141F';
+    ctx.fillRect(ix + 7 * s, iy + 10 * s, 2 * s, 2 * s);
+    ctx.fillRect(ix + 13 * s, iy + 10 * s, 2 * s, 2 * s);
+    ctx.fillStyle = '#5C1111';
+    ctx.fillRect(ix + 6 * s, iy + 8 * s, 3 * s, 1 * s);
+    ctx.fillRect(ix + 13 * s, iy + 8 * s, 3 * s, 1 * s);
+    ctx.fillRect(ix + 9 * s, iy + 14 * s, 4 * s, 1 * s);
+  } else if (mood === 'impatient') {
+    // Tense eyes + flat worried mouth
+    ctx.fillStyle = '#12141F';
+    ctx.fillRect(ix + 7 * s, iy + 10 * s, 2 * s, 2 * s);
+    ctx.fillRect(ix + 13 * s, iy + 10 * s, 2 * s, 2 * s);
+    ctx.fillStyle = '#6E453A';
+    ctx.fillRect(ix + 9 * s, iy + 13 * s, 4 * s, 1 * s);
+  } else if (mood === 'happy') {
+    // Cheerful eyes + warm grin
+    ctx.fillStyle = '#12141F';
+    ctx.fillRect(ix + 7 * s, iy + 9 * s, 2 * s, 2 * s);
+    ctx.fillRect(ix + 13 * s, iy + 9 * s, 2 * s, 2 * s);
+    ctx.fillStyle = '#8F3E3E';
+    ctx.fillRect(ix + 9 * s, iy + 13 * s, 4 * s, 1 * s);
+    ctx.fillRect(ix + 8 * s, iy + 12 * s, 1 * s, 1 * s);
+    ctx.fillRect(ix + 13 * s, iy + 12 * s, 1 * s, 1 * s);
+  } else {
+    // Waiting neutral expression
+    ctx.fillStyle = '#12141F';
+    ctx.fillRect(ix + 7 * s, iy + 10 * s, 2 * s, 2 * s);
+    ctx.fillRect(ix + 13 * s, iy + 10 * s, 2 * s, 2 * s);
+    ctx.fillStyle = '#7A4D3E';
+    ctx.fillRect(ix + 10 * s, iy + 13 * s, 2 * s, 1 * s);
+  }
+
+  // Coder glasses (with cyan monitor glint!)
+  if (archetype === 'coder') {
+    ctx.fillStyle = '#111626';
+    ctx.fillRect(ix + 6 * s, iy + 9 * s, 4 * s, 3 * s);
+    ctx.fillRect(ix + 12 * s, iy + 9 * s, 4 * s, 3 * s);
+    ctx.fillRect(ix + 10 * s, iy + 10 * s, 2 * s, 1 * s);
+    ctx.fillStyle = PALETTE.neonCyan;
+    ctx.fillRect(ix + 7 * s, iy + 10 * s, 2 * s, 1 * s);
+    ctx.fillRect(ix + 13 * s, iy + 10 * s, 2 * s, 1 * s);
+  }
+
+  // Critic sharp glinting monocle!
+  if (archetype === 'critic') {
+    const glint = Math.floor(time * 4) % 3 === 0 ? PALETTE.zxYellow : PALETTE.zxWhite;
+    ctx.fillStyle = glint;
+    ctx.fillRect(ix + 12 * s, iy + 9 * s, 3 * s, 3 * s);
+    ctx.fillStyle = '#111524';
+    ctx.fillRect(ix + 13 * s, iy + 10 * s, 1 * s, 1 * s);
+  }
+
+  // Vlogger smartphone & ring-light selfie stick!
+  if (archetype === 'vlogger') {
+    ctx.fillStyle = '#20263B';
+    ctx.fillRect(ix + 19 * s, iy + 14 * s, 2 * s, 11 * s);
+    ctx.fillStyle = '#FFFDF5';
+    ctx.fillRect(ix + 18 * s, iy + 9 * s, 4 * s, 5 * s);
+    ctx.fillStyle = PALETTE.neonCyan;
+    ctx.fillRect(ix + 19 * s, iy + 10 * s, 2 * s, 3 * s);
+    // Live red recording dot pulsing!
+    if (Math.floor(time * 5) % 2 === 0) {
+      ctx.fillStyle = PALETTE.zxRedLight;
+      ctx.fillRect(ix + 21 * s, iy + 8 * s, 2 * s, 2 * s);
+    }
+  }
+
+  // --- MOOD OVERLAYS ---
+  if (mood === 'impatient') {
+    // Bouncing cyan pixel sweat drop on temple
+    const dropY = iy + 6 * s + (Math.floor(time * 6) % 3) * s;
+    ctx.fillStyle = PALETTE.neonCyan;
+    ctx.fillRect(ix + 18 * s, dropY, 2 * s, 3 * s);
+    ctx.fillStyle = PALETTE.zxWhite;
+    ctx.fillRect(ix + 18 * s, dropY, 1 * s, 1 * s);
+  } else if (mood === 'angry') {
+    // Red anger cross + rising steam puff
+    ctx.fillStyle = PALETTE.zxRedLight;
+    ctx.fillRect(ix + 17 * s, iy + 2 * s, 3 * s, 1 * s);
+    ctx.fillRect(ix + 18 * s, iy + 1 * s, 1 * s, 3 * s);
+    const puff = Math.floor(time * 7) % 3;
+    ctx.fillStyle = rgba(PALETTE.zxWhite, 0.75);
+    ctx.fillRect(ix + 2 * s, iy + (2 - puff) * s, 3 * s, 2 * s);
+  } else if (mood === 'ecstatic') {
+    // Twinkling golden stars!
+    const twinkle = Math.floor(time * 9) % 2 === 0;
+    ctx.fillStyle = PALETTE.zxYellow;
+    ctx.fillRect(ix + (twinkle ? 1 : 2) * s, iy + 1 * s, 3 * s, 1 * s);
+    ctx.fillRect(ix + (twinkle ? 2 : 3) * s, iy, 1 * s, 3 * s);
+    ctx.fillStyle = PALETTE.neonPink;
+    ctx.fillRect(ix + 18 * s, iy + (twinkle ? 2 : 0) * s, 2 * s, 2 * s);
+  }
+}
+
+// ============================================================================
+// 5. HILARIOUS PLUMP PIXEL PIGEON THIEF
+// ============================================================================
+
+export function drawPigeonSprite(
+  ctx: CanvasRenderingContext2D,
+  cx: number,
+  cy: number,
+  phase: PigeonState['phase'],
+  time: number,
+  scale = 1,
+): void {
+  const s = Math.max(1, Math.floor(scale));
+  const flap = Math.floor(time * 16) % 2 === 0;
+  const peck = phase === 'stealing' ? Math.round(Math.max(0, Math.sin(time * 12)) * 2) : 0;
+  const ix = Math.floor(cx - 11 * s);
+  const iy = Math.floor(cy - 8 * s);
+
+  const colors: Record<string, string> = {
+    K: '#1B2030',
+    L: PALETTE.pigeonLight,
+    M: PALETTE.pigeonMid,
+    D: PALETTE.pigeonDark,
+    T: PALETTE.pigeonNeckTeal,
+    P: PALETTE.pigeonNeckPurple,
+    B: PALETTE.pigeonBeak,
+    O: '#FF6A00',
+    W: PALETTE.zxWhite,
+    F: PALETTE.pigeonFoot,
+  };
+
+  if (phase === 'swooping' || phase === 'shooed' || phase === 'escaped') {
+    const flyRows = flap
+      ? [
+          '.....KKK.....KKK......',
+          '....KLLLK...KLLLK.....',
+          '...KLLMMMK.KMMLLLK....',
+          '..KKLMMMMKKKMMMMLKK...',
+          '.KBBKMMMMTTPMMMMDKK...',
+          'KBBKOWMMMTTMMMMMDDDK..',
+          '.KKKMMMLMMMMLLMMDDDDK.',
+          '....KMMMMMMMMMMDDDDK..',
+          '.....KKMMMMMMKKKKKK...',
+          '.......KFK.KFK........',
+        ]
+      : [
+          '......................',
+          '......KKKKK...........',
+          '....KKMMMMMKK.........',
+          '...KMMTTPMMMMK........',
+          '.KBBKOWMTTMMMMKK......',
+          'KBBKKMMMMMMMMMMMDKK...',
+          '.KK..KLLMMMMMMDDDDDK..',
+          '....KLLLMMMMMDDDDKK...',
+          '...KLLMMKKKKKKK.......',
+          '....KKK..KFK.KFK......',
+        ];
+    drawPixelMap(ctx, ix, iy, flyRows, colors, s, phase === 'escaped');
+    // If escaped, draw stolen mini golden cutlet in beak!
+    if (phase === 'escaped') {
+      ctx.fillStyle = PALETTE.cookPerfectMid;
+      ctx.fillRect(ix + 19 * s, iy + 5 * s, 5 * s, 4 * s);
+      ctx.fillStyle = PALETTE.cookPerfectLight;
+      ctx.fillRect(ix + 20 * s, iy + 6 * s, 3 * s, 2 * s);
+    }
+    return;
+  }
+
+  // Perched & greedily pecking!
+  const perchRows = [
+    '.....KKKKK............',
+    '....KMMMMMK...........',
+    '..KKMMOWMMMK..........',
+    '.KBBKMMMMMMK..........',
+    '..KKKMMTTPMMKK........',
+    '....KMMTTPMMMMK.......',
+    '...KMMMMLMMMMMMKK.....',
+    '..KMMMLLLMMMMDDDDKK...',
+    '..KMMLLLLMMMMMDDDDDK..',
+    '...KMMMMMMMMMMDDDDK...',
+    '....KKMMMMMMMMKKKK....',
+    '......KKKKKKKK........',
+    '.......KFK..KFK.......',
+    '......KFFK.KFFK.......',
+  ];
+  drawPixelMap(ctx, ix - peck * s, iy + Math.floor(peck / 2) * s, perchRows, colors, s);
+}
+
+// ============================================================================
+// 6. STALL PROPS & CRISP HUD PIXEL ICONS
+// ============================================================================
+
+export function drawFlourBowl(
+  ctx: CanvasRenderingContext2D,
+  cx: number,
+  cy: number,
+  ratio: number,
+  lowPulse: number,
+): void {
+  const ix = Math.floor(cx - 14);
+  const iy = Math.floor(cy - 8);
+  const clamped = Math.max(0, Math.min(1, ratio));
+
+  // White flour mountain (height scales smoothly with stock!)
+  if (clamped > 0.01) {
+    const moundH = Math.max(2, Math.round(clamped * 7));
+    ctx.fillStyle = '#DED6C1';
+    ctx.fillRect(ix + 4, iy + 8 - moundH, 20, moundH);
+    ctx.fillStyle = PALETTE.zxWhite;
+    ctx.fillRect(ix + 6, iy + 7 - moundH, 16, Math.max(1, moundH - 1));
+    if (moundH >= 4) {
+      ctx.fillRect(ix + 9, iy + 5 - moundH, 10, 2);
+    }
+  } else if (lowPulse > 0) {
+    // Empty red pulse warning inside bowl
+    ctx.fillStyle = rgba(PALETTE.zxRedLight, 0.4 + lowPulse * 0.4);
+    ctx.fillRect(ix + 4, iy + 5, 20, 4);
+  }
+
+  // Stainless steel mixing bowl
+  ctx.fillStyle = PALETTE.steelDeep;
+  ctx.fillRect(ix + 1, iy + 7, 26, 9);
+  ctx.fillRect(ix + 3, iy + 15, 22, 2);
+  ctx.fillStyle = PALETTE.steelMid;
+  ctx.fillRect(ix + 2, iy + 8, 24, 7);
+  ctx.fillStyle = PALETTE.steelBright;
+  ctx.fillRect(ix + 2, iy + 8, 24, 2);
+  ctx.fillRect(ix + 4, iy + 10, 5, 4);
+  ctx.fillStyle = PALETTE.steelDark;
+  ctx.fillRect(ix + 4, iy + 14, 20, 2);
+}
+
+export function drawSwingingLantern(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  time: number,
+  phaseOffset = 0,
+): void {
+  const sway = Math.round(Math.sin(time * 2.6 + phaseOffset) * 1.5);
+  const ix = Math.floor(x) + sway;
+  const iy = Math.floor(y);
+
+  // Warm lantern glow halo
+  ctx.fillStyle = rgba(PALETTE.zxRedLight, 0.22);
+  ctx.fillRect(ix - 8, iy + 1, 17, 17);
+  ctx.fillStyle = rgba(PALETTE.zxYellow, 0.14);
+  ctx.fillRect(ix - 6, iy + 3, 13, 13);
+
+  // Cord
+  ctx.fillStyle = PALETTE.zxYellowDark;
+  ctx.fillRect(Math.floor(x), iy - 3, 1, 4);
+
+  // Gold top cap
+  ctx.fillStyle = PALETTE.zxYellow;
+  ctx.fillRect(ix - 3, iy + 1, 7, 2);
+
+  // Red ribbed lantern body
+  ctx.fillStyle = PALETTE.zxRedDark;
+  ctx.fillRect(ix - 5, iy + 3, 11, 9);
+  ctx.fillStyle = PALETTE.zxRed;
+  ctx.fillRect(ix - 4, iy + 3, 9, 9);
+  ctx.fillStyle = PALETTE.zxRedLight;
+  ctx.fillRect(ix - 2, iy + 4, 4, 7);
+  ctx.fillStyle = PALETTE.zxYellowLight;
+  ctx.fillRect(ix - 1, iy + 6, 2, 3);
+
+  // Gold bottom cap & swaying red-gold tassel
+  ctx.fillStyle = PALETTE.zxYellow;
+  ctx.fillRect(ix - 3, iy + 12, 7, 2);
+  ctx.fillStyle = PALETTE.zxRedLight;
+  ctx.fillRect(ix + sway, iy + 14, 1, 4);
+  ctx.fillStyle = PALETTE.zxYellow;
+  ctx.fillRect(ix + sway, iy + 14, 1, 1);
+}
+
+export type HudIconKind =
+  | 'sound'
+  | 'muted'
+  | 'settings'
+  | 'pause'
+  | 'play'
+  | 'star'
+  | 'coin'
+  | 'flame'
+  | 'trash';
+
+const HUD_ICON_MAPS: Record<HudIconKind, readonly string[]> = {
+  sound: [
+    '....XX..X..',
+    '...XXX...X.',
+    '.XXXXX.X..X',
+    '.XXXXX..X.X',
+    '.XXXXX.X..X',
+    '...XXX...X.',
+    '....XX..X..',
+  ],
+  muted: [
+    '....XX.....',
+    '...XXX.X..X',
+    '.XXXXX..XX.',
+    '.XXXXX..XX.',
+    '.XXXXX.X..X',
+    '...XXX.....',
+    '....XX.....',
+  ],
+  settings: [
+    '...X.X...',
+    '.X.XXX.X.',
+    '..XX.XX..',
+    'XXX...XXX',
+    '..XX.XX..',
+    '.X.XXX.X.',
+    '...X.X...',
+  ],
+  pause: [
+    '.XX...XX.',
+    '.XX...XX.',
+    '.XX...XX.',
+    '.XX...XX.',
+    '.XX...XX.',
+    '.XX...XX.',
+    '.XX...XX.',
+  ],
+  play: [
+    '.XX......',
+    '.XXXX....',
+    '.XXXXXX..',
+    '.XXXXXXXX',
+    '.XXXXXX..',
+    '.XXXX....',
+    '.XX......',
+  ],
+  star: [
+    '....X....',
+    '...XXX...',
+    'XXXXXXXXX',
+    '.XXXXXXX.',
+    '..XXXXX..',
+    '.XXX.XXX.',
+    '.X.....X.',
+  ],
+  coin: [
+    '..XXXXX..',
+    '.XYYYYYX.',
+    'XYXYYXYXX',
+    'XYYXXYYYX',
+    'XYYYXXYYX',
+    '.XYYYYYX.',
+    '..XXXXX..',
+  ],
+  flame: [
+    '....X....',
+    '...XX....',
+    '..XXXX...',
+    '.XXYYXX..',
+    '.XYYYYX..',
+    '..XYYX...',
+    '...XX....',
+  ],
+  trash: [
+    '..XXXXX..',
+    'XXXXXXXXX',
+    '.X.....X.',
+    '.X.X.X.X.',
+    '.X.X.X.X.',
+    '.X.X.X.X.',
+    '..XXXXX..',
+  ],
+};
+
+export function drawHudIcon(
+  ctx: CanvasRenderingContext2D,
+  kind: HudIconKind,
+  cx: number,
+  cy: number,
+  color: string = PALETTE.uiText,
+  scale = 1,
+): void {
+  const rows = HUD_ICON_MAPS[kind];
+  const s = Math.max(1, Math.floor(scale));
+  const w = rows[0].length * s;
+  const h = rows.length * s;
+  drawPixelMap(
+    ctx,
+    Math.floor(cx - w / 2),
+    Math.floor(cy - h / 2),
+    rows,
+    {
+      X: color,
+      Y: PALETTE.zxYellowLight,
+    },
+    s,
+  );
+}
