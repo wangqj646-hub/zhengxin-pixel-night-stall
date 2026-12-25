@@ -213,8 +213,8 @@ export function getRascalCenter(
 }
 
 export function getTrashCornerRect(slot: Rect): Rect {
-  const tw = 22;
-  const th = 20;
+  const tw = 24;
+  const th = 24;
   return {
     x: slot.x + slot.w - tw - 1,
     y: slot.y + 1,

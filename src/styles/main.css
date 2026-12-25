@@ -1319,6 +1319,7 @@ body {
   }
   .title-main-h1 {
     font-size: 18px;
+    text-shadow: 2px 2px 0 var(--zx-red);
   }
   .title-sub {
     display: none;
@@ -1331,13 +1332,6 @@ body {
     display: none;
   }
   .guide-grid {
-    gap: 4px;
-  }
-  .guide-step {
-    padding: 4px 3px;
-    gap: 1px;
-  }
-  .guide-step-desc {
     display: none;
   }
   .starter-chip {
