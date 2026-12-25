@@ -1,6 +1,6 @@
 /**
- * Core shared types for 《正新鸡排：像素深夜摊》.
- * All simulation, rendering, audio, and UI modules consume these contracts.
+ * Core shared types for 《正新鸡排：像素深夜摊》 v2.0
+ * 12-Night Three-Act Rogue-like + 3 Crowd Bosses + Meta Progression + HD Layered Canvas.
  */
 
 export type FriedFoodKind = 'cutlet' | 'drumstick' | 'nuggets';
@@ -18,12 +18,18 @@ export type GameMode = 'story' | 'endless';
 
 export type DifficultyMode = 'normal' | 'hard';
 
+/** Heat ladder 0..3 for Meta replayability */
+export type HeatLevel = 0 | 1 | 2 | 3;
+
 export type GamePhase =
   | 'title'
   | 'playing'
   | 'paused'
   | 'settlement'
-  | 'shop';
+  | 'draft'
+  | 'shop'
+  | 'contract'
+  | 'run_over';
 
 export type LayoutOrientation = 'landscape' | 'portrait';
 
@@ -33,14 +39,11 @@ export interface FryerSlot {
   id: number;
   unlocked: boolean;
   food: FriedFoodKind | null;
-  /** 0..1+ progress through cooking curve. 0.55..0.84 is golden crisp; 0.64..0.77 is perfect! */
+  /** 0..1+ progress through cooking curve */
   progress: number;
-  /** Seconds spent frying */
   elapsed: number;
-  /** Total reference time to reach 1.0 (burnt) */
   duration: number;
   quality: FryerQuality;
-  /** Visual bounce timer when food drops in */
   dropAnim: number;
 }
 
@@ -49,16 +52,15 @@ export interface PlatedItem {
   food: FriedFoodKind | 'burger';
   quality: 'good' | 'perfect' | 'overcooked';
   seasoning: SeasoningKind | null;
-  /** Brief animation timer 0..1 */
+  /** True when reborn via Legendary "不死老油魂" */
+  phoenixCrisp?: boolean;
   popAnim: number;
-  /** True if highlighted as needed by a waiting customer */
   matched?: boolean;
 }
 
 export interface DrinkSlot {
   kind: 'plum_juice' | 'lemon_tea';
   unlocked: boolean;
-  /** 0 = empty, 0..1 = pouring, 1 = ready */
   fillProgress: number;
   pouring: boolean;
   readyCount: number;
@@ -67,18 +69,14 @@ export interface DrinkSlot {
 
 export interface SausageRollerState {
   unlocked: boolean;
-  /** Number of sizzling ready sausages on the roller (0..maxCount) */
   readyCount: number;
   maxCount: number;
-  /** Progress 0..1 toward next hot sausage */
   cookProgress: number;
 }
 
 export interface OrderRequirement {
   food: FoodKind;
-  /** Required seasoning for fried items (null for burger/sausage/drinks) */
   seasoning: SeasoningKind | null;
-  /** Special demand (e.g. picky vlogger demands perfect crisp!) */
   requirePerfect?: boolean;
   fulfilled: boolean;
 }
@@ -91,7 +89,10 @@ export type CustomerArchetypeId =
   | 'student'
   | 'tipsy'
   | 'superfan'
-  | 'critic';
+  | 'critic'
+  | 'boss_student'
+  | 'boss_overtime'
+  | 'boss_rascal';
 
 export type CustomerMood = 'happy' | 'waiting' | 'impatient' | 'ecstatic' | 'angry';
 
@@ -104,6 +105,14 @@ export interface CustomerEntity {
   orderName: string;
   isHiddenCombo: boolean;
   isRainCustomer: boolean;
+  isBossUnit?: boolean;
+  /** Boss 3 rascal mid-wait flavor swap countdown */
+  swapTimer?: number;
+  /** Visual flash after flavor swap */
+  swapFlashTimer?: number;
+  /** Visual flash after grudge zap or heal */
+  grudgeFlashTimer?: number;
+  healFlashTimer?: number;
   items: OrderRequirement[];
   patience: number;
   maxPatience: number;
@@ -112,12 +121,10 @@ export interface CustomerEntity {
   baseReward: number;
   tipMultiplier: number;
   reputationReward: number;
-  /** 0..1 walk-in / leave transition */
   enterAnim: number;
   leaveAnim: number;
   leaving: boolean;
   satisfied: boolean;
-  /** Brief flash when item matches */
   pulseTimer: number;
 }
 
@@ -135,20 +142,203 @@ export interface ActiveEventState {
   subtitle: string;
   remaining: number;
   duration: number;
-  /** Banner pop timer */
   bannerTimer: number;
 }
 
 export interface PigeonState {
   active: boolean;
-  /** 0 = swooping in, 1 = pecking counter eyeing cutlet, 2 = shooed away, 3 = escaped with food */
   phase: 'swooping' | 'stealing' | 'shooed' | 'escaped';
   timer: number;
   maxStealTime: number;
-  /** Normalized position in counter space */
   xNorm: number;
   yNorm: number;
   targetPlatedId: number | null;
+}
+
+/** Boss 3 Rascal Kid mischief target popping onto flour bowl or fryer */
+export interface RascalMischiefState {
+  active: boolean;
+  phase: 'incoming' | 'mischief' | 'flicked' | 'struck';
+  targetStation: 'flour' | 'fryer';
+  targetFryerIndex: number;
+  timer: number;
+  maxTime: number;
+  xNorm: number;
+  yNorm: number;
+  taunt: string;
+}
+
+export type BossId = 'college_horde' | 'overtime_workers' | 'rascal_frenzy';
+
+export interface BossDefinition {
+  id: BossId;
+  night: number;
+  act: 1 | 2 | 3;
+  name: string;
+  subtitle: string;
+  tagline: string;
+  mechanicHint: string;
+  baseTarget: number;
+  unlocksCardId: RogueCardId;
+  color: string;
+  accent: string;
+}
+
+export interface BossState {
+  id: BossId;
+  name: string;
+  subtitle: string;
+  mechanicHint: string;
+  empoweredTier: number; // 0 in story (4/8/12), 1+ in endless (16/20/24...)
+  progress: number;
+  target: number;
+  defeated: boolean;
+  introTimer: number; // 2.4s -> 0 dramatic entrance cut-in
+  /** Boss 1: consecutive students fed toward Dorm Party (0..3) */
+  dormChain: number;
+  dormPartyFlash: number;
+  /** Boss 2: office worker grudge meter (0..100) */
+  grudge: number;
+  grudgeAlertTimer: number;
+  /** Boss 3: rascal mischief counter & cleared counter */
+  mischiefCleared: number;
+  flavorSwaps: number;
+}
+
+/** Rogue-like Card Archetypes & Rarity */
+export type RogueArchetype = 'blaze' | 'spice' | 'side' | 'curse' | 'flex';
+
+export type CardRarity = 'common' | 'rare' | 'legendary' | 'cursed';
+
+export type RogueCardId =
+  | 'blaze_overclock'
+  | 'blaze_razor_edge'
+  | 'blaze_chain_explosion'
+  | 'blaze_flash_fry'
+  | 'blaze_phoenix_oil'
+  | 'spice_devil_fever'
+  | 'spice_plum_soothe'
+  | 'spice_contagion'
+  | 'spice_double_dust'
+  | 'spice_king_formula'
+  | 'side_sausage_tycoon'
+  | 'side_iced_combo'
+  | 'side_pigeon_bounty'
+  | 'side_king_turbo'
+  | 'side_burger_empire'
+  | 'side_chaos_tamer'
+  | 'curse_glass_patience'
+  | 'curse_inferno_vat'
+  | 'curse_spicy_tyrant'
+  | 'curse_greed_bell'
+  | 'flex_combo_surge'
+  | 'flex_rain_gold'
+  | 'flex_express_bag'
+  | 'flex_midas_tray';
+
+export interface RogueCardDef {
+  id: RogueCardId;
+  name: string;
+  archetype: RogueArchetype;
+  rarity: CardRarity;
+  icon: string;
+  shortTag: string;
+  desc: string;
+  /** Optional negative trade-off line (highlighted in red for cursed/risky cards) */
+  riskNote?: string;
+  /** Max times pickable in one run */
+  maxStacks: number;
+  /** If set, must be unlocked in Meta by defeating that Boss first */
+  bossUnlock?: BossId;
+}
+
+export interface DraftState {
+  options: RogueCardId[];
+  rerollCount: number;
+  freeRerollsLeft: number;
+  rerollCost: number;
+  pickedCardId: RogueCardId | null;
+}
+
+/** Next-Night Challenge Contracts (2-pick before next night) */
+export type NightContractId =
+  | 'calm_lantern'
+  | 'storm_flicker'
+  | 'chili_fiesta'
+  | 'pigeon_revenge'
+  | 'rider_blitz'
+  | 'vlogger_night'
+  | 'inferno_rush'
+  | 'king_parade'
+  | 'boss_standard'
+  | 'boss_overdrive';
+
+export interface NightContractDef {
+  id: NightContractId;
+  name: string;
+  icon: string;
+  isBossContract?: boolean;
+  riskLabel: string;
+  rewardLabel: string;
+  tipBonus: number;
+  rareChanceBonus: number;
+  flatClearBonus: number;
+  starEmblemBonus: number;
+  extraFreeReroll?: number;
+  healHeartOnClear?: boolean;
+}
+
+export interface ContractOfferState {
+  nextDay: number;
+  isBossNight: boolean;
+  bossId: BossId | null;
+  options: [NightContractId, NightContractId];
+}
+
+/** Starter Identities (Meta unlockable, chosen at start of a new Run) */
+export type StarterId =
+  | 'classic_flame'
+  | 'devil_recipe'
+  | 'lucky_bell'
+  | 'midnight_gambler';
+
+export interface StarterDef {
+  id: StarterId;
+  name: string;
+  title: string;
+  icon: string;
+  archetypeHint: string;
+  desc: string;
+  perks: string[];
+  unlockCost: number; // 0 = unlocked by default
+}
+
+/** Meta Permanent Talents (lightweight, strategic, no stat bloat) */
+export type MetaTalentId =
+  | 'free_reroll'
+  | 'starting_cash'
+  | 'rarity_luck'
+  | 'extra_heart'
+  | 'emblem_boost';
+
+export interface MetaTalentDef {
+  id: MetaTalentId;
+  name: string;
+  icon: string;
+  maxLevel: number;
+  costs: number[];
+  descPerLevel: string[];
+}
+
+export interface HeatDefinition {
+  level: HeatLevel;
+  name: string;
+  badge: string;
+  desc: string;
+  patienceMult: number;
+  quotaMult: number;
+  spawnSpeedMult: number;
+  emblemBonusMult: number;
 }
 
 export type UpgradeId =
@@ -182,7 +372,6 @@ export interface FoodDefinition {
   shortName: string;
   category: 'fried' | 'burger' | 'side' | 'drink';
   price: number;
-  /** Seconds to go from 0 -> 1.0 burnt (only for fried items) */
   fryDuration: number;
   needsSeasoning: boolean;
   unlockUpgrade?: UpgradeId;
@@ -233,6 +422,7 @@ export type AudioCue =
   | { type: 'flour_puff' }
   | { type: 'oil_drop' }
   | { type: 'crisp_pull'; perfect: boolean; overcooked?: boolean }
+  | { type: 'crit_burst' }
   | { type: 'burnt_trash' }
   | { type: 'season_shake'; seasoning: SeasoningKind }
   | { type: 'burger_snap' }
@@ -243,6 +433,15 @@ export type AudioCue =
   | { type: 'customer_angry' }
   | { type: 'pigeon_coo' }
   | { type: 'pigeon_shoo' }
+  | { type: 'rascal_swap' }
+  | { type: 'rascal_flick' }
+  | { type: 'grudge_zap' }
+  | { type: 'heal_chime' }
+  | { type: 'boss_intro'; bossId: BossId }
+  | { type: 'boss_progress' }
+  | { type: 'boss_clear' }
+  | { type: 'draft_pick'; rarity: CardRarity }
+  | { type: 'draft_reroll' }
   | { type: 'event_alert'; eventId: RandomEventId }
   | { type: 'fever_start' }
   | { type: 'upgrade_buy' }
@@ -260,19 +459,31 @@ export type VisualEffectEvent =
   | { type: 'floating_text'; xNorm: number; yNorm: number; text: string; color: string; big?: boolean }
   | { type: 'feathers'; xNorm: number; yNorm: number }
   | { type: 'burnt_smoke'; fryerIndex: number }
-  | { type: 'helper_action'; text: string };
+  | { type: 'helper_action'; text: string }
+  | { type: 'coin_shower'; xNorm: number; yNorm: number; count: number }
+  | { type: 'grudge_pulse'; customerSlot: number }
+  | { type: 'heal_wave'; xNorm: number; yNorm: number }
+  | { type: 'rascal_bonk'; xNorm: number; yNorm: number };
 
 export type ShiftRank = 'S' | 'A' | 'B' | 'C';
 
 export interface ShiftSummary {
   day: number;
+  act: 1 | 2 | 3 | 4;
   mode: GameMode;
   difficulty: DifficultyMode;
+  heat: HeatLevel;
   grossIncome: number;
   tipIncome: number;
   eventBonus: number;
+  contractBonus: number;
   wastePenalty: number;
   netProfit: number;
+  nightQuota: number;
+  quotaMet: boolean;
+  heartsRemaining: number;
+  maxHearts: number;
+  heartDelta: number;
   customersServed: number;
   customersLost: number;
   perfectPulls: number;
@@ -281,11 +492,76 @@ export interface ShiftSummary {
   rank: ShiftRank;
   diaryLine: string;
   newAchievements: string[];
+  bossId: BossId | null;
+  bossDefeated: boolean;
+  unlockedLegendaryCard: RogueCardId | null;
   storyCompleted: boolean;
+  runFailed: boolean;
+}
+
+export interface RunOverSummary {
+  victory: boolean;
+  canContinueEndless: boolean;
+  starterId: StarterId;
+  heat: HeatLevel;
+  nightsCleared: number;
+  reachedDay: number;
+  bossesDefeated: BossId[];
+  maxCombo: number;
+  totalServed: number;
+  totalMoneyEarned: number;
+  emblemsFromNights: number;
+  emblemsFromBosses: number;
+  emblemsFromCombo: number;
+  emblemsFromContractsAndHeat: number;
+  totalEmblemsEarned: number;
+  newStarEmblemBalance: number;
+  newlyUnlockedLegendaries: RogueCardId[];
+  cardsCollected: Array<{ id: RogueCardId; stacks: number }>;
+}
+
+/** Persistent in-run state so player can seamlessly resume a 12-night Rogue-like run */
+export interface ActiveRunSave {
+  active: boolean;
+  mode: GameMode;
+  starterId: StarterId;
+  heat: HeatLevel;
+  day: number;
+  money: number;
+  reputation: number;
+  hearts: number;
+  maxHearts: number;
+  upgrades: Record<UpgradeId, number>;
+  cards: Partial<Record<RogueCardId, number>>;
+  activeContract: NightContractId | null;
+  bossesDefeated: BossId[];
+  runMaxCombo: number;
+  runTotalServed: number;
+  runTotalEarned: number;
+  runContractEmblems: number;
+  pendingStep: 'playing' | 'draft' | 'shop' | 'contract';
+  draftState: DraftState | null;
+  contractOffer: ContractOfferState | null;
+}
+
+/** Permanent cross-run Meta progression */
+export interface MetaData {
+  starEmblems: number;
+  totalEmblemsEarned: number;
+  unlockedStarters: StarterId[];
+  selectedStarter: StarterId;
+  unlockedLegendaries: RogueCardId[];
+  defeatedBossesEver: BossId[];
+  talents: Record<MetaTalentId, number>;
+  selectedHeat: HeatLevel;
+  highestHeatCleared: number;
+  runsCompleted: number;
+  runsPlayed: number;
 }
 
 export interface SaveData {
   version: number;
+  /** Mirrored active-run fields kept for seamless UI & backward compatibility */
   money: number;
   reputation: number;
   day: number;
@@ -300,17 +576,38 @@ export interface SaveData {
   muted: boolean;
   difficulty: DifficultyMode;
   customBgmUrl: string;
+  /** v2 Meta & Active Rogue-like Run */
+  meta: MetaData;
+  activeRun: ActiveRunSave | null;
+}
+
+export interface BuildSummary {
+  starterId: StarterId;
+  heat: HeatLevel;
+  activeContract: NightContractId | null;
+  cards: Array<{ id: RogueCardId; stacks: number }>;
+  totalCards: number;
+  archetypeCounts: Record<RogueArchetype, number>;
+  dominantArchetype: RogueArchetype | null;
+  upgrades: Record<UpgradeId, number>;
 }
 
 export interface HudSnapshot {
   phase: GamePhase;
   mode: GameMode;
   difficulty: DifficultyMode;
+  heat: HeatLevel;
+  starterId: StarterId;
   day: number;
+  act: 1 | 2 | 3 | 4;
+  dayTitle: string;
   timeRemaining: number;
   shiftDuration: number;
   money: number;
   shiftEarnings: number;
+  nightQuota: number;
+  hearts: number;
+  maxHearts: number;
   reputation: number;
   combo: number;
   maxCombo: number;
@@ -320,6 +617,14 @@ export interface HudSnapshot {
   flourStock: number;
   maxFlourStock: number;
   activeEvent: ActiveEventState | null;
+  activeContract: NightContractId | null;
+  boss: BossState | null;
+  rascal: RascalMischiefState;
+  draft: DraftState | null;
+  contractOffer: ContractOfferState | null;
+  cards: Partial<Record<RogueCardId, number>>;
+  totalCardCount: number;
+  starEmblems: number;
   fryers: FryerSlot[];
   plating: PlatedItem[];
   selectedPlatingIndex: number;
@@ -352,9 +657,11 @@ export type HitboxAction =
   | { type: 'pour_drink'; kind: 'plum_juice' | 'lemon_tea' }
   | { type: 'serve_customer'; slotIndex: number }
   | { type: 'shoo_pigeon' }
+  | { type: 'flick_rascal' }
   | { type: 'toggle_mute' }
   | { type: 'toggle_pause' }
-  | { type: 'open_settings' };
+  | { type: 'open_settings' }
+  | { type: 'open_build' };
 
 export interface HitboxRect {
   id: string;

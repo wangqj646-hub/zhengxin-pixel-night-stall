@@ -1,6 +1,6 @@
 /**
- * Master color palette & color utility helpers for 《正新鸡排：像素深夜摊》.
- * Designed for a warm-humid rainy neon night stall with unmistakable 正新鸡排 brand accents.
+ * Master color palette, retro pixel helpers & native-DPR HD typography helpers
+ * for 《正新鸡排：像素深夜摊》 v2.0 Dual-Layer Canvas Pipeline.
  */
 
 export const PALETTE = {
@@ -42,6 +42,18 @@ export const PALETTE = {
   neonPurple: '#B362FF',
   rainLight: '#9ED8FF',
   rainMid: '#5A8CC4',
+
+  // v2 Boss, Hearts, Phoenix & Build Accents
+  heartRed: '#FF3B5C',
+  heartHighlight: '#FF9BB0',
+  heartDark: '#471525',
+  phoenixOrange: '#FF6B1A',
+  phoenixGold: '#FFE066',
+  bossStudentCyan: '#38E2F2',
+  bossOvertimePurple: '#B362FF',
+  bossRascalPink: '#FF4E88',
+  buildPurple: '#5B39C6',
+  buildPurpleLight: '#C5B0FF',
 
   // Warm Tungsten Stall Lighting & Stainless Counter
   bulbCore: '#FFFBE0',
@@ -134,8 +146,18 @@ export const PALETTE = {
 export const PIXEL_FONT_FAMILY =
   '"Courier New", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", monospace';
 
+export const HD_FONT_SANS =
+  '"PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans CJK SC", system-ui, sans-serif';
+
+export const HD_FONT_MONO = '"Courier New", ui-monospace, monospace';
+
 export function pixelFont(size: number, bold = true): string {
   return `${bold ? 'bold ' : ''}${Math.floor(size)}px ${PIXEL_FONT_FAMILY}`;
+}
+
+export function hdFont(px: number, bold = true, mono = false): string {
+  const weight = bold ? '700 ' : '500 ';
+  return `${weight}${Math.max(8, Math.round(px))}px ${mono ? HD_FONT_MONO : HD_FONT_SANS}`;
 }
 
 export function hexToRgb(hex: string): [number, number, number] {
@@ -168,7 +190,191 @@ export function lerpColor(hexA: string, hexB: string, t: number): string {
 }
 
 /**
- * Draw crisp pixel text with 1px dark outline/shadow snapped to integer coordinates.
+ * Scale transform descriptor mapping logical game coords (640x360 or 360x640)
+ * onto native-DPR HD display canvas physical pixels.
+ */
+export interface HdMetrics {
+  scaleX: number;
+  scaleY: number;
+  scale: number;
+  cssScale: number;
+  dpr: number;
+  shakeX: number;
+  shakeY: number;
+}
+
+export interface HdTextOptions {
+  /** Base font size in logical pixels */
+  size?: number;
+  /** Minimum equivalent CSS pixel size for comfortable legibility (default 13) */
+  minCssSize?: number;
+  /** Optional logical height cap so text stays inside compact boxes/pills */
+  maxLogicalHeight?: number;
+  /** Optional maxWidth in logical units — prevents overflow outside cards/buttons */
+  maxWidth?: number;
+  color?: string;
+  outlineColor?: string | false;
+  /** Outline stroke width in CSS pixels (default 2.4) */
+  outlineWidth?: number;
+  align?: CanvasTextAlign;
+  baseline?: CanvasTextBaseline;
+  bold?: boolean;
+  mono?: boolean;
+  alpha?: number;
+}
+
+/**
+ * Draw razor-sharp HD Chinese & numeric typography directly on the native-DPR
+ * display canvas (Layer 2) with crisp dark outline + maxWidth clamping.
+ */
+export function drawHdText(
+  ctx: CanvasRenderingContext2D,
+  text: string,
+  logicalX: number,
+  logicalY: number,
+  metrics: HdMetrics,
+  options: HdTextOptions = {},
+): void {
+  if (!text) return;
+  const {
+    size = 8,
+    minCssSize = 13,
+    maxLogicalHeight,
+    maxWidth,
+    color = PALETTE.uiText,
+    outlineColor = '#070A17',
+    outlineWidth = 2.4,
+    align = 'left',
+    baseline = 'middle',
+    bold = true,
+    mono = false,
+    alpha = 1,
+  } = options;
+
+  let cssSize = size * metrics.cssScale;
+  if (minCssSize > 0) {
+    cssSize = Math.max(cssSize, minCssSize);
+  }
+  if (maxLogicalHeight !== undefined && maxLogicalHeight > 0) {
+    const capCss = maxLogicalHeight * metrics.cssScale;
+    cssSize = Math.min(cssSize, Math.max(9.5, capCss));
+  }
+
+  const physSize = Math.max(9, Math.round(cssSize * metrics.dpr));
+  const px = Math.round((logicalX + metrics.shakeX) * metrics.scaleX);
+  const py = Math.round((logicalY + metrics.shakeY) * metrics.scaleY);
+  const physMaxW =
+    maxWidth !== undefined && maxWidth > 0
+      ? Math.max(8, Math.floor(maxWidth * metrics.scaleX))
+      : undefined;
+
+  ctx.save();
+  if (alpha < 1) {
+    ctx.globalAlpha = Math.max(0, Math.min(1, alpha));
+  }
+  ctx.font = hdFont(physSize, bold, mono);
+  ctx.textAlign = align;
+  ctx.textBaseline = baseline;
+
+  if (outlineColor !== false) {
+    ctx.lineJoin = 'round';
+    ctx.miterLimit = 2;
+    ctx.lineWidth = Math.max(1.5, outlineWidth * metrics.dpr);
+    ctx.strokeStyle = outlineColor;
+    if (physMaxW !== undefined) {
+      ctx.strokeText(text, px, py, physMaxW);
+    } else {
+      ctx.strokeText(text, px, py);
+    }
+  }
+
+  ctx.fillStyle = color;
+  if (physMaxW !== undefined) {
+    ctx.fillText(text, px, py, physMaxW);
+  } else {
+    ctx.fillText(text, px, py);
+  }
+  ctx.restore();
+}
+
+/**
+ * Draw a crisp pixel-aligned beveled arcade box directly on Layer 2 (used for
+ * high-z foreground overlays like Boss Cut-in, Event Banner, and Threat CTA pills
+ * so lower-z HD text never bleeds through them).
+ */
+export function drawHdBox(
+  ctx: CanvasRenderingContext2D,
+  logicalX: number,
+  logicalY: number,
+  logicalW: number,
+  logicalH: number,
+  metrics: HdMetrics,
+  fill: string,
+  border: string,
+  highlight?: string,
+  borderPxLogical = 1,
+): void {
+  const x = Math.round((logicalX + metrics.shakeX) * metrics.scaleX);
+  const y = Math.round((logicalY + metrics.shakeY) * metrics.scaleY);
+  const w = Math.max(4, Math.round(logicalW * metrics.scaleX));
+  const h = Math.max(4, Math.round(logicalH * metrics.scaleY));
+  const bw = Math.max(1, Math.round(borderPxLogical * metrics.scale));
+
+  ctx.fillStyle = border;
+  ctx.fillRect(x + bw, y, w - bw * 2, bw);
+  ctx.fillRect(x + bw, y + h - bw, w - bw * 2, bw);
+  ctx.fillRect(x, y + bw, bw, h - bw * 2);
+  ctx.fillRect(x + w - bw, y + bw, bw, h - bw * 2);
+
+  ctx.fillStyle = fill;
+  ctx.fillRect(x + bw, y + bw, w - bw * 2, h - bw * 2);
+
+  if (highlight) {
+    ctx.fillStyle = highlight;
+    ctx.fillRect(x + bw, y + bw, w - bw * 2, bw);
+  }
+}
+
+/**
+ * Draw a crisp vector-sharp heart icon on Layer 2 for Run Hearts HUD.
+ */
+export function drawHdHeart(
+  ctx: CanvasRenderingContext2D,
+  logicalCx: number,
+  logicalCy: number,
+  logicalRadius: number,
+  metrics: HdMetrics,
+  filled: boolean,
+): void {
+  const cx = (logicalCx + metrics.shakeX) * metrics.scaleX;
+  const cy = (logicalCy + metrics.shakeY) * metrics.scaleY;
+  const r = Math.max(3, logicalRadius * metrics.scale);
+
+  ctx.save();
+  ctx.beginPath();
+  ctx.moveTo(cx, cy + r * 0.82);
+  ctx.bezierCurveTo(cx - r * 1.15, cy + r * 0.12, cx - r * 1.05, cy - r * 0.85, cx, cy - r * 0.32);
+  ctx.bezierCurveTo(cx + r * 1.05, cy - r * 0.85, cx + r * 1.15, cy + r * 0.12, cx, cy + r * 0.82);
+  ctx.closePath();
+
+  ctx.fillStyle = filled ? PALETTE.heartRed : PALETTE.heartDark;
+  ctx.fill();
+  ctx.lineWidth = Math.max(1.2, 1.3 * metrics.dpr);
+  ctx.strokeStyle = filled ? '#FFF2F5' : '#7D3048';
+  ctx.stroke();
+
+  if (filled) {
+    // Crisp glossy highlight dot
+    ctx.fillStyle = PALETTE.heartHighlight;
+    ctx.beginPath();
+    ctx.arc(cx - r * 0.36, cy - r * 0.25, Math.max(1, r * 0.19), 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.restore();
+}
+
+/**
+ * Legacy helper retained for backward compatibility; Layer 1 pixel buffer draws zero text.
  */
 export function drawPixelText(
   ctx: CanvasRenderingContext2D,
@@ -218,7 +424,7 @@ export function drawPixelText(
 }
 
 /**
- * Draw a crisp pixel beveled rectangle (classic 16-bit arcade frame).
+ * Draw a crisp pixel beveled rectangle (classic 16-bit arcade frame) on Layer 1.
  */
 export function drawPixelBox(
   ctx: CanvasRenderingContext2D,

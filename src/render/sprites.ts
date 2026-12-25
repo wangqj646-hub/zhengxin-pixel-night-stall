@@ -11,6 +11,7 @@ import type {
   FoodKind,
   FryerQuality,
   PigeonState,
+  RascalMischiefState,
   SeasoningKind,
 } from '../types/game';
 import { PALETTE, rgba } from './palette';
@@ -484,6 +485,7 @@ export interface FoodSpriteOptions {
   seasoning?: SeasoningKind | null;
   scale?: number;
   sparkleTime?: number;
+  phoenixCrisp?: boolean;
 }
 
 export function drawFoodSprite(
@@ -493,11 +495,24 @@ export function drawFoodSprite(
   cy: number,
   opts: FoodSpriteOptions = {},
 ): void {
-  const { quality = 'perfect', seasoning = null, scale = 1, sparkleTime = 0 } = opts;
+  const {
+    quality = 'perfect',
+    seasoning = null,
+    scale = 1,
+    sparkleTime = 0,
+    phoenixCrisp = false,
+  } = opts;
   const s = Math.max(1, Math.floor(scale));
 
   if (kind === 'cutlet' || kind === 'drumstick' || kind === 'nuggets') {
-    const c = getCookColors(quality);
+    const c = phoenixCrisp
+      ? {
+          light: PALETTE.phoenixGold,
+          mid: PALETTE.phoenixOrange,
+          dark: '#3D1308',
+          outline: '#170704',
+        }
+      : getCookColors(quality);
     const palette: Record<string, string> = {
       K: c.outline,
       L: c.light,
@@ -518,16 +533,20 @@ export function drawFoodSprite(
       drawSeasoningSpecks(ctx, ox + 3 * s, oy + 2 * s, w - 6 * s, h - 4 * s, seasoning, s);
     }
 
-    // Golden crisp sparkle for perfect quality!
-    if (quality === 'perfect' && sparkleTime > 0) {
-      const blink = Math.floor(sparkleTime * 7) % 2 === 0;
-      ctx.fillStyle = PALETTE.zxWhite;
+    // Golden crisp sparkle for perfect quality (or blazing phoenix embers!)
+    if ((quality === 'perfect' || phoenixCrisp) && sparkleTime > 0) {
+      const blink = Math.floor(sparkleTime * (phoenixCrisp ? 10 : 7)) % 2 === 0;
+      ctx.fillStyle = phoenixCrisp ? (blink ? PALETTE.phoenixGold : PALETTE.zxWhite) : PALETTE.zxWhite;
       if (blink) {
         ctx.fillRect(ox + 3 * s, oy + 1 * s, s, 3 * s);
         ctx.fillRect(ox + 2 * s, oy + 2 * s, 3 * s, s);
       } else {
         ctx.fillRect(ox + w - 5 * s, oy + 2 * s, s, 3 * s);
         ctx.fillRect(ox + w - 6 * s, oy + 3 * s, 3 * s, s);
+      }
+      if (phoenixCrisp) {
+        ctx.fillStyle = PALETTE.phoenixOrange;
+        ctx.fillRect(ox + Math.floor(w * 0.45), oy - s, 2 * s, 2 * s);
       }
     }
     return;
@@ -746,6 +765,30 @@ const ARCHETYPE_STYLES: Record<CustomerArchetypeId, ArchetypeStyle> = {
     shirt: '#1B1E2B',
     shirtAccent: '#B81425',
   },
+  boss_student: {
+    skin: '#FFDCC2',
+    skinShade: '#E0B292',
+    hair: '#1A2036',
+    hairLight: '#364473',
+    shirt: '#1D7FA3',
+    shirtAccent: '#FFE41E',
+  },
+  boss_overtime: {
+    skin: '#E8CCB8',
+    skinShade: '#C4A18B',
+    hair: '#1A1826',
+    hairLight: '#3A3452',
+    shirt: '#DFE6F2',
+    shirtAccent: '#B362FF',
+  },
+  boss_rascal: {
+    skin: '#FFE0C4',
+    skinShade: '#E3B491',
+    hair: '#3B2314',
+    hairLight: '#6B4226',
+    shirt: '#FF4E88',
+    shirtAccent: '#FFE41E',
+  },
 };
 
 export function drawCustomerSprite(
@@ -761,8 +804,15 @@ export function drawCustomerSprite(
 ): void {
   const s = Math.max(1, Math.floor(scale));
   const style = ARCHETYPE_STYLES[archetype];
-  const speed = mood === 'impatient' || mood === 'angry' ? 9 : mood === 'ecstatic' ? 11 : 3.6;
-  const amp = mood === 'ecstatic' ? 2 : 1;
+  const speed =
+    archetype === 'boss_rascal'
+      ? 10.5
+      : mood === 'impatient' || mood === 'angry'
+        ? 9
+        : mood === 'ecstatic'
+          ? 11
+          : 3.6;
+  const amp = mood === 'ecstatic' || archetype === 'boss_rascal' ? 2 : 1;
   const bob = Math.round(Math.sin(time * speed + (archetype.length % 5)) * amp);
   const sway = archetype === 'tipsy' ? Math.round(Math.sin(time * 3.2) * 1.4) : 0;
 
@@ -777,6 +827,17 @@ export function drawCustomerSprite(
     ctx.fillRect(ix - 1 * s, iy - 5 * s, 24 * s, 2 * s);
     ctx.fillStyle = '#52688F';
     ctx.fillRect(ix + 21 * s, iy + 1 * s, 1 * s, 14 * s);
+  }
+
+  // Boss unit backpack peeking behind shoulders for boss_student!
+  if (archetype === 'boss_student') {
+    ctx.fillStyle = '#141724';
+    ctx.fillRect(ix, iy + 15 * s, 22 * s, 11 * s);
+    ctx.fillStyle = '#D95A2B';
+    ctx.fillRect(ix + 1 * s, iy + 16 * s, 20 * s, 9 * s);
+    ctx.fillStyle = '#FF8C42';
+    ctx.fillRect(ix + 1 * s, iy + 16 * s, 3 * s, 4 * s);
+    ctx.fillRect(ix + 18 * s, iy + 16 * s, 3 * s, 4 * s);
   }
 
   // Match flash glow when item matches!
@@ -846,6 +907,37 @@ export function drawCustomerSprite(
     // Pastel jacket collar + sparkling ring-light phone prop on right!
     ctx.fillStyle = style.shirtAccent;
     ctx.fillRect(ix + 7 * s, iy + 18 * s, 8 * s, 4 * s);
+  } else if (archetype === 'boss_student') {
+    // Dorm oversized hoodie collar + white drawstrings + varsity yellow chest crest + backpack straps
+    ctx.fillStyle = '#135773';
+    ctx.fillRect(ix + 5 * s, iy + 18 * s, 12 * s, 3 * s);
+    ctx.fillStyle = PALETTE.zxWhite;
+    ctx.fillRect(ix + 8 * s, iy + 19 * s, 1 * s, 5 * s);
+    ctx.fillRect(ix + 13 * s, iy + 19 * s, 1 * s, 5 * s);
+    ctx.fillStyle = style.shirtAccent;
+    ctx.fillRect(ix + 9 * s, iy + 22 * s, 4 * s, 3 * s);
+    // Heavy dorm backpack straps
+    ctx.fillStyle = '#B8431A';
+    ctx.fillRect(ix + 4 * s, iy + 18 * s, 2 * s, 9 * s);
+    ctx.fillRect(ix + 16 * s, iy + 18 * s, 2 * s, 9 * s);
+  } else if (archetype === 'boss_overtime') {
+    // Dark charcoal open blazer + crooked purple-crimson tie + employee lanyard
+    ctx.fillStyle = '#222638';
+    ctx.fillRect(ix + 3 * s, iy + 18 * s, 5 * s, 9 * s);
+    ctx.fillRect(ix + 14 * s, iy + 18 * s, 5 * s, 9 * s);
+    // Crooked loosened tie swaying slightly
+    ctx.fillStyle = PALETTE.bossOvertimePurple;
+    ctx.fillRect(ix + 10 * s, iy + 18 * s, 2 * s, 3 * s);
+    ctx.fillStyle = '#FF3B5C';
+    ctx.fillRect(ix + 11 * s, iy + 21 * s, 2 * s, 5 * s);
+  } else if (archetype === 'boss_rascal') {
+    // Bold yellow horizontal mischief stripes on bright pink tee + overalls straps!
+    ctx.fillStyle = style.shirtAccent;
+    ctx.fillRect(ix + 3 * s, iy + 20 * s, 16 * s, 2 * s);
+    ctx.fillRect(ix + 3 * s, iy + 24 * s, 16 * s, 2 * s);
+    ctx.fillStyle = '#295EC7';
+    ctx.fillRect(ix + 5 * s, iy + 18 * s, 2 * s, 9 * s);
+    ctx.fillRect(ix + 15 * s, iy + 18 * s, 2 * s, 9 * s);
   }
 
   // --- NECK & HEAD (y + 5 .. y + 18) ---
@@ -931,6 +1023,51 @@ export function drawCustomerSprite(
     ctx.fillRect(ix + 6 * s, iy + 2 * s, 10 * s, 2 * s);
     ctx.fillStyle = PALETTE.zxRed;
     ctx.fillRect(ix + 5 * s, iy + 4 * s, 12 * s, 1 * s);
+  } else if (archetype === 'boss_student') {
+    // Messy dorm spikes + bright college fighting headband with fluttering ribbon tail!
+    ctx.fillStyle = style.hair;
+    ctx.fillRect(ix + 4 * s, iy + 2 * s, 14 * s, 5 * s);
+    ctx.fillRect(ix + 5 * s, iy + 1 * s, 3 * s, 2 * s);
+    ctx.fillRect(ix + 11 * s, iy, 4 * s, 3 * s);
+    ctx.fillStyle = style.hairLight;
+    ctx.fillRect(ix + 7 * s, iy + 3 * s, 4 * s, 1 * s);
+    // Vivid cyan-gold college headband + animated fluttering tail!
+    ctx.fillStyle = PALETTE.bossStudentCyan;
+    ctx.fillRect(ix + 4 * s, iy + 5 * s, 14 * s, 2 * s);
+    ctx.fillStyle = PALETTE.zxYellow;
+    ctx.fillRect(ix + 9 * s, iy + 5 * s, 4 * s, 2 * s);
+    const tailWag = Math.floor(time * 9) % 2 === 0 ? 0 : 1;
+    ctx.fillStyle = PALETTE.bossStudentCyan;
+    ctx.fillRect(ix + 18 * s, iy + (5 + tailWag) * s, 3 * s, 2 * s);
+    ctx.fillRect(ix + 20 * s, iy + (7 - tailWag) * s, 2 * s, 2 * s);
+  } else if (archetype === 'boss_overtime') {
+    // Disheveled frazzled overtime hair with crooked antenna cowlicks!
+    ctx.fillStyle = style.hair;
+    ctx.fillRect(ix + 4 * s, iy + 3 * s, 14 * s, 5 * s);
+    ctx.fillRect(ix + 6 * s, iy + 1 * s, 2 * s, 3 * s);
+    ctx.fillRect(ix + 13 * s, iy, 2 * s, 4 * s);
+    ctx.fillRect(ix + 15 * s, iy + 1 * s, 2 * s, 2 * s);
+    ctx.fillStyle = style.hairLight;
+    ctx.fillRect(ix + 8 * s, iy + 4 * s, 5 * s, 1 * s);
+  } else if (archetype === 'boss_rascal') {
+    // Iconic BACKWARDS bright red baseball cap + spiky front bangs!
+    ctx.fillStyle = '#111524';
+    ctx.fillRect(ix + 3 * s, iy + 1 * s, 16 * s, 6 * s);
+    ctx.fillStyle = PALETTE.zxRed;
+    ctx.fillRect(ix + 4 * s, iy + 2 * s, 14 * s, 4 * s);
+    // White front cap crest patch
+    ctx.fillStyle = PALETTE.zxWhite;
+    ctx.fillRect(ix + 8 * s, iy + 2 * s, 5 * s, 2 * s);
+    // Backwards cap brim sticking right!
+    ctx.fillStyle = '#111524';
+    ctx.fillRect(ix + 17 * s, iy + 4 * s, 5 * s, 3 * s);
+    ctx.fillStyle = PALETTE.zxRedLight;
+    ctx.fillRect(ix + 17 * s, iy + 5 * s, 4 * s, 1 * s);
+    // Spiky brown hair peeking under cap!
+    ctx.fillStyle = style.hair;
+    ctx.fillRect(ix + 5 * s, iy + 6 * s, 3 * s, 2 * s);
+    ctx.fillRect(ix + 10 * s, iy + 6 * s, 3 * s, 2 * s);
+    ctx.fillRect(ix + 14 * s, iy + 6 * s, 2 * s, 2 * s);
   } else {
     // Coder & Tipsy messy hair
     ctx.fillStyle = style.hair;
@@ -942,11 +1079,18 @@ export function drawCustomerSprite(
   }
 
   // --- FACIAL EXPRESSION (eyes, brows, mouth, cheeks) ---
-  if (archetype === 'tipsy') {
-    // Rosy drunk blush cheeks!
+  if (archetype === 'tipsy' || archetype === 'boss_rascal') {
+    // Rosy cheeks
     ctx.fillStyle = '#FF6E8A';
     ctx.fillRect(ix + 6 * s, iy + 11 * s, 2 * s, 2 * s);
     ctx.fillRect(ix + 14 * s, iy + 11 * s, 2 * s, 2 * s);
+  }
+
+  if (archetype === 'boss_overtime') {
+    // Heavy purple-blue dark eyebags!
+    ctx.fillStyle = '#533B7A';
+    ctx.fillRect(ix + 6 * s, iy + 12 * s, 4 * s, 1 * s);
+    ctx.fillRect(ix + 12 * s, iy + 12 * s, 4 * s, 1 * s);
   }
 
   if (mood === 'ecstatic') {
@@ -967,6 +1111,16 @@ export function drawCustomerSprite(
     ctx.fillRect(ix + 6 * s, iy + 8 * s, 3 * s, 1 * s);
     ctx.fillRect(ix + 13 * s, iy + 8 * s, 3 * s, 1 * s);
     ctx.fillRect(ix + 9 * s, iy + 14 * s, 4 * s, 1 * s);
+  } else if (archetype === 'boss_rascal') {
+    // Cheeky mischievous toothy grin!
+    ctx.fillStyle = '#12141F';
+    ctx.fillRect(ix + 7 * s, iy + 9 * s, 2 * s, 2 * s);
+    ctx.fillRect(ix + 13 * s, iy + 9 * s, 2 * s, 2 * s);
+    ctx.fillStyle = PALETTE.zxWhite;
+    ctx.fillRect(ix + 8 * s, iy + 13 * s, 6 * s, 2 * s);
+    ctx.fillStyle = '#12141F';
+    ctx.fillRect(ix + 9 * s, iy + 13 * s, 1 * s, 2 * s);
+    ctx.fillRect(ix + 12 * s, iy + 13 * s, 1 * s, 2 * s);
   } else if (mood === 'impatient') {
     // Tense eyes + flat worried mouth
     ctx.fillStyle = '#12141F';
@@ -1025,6 +1179,37 @@ export function drawCustomerSprite(
       ctx.fillStyle = PALETTE.zxRedLight;
       ctx.fillRect(ix + 21 * s, iy + 8 * s, 2 * s, 2 * s);
     }
+  }
+
+  // Boss 2 Overtime Worker props: glowing laptop/coffee cup + crackling purple grudge sparks!
+  if (archetype === 'boss_overtime') {
+    // Glowing mini laptop tucked on right arm + hot coffee cup
+    ctx.fillStyle = '#141929';
+    ctx.fillRect(ix + 17 * s, iy + 17 * s, 6 * s, 7 * s);
+    ctx.fillStyle = PALETTE.neonCyan;
+    ctx.fillRect(ix + 18 * s, iy + 18 * s, 4 * s, 4 * s);
+    ctx.fillStyle = '#C7D3E6';
+    ctx.fillRect(ix + 17 * s, iy + 23 * s, 6 * s, 1 * s);
+    // Crackling purple grudge sparks!
+    const sparkTick = Math.floor(time * 11) % 3;
+    ctx.fillStyle = sparkTick === 0 ? PALETTE.bossOvertimePurple : '#FF3B5C';
+    ctx.fillRect(ix + (sparkTick === 1 ? 1 : 2) * s, iy + (3 + sparkTick) * s, 2 * s, 2 * s);
+    ctx.fillRect(ix + 18 * s, iy + (2 + ((sparkTick + 1) % 3)) * s, 2 * s, 2 * s);
+    ctx.fillStyle = PALETTE.zxWhite;
+    ctx.fillRect(ix + 2 * s, iy + (4 + sparkTick) * s, 1 * s, 1 * s);
+  }
+
+  // Boss 3 Rascal prop: swirling lollipop + playful bounce!
+  if (archetype === 'boss_rascal') {
+    const waveY = Math.round(Math.sin(time * 8) * 1);
+    ctx.fillStyle = PALETTE.zxWhite;
+    ctx.fillRect(ix + 20 * s, iy + (16 + waveY) * s, 1 * s, 8 * s);
+    ctx.fillStyle = '#111524';
+    ctx.fillRect(ix + 18 * s, iy + (11 + waveY) * s, 5 * s, 5 * s);
+    ctx.fillStyle = PALETTE.bossRascalPink;
+    ctx.fillRect(ix + 19 * s, iy + (12 + waveY) * s, 3 * s, 3 * s);
+    ctx.fillStyle = PALETTE.zxYellow;
+    ctx.fillRect(ix + 20 * s, iy + (13 + waveY) * s, 1 * s, 1 * s);
   }
 
   // --- MOOD OVERLAYS ---
@@ -1143,6 +1328,137 @@ export function drawPigeonSprite(
 }
 
 // ============================================================================
+// 5B. BOSS 3 RASCAL MISCHIEF KID (Bouncing Kid with Water Balloon / Flour Grab)
+// ============================================================================
+
+export function drawRascalMischiefSprite(
+  ctx: CanvasRenderingContext2D,
+  cx: number,
+  cy: number,
+  phase: RascalMischiefState['phase'],
+  targetStation: RascalMischiefState['targetStation'],
+  time: number,
+  scale = 2,
+): void {
+  const s = Math.max(1, Math.floor(scale));
+  const isFlicked = phase === 'flicked';
+  const hop = isFlicked
+    ? -Math.round((time * 24) % 10)
+    : -Math.round(Math.abs(Math.sin(time * 13)) * 3.5);
+  const wiggle = isFlicked ? Math.round(Math.sin(time * 28) * 2) : Math.round(Math.sin(time * 9) * 1);
+
+  const ix = Math.floor(cx - 10 * s) + wiggle * s;
+  const iy = Math.floor(cy - 11 * s) + hop * s;
+
+  // Ground shadow under jumping feet (only when not flying away)
+  if (!isFlicked) {
+    ctx.fillStyle = rgba('#070A17', 0.42);
+    ctx.fillRect(Math.floor(cx - 8 * s), Math.floor(cy + 10 * s), 16 * s, 2 * s);
+  }
+
+  // Kicking sneakers
+  const kick = Math.floor(time * 14) % 2;
+  ctx.fillStyle = '#111524';
+  ctx.fillRect(ix + 5 * s, iy + (18 + (kick === 0 ? 0 : 1)) * s, 4 * s, 3 * s);
+  ctx.fillRect(ix + 11 * s, iy + (18 + (kick === 1 ? 0 : 1)) * s, 4 * s, 3 * s);
+  ctx.fillStyle = PALETTE.zxWhite;
+  ctx.fillRect(ix + 6 * s, iy + (19 + (kick === 0 ? 0 : 1)) * s, 2 * s, 1 * s);
+  ctx.fillRect(ix + 12 * s, iy + (19 + (kick === 1 ? 0 : 1)) * s, 2 * s, 1 * s);
+
+  // Striped yellow-magenta mischief shirt + blue overalls
+  ctx.fillStyle = '#111524';
+  ctx.fillRect(ix + 4 * s, iy + 12 * s, 12 * s, 7 * s);
+  ctx.fillStyle = PALETTE.bossRascalPink;
+  ctx.fillRect(ix + 5 * s, iy + 13 * s, 10 * s, 5 * s);
+  ctx.fillStyle = PALETTE.zxYellow;
+  ctx.fillRect(ix + 5 * s, iy + 15 * s, 10 * s, 1 * s);
+  ctx.fillStyle = '#295EC7';
+  ctx.fillRect(ix + 6 * s, iy + 13 * s, 2 * s, 5 * s);
+  ctx.fillRect(ix + 12 * s, iy + 13 * s, 2 * s, 5 * s);
+
+  // Head & face
+  ctx.fillStyle = '#111524';
+  ctx.fillRect(ix + 4 * s, iy + 3 * s, 12 * s, 10 * s);
+  ctx.fillStyle = '#FFE0C4';
+  ctx.fillRect(ix + 5 * s, iy + 4 * s, 10 * s, 8 * s);
+  ctx.fillStyle = '#FF6E8A';
+  ctx.fillRect(ix + 5 * s, iy + 8 * s, 2 * s, 2 * s);
+  ctx.fillRect(ix + 13 * s, iy + 8 * s, 2 * s, 2 * s);
+
+  // Backwards bright red baseball cap!
+  ctx.fillStyle = '#111524';
+  ctx.fillRect(ix + 3 * s, iy, 14 * s, 5 * s);
+  ctx.fillStyle = PALETTE.zxRed;
+  ctx.fillRect(ix + 4 * s, iy + 1 * s, 12 * s, 3 * s);
+  ctx.fillStyle = PALETTE.zxWhite;
+  ctx.fillRect(ix + 7 * s, iy + 1 * s, 4 * s, 2 * s);
+  // Rear cap brim sticking right
+  ctx.fillStyle = '#111524';
+  ctx.fillRect(ix + 15 * s, iy + 2 * s, 5 * s, 3 * s);
+  ctx.fillStyle = PALETTE.zxRedLight;
+  ctx.fillRect(ix + 15 * s, iy + 3 * s, 4 * s, 1 * s);
+  // Spiky brown hair bangs
+  ctx.fillStyle = '#3B2314';
+  ctx.fillRect(ix + 5 * s, iy + 4 * s, 2 * s, 2 * s);
+  ctx.fillRect(ix + 9 * s, iy + 4 * s, 3 * s, 2 * s);
+
+  if (isFlicked) {
+    // Dizzy X-eyes + spinning stars when flicked away!
+    ctx.fillStyle = '#111524';
+    ctx.fillRect(ix + 6 * s, iy + 6 * s, 2 * s, 2 * s);
+    ctx.fillRect(ix + 12 * s, iy + 6 * s, 2 * s, 2 * s);
+    ctx.fillStyle = PALETTE.zxRed;
+    ctx.fillRect(ix + 8 * s, iy + 9 * s, 4 * s, 2 * s);
+    // Spinning dizzy stars overhead
+    const starFlip = Math.floor(time * 16) % 2 === 0;
+    ctx.fillStyle = PALETTE.zxYellow;
+    ctx.fillRect(ix + (starFlip ? 2 : 5) * s, iy - 2 * s, 2 * s, 2 * s);
+    ctx.fillRect(ix + (starFlip ? 14 : 11) * s, iy - 3 * s, 2 * s, 2 * s);
+  } else {
+    // Cheeky wink + sticking out pink tongue!
+    ctx.fillStyle = '#111524';
+    ctx.fillRect(ix + 6 * s, iy + 6 * s, 2 * s, 2 * s);
+    ctx.fillRect(ix + 11 * s, iy + 7 * s, 3 * s, 1 * s); // cheeky wink
+    // Big toothy grin + cheeky tongue
+    ctx.fillStyle = PALETTE.zxWhite;
+    ctx.fillRect(ix + 7 * s, iy + 9 * s, 6 * s, 2 * s);
+    ctx.fillStyle = '#FF5C8D';
+    ctx.fillRect(ix + 10 * s, iy + 10 * s, 2 * s, 2 * s);
+  }
+
+  // Station-specific mischief prop!
+  const reachShift = Math.floor(time * 12) % 2;
+  if (targetStation === 'fryer') {
+    // Raised arm holding a wobbling translucent CYAN WATER BALLOON over the oil!
+    ctx.fillStyle = '#FFE0C4';
+    ctx.fillRect(ix + 15 * s, iy + (11 - reachShift) * s, 3 * s, 3 * s);
+    // Balloon knot & wobbling water sphere
+    const bx = ix + 15 * s;
+    const by = iy + (6 - reachShift) * s;
+    ctx.fillStyle = '#111524';
+    ctx.fillRect(bx, by, 6 * s, 6 * s);
+    ctx.fillStyle = PALETTE.neonCyan;
+    ctx.fillRect(bx + 1 * s, by + 1 * s, 4 * s, 4 * s);
+    ctx.fillStyle = PALETTE.zxWhite;
+    ctx.fillRect(bx + 2 * s, by + 1 * s, 2 * s, 1 * s);
+    ctx.fillStyle = PALETTE.zxYellow;
+    ctx.fillRect(bx + 2 * s, by - 1 * s, 2 * s, 1 * s);
+  } else {
+    // Reaching mischievous flour-dusted hands down toward the flour bowl!
+    ctx.fillStyle = '#111524';
+    ctx.fillRect(ix + (1 + reachShift) * s, iy + 13 * s, 4 * s, 4 * s);
+    ctx.fillRect(ix + (15 - reachShift) * s, iy + 13 * s, 4 * s, 4 * s);
+    ctx.fillStyle = PALETTE.zxWhite; // flour smudges on naughty fingers!
+    ctx.fillRect(ix + (1 + reachShift) * s, iy + 14 * s, 3 * s, 2 * s);
+    ctx.fillRect(ix + (16 - reachShift) * s, iy + 14 * s, 3 * s, 2 * s);
+    // Floating flour puff specks around hands
+    ctx.fillStyle = PALETTE.zxCream;
+    ctx.fillRect(ix, iy + (11 + reachShift) * s, 2 * s, 2 * s);
+    ctx.fillRect(ix + 18 * s, iy + (12 - reachShift) * s, 2 * s, 2 * s);
+  }
+}
+
+// ============================================================================
 // 6. STALL PROPS & CRISP HUD PIXEL ICONS
 // ============================================================================
 
@@ -1239,7 +1555,9 @@ export type HudIconKind =
   | 'star'
   | 'coin'
   | 'flame'
-  | 'trash';
+  | 'trash'
+  | 'build'
+  | 'heart';
 
 const HUD_ICON_MAPS: Record<HudIconKind, readonly string[]> = {
   sound: [
@@ -1322,6 +1640,24 @@ const HUD_ICON_MAPS: Record<HudIconKind, readonly string[]> = {
     '.X.X.X.X.',
     '.X.X.X.X.',
     '..XXXXX..',
+  ],
+  build: [
+    '..XXXXX..',
+    '.XY...YX.',
+    'XXY.Y.YXX',
+    'X.Y...Y.X',
+    'X.YYYYY.X',
+    'X.X...X.X',
+    'XXXXXXX..',
+  ],
+  heart: [
+    '.XX...XX.',
+    'XXXX.XXXX',
+    'XYYXXXXXX',
+    'XXXXXXXXX',
+    '.XXXXXXX.',
+    '..XXXXX..',
+    '....X....',
   ],
 };
 

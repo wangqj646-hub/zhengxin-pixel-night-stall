@@ -1,8 +1,9 @@
 /**
- * Dual-orientation responsive pixel geometry & hitbox engine for 《正新鸡排：像素深夜摊》.
+ * Dual-orientation responsive pixel geometry & hitbox engine for 《正新鸡排：像素深夜摊》 v2.0.
  * Landscape: 640x360 logical pixels.
  * Portrait:  360x640 logical pixels.
- * Every button, slot, and zone is mathematically placed with zero overlap across all upgrade levels.
+ * Every button, slot, and zone is mathematically placed with zero overlap across all upgrade
+ * levels and Boss battle states, while preserving enlarged mobile touch targets.
  */
 
 import { FOODS, SEASONINGS, SEASONING_LIST } from '../config/gameData';
@@ -11,6 +12,7 @@ import type {
   HudSnapshot,
   LayoutOrientation,
   PigeonState,
+  RascalMischiefState,
 } from '../types/game';
 
 export interface Rect {
@@ -34,6 +36,7 @@ export interface StallLayout {
 
 export interface StallZoneBoxes {
   hudBar: Rect;
+  hudBuild: Rect;
   hudMute: Rect;
   hudSettings: Rect;
   hudPause: Rect;
@@ -41,6 +44,7 @@ export interface StallZoneBoxes {
   helperSpot: Rect;
   comboSign: Rect;
   tutorialBar: Rect;
+  bossBar: Rect;
   prepZone: Rect;
   flourRect: Rect;
   rawCutletRect: Rect;
@@ -83,14 +87,16 @@ export function getStallZones(
     const rawLockedRect: Rect = { x: 10, y: 312, w: 112, h: 40 };
 
     return {
-      hudBar: { x: 0, y: 0, w: 640, h: 27 },
-      hudMute: { x: 550, y: 2, w: 26, h: 23 },
-      hudSettings: { x: 579, y: 2, w: 26, h: 23 },
-      hudPause: { x: 608, y: 2, w: 26, h: 23 },
-      signboard: { x: 168, y: 29, w: 304, h: 35 },
+      hudBar: { x: 0, y: 0, w: 640, h: 28 },
+      hudBuild: { x: 511, y: 2, w: 44, h: 24 },
+      hudMute: { x: 558, y: 2, w: 24, h: 24 },
+      hudSettings: { x: 585, y: 2, w: 24, h: 24 },
+      hudPause: { x: 612, y: 2, w: 24, h: 24 },
+      signboard: { x: 168, y: 30, w: 304, h: 33 },
       helperSpot: { x: 8, y: 120, w: 46, h: 62 },
       comboSign: { x: 6, y: 66, w: 86, h: 18 },
       tutorialBar: { x: 96, y: 78, w: 448, h: 15 },
+      bossBar: { x: 60, y: 77, w: 564, h: 19 },
       prepZone: { x: 6, y: 194, w: 120, h: 162 },
       flourRect: { x: 10, y: 208, w: 112, h: 38 },
       rawCutletRect,
@@ -122,14 +128,16 @@ export function getStallZones(
   const rawLockedRect: Rect = { x: 66, y: 299, w: 114, h: 28 };
 
   return {
-    hudBar: { x: 0, y: 0, w: 360, h: 38 },
-    hudMute: { x: 266, y: 5, w: 28, h: 28 },
-    hudSettings: { x: 297, y: 5, w: 28, h: 28 },
-    hudPause: { x: 328, y: 5, w: 28, h: 28 },
-    signboard: { x: 65, y: 41, w: 230, h: 38 },
-    helperSpot: { x: 25, y: 48, w: 26, h: 30 },
+    hudBar: { x: 0, y: 0, w: 360, h: 42 },
+    hudBuild: { x: 237, y: 7, w: 36, h: 28 },
+    hudMute: { x: 276, y: 7, w: 25, h: 28 },
+    hudSettings: { x: 304, y: 7, w: 25, h: 28 },
+    hudPause: { x: 332, y: 7, w: 25, h: 28 },
+    signboard: { x: 65, y: 44, w: 230, h: 34 },
+    helperSpot: { x: 25, y: 47, w: 26, h: 30 },
     comboSign: { x: 136, y: 95, w: 88, h: 15 },
-    tutorialBar: { x: 6, y: 96, w: 348, h: 15 },
+    tutorialBar: { x: 6, y: 95, w: 348, h: 16 },
+    bossBar: { x: 6, y: 95, w: 348, h: 19 },
     prepZone: { x: 4, y: 232, w: 179, h: 100 },
     flourRect: { x: 8, y: 245, w: 54, h: 82 },
     rawCutletRect,
@@ -173,6 +181,37 @@ export function getPigeonCenter(
   };
 }
 
+/**
+ * Map Boss 3 Rascal Mischief Kid position onto its targeted counter station (flour bowl or fryer).
+ */
+export function getRascalCenter(
+  orientation: LayoutOrientation,
+  rascal: RascalMischiefState,
+  zones: StallZoneBoxes,
+  fryerRects: readonly Rect[],
+): { x: number; y: number } {
+  const { width, height } = getLogicalDimensions(orientation);
+  const targetRect =
+    rascal.targetStation === 'fryer'
+      ? (fryerRects[rascal.targetFryerIndex] ?? fryerRects[0])
+      : zones.flourRect;
+
+  let cx = Math.round(targetRect.x + targetRect.w * 0.5);
+  let cy = Math.round(targetRect.y + targetRect.h * 0.5);
+
+  if (rascal.phase === 'incoming') {
+    const incomingOffset = Math.max(0, Math.min(18, Math.round((1 - Math.min(1, rascal.timer * 2.5)) * 18)));
+    cy -= incomingOffset;
+  } else if (rascal.phase === 'flicked') {
+    cy -= Math.round(Math.min(48, Math.max(0, rascal.timer) * 60));
+  }
+
+  return {
+    x: Math.max(36, Math.min(width - 36, cx)),
+    y: Math.max(46, Math.min(height - 34, cy)),
+  };
+}
+
 export function getTrashCornerRect(slot: Rect): Rect {
   const tw = 22;
   const th = 20;
@@ -196,21 +235,35 @@ export function computeLayout(
     snapshot.drinks.plum_juice.unlocked ||
     snapshot.drinks.lemon_tea.unlocked ||
     (snapshot.upgrades.unlock_drinks ?? 0) >= 1;
+  const hasBoss = snapshot.boss !== null;
 
   const zones = getStallZones(orientation, hasDrumstickNuggets);
 
+  // Shift customer top cleanly below the dedicated Boss Bar when a Boss battle is active
   const customerSlots: Rect[] =
     orientation === 'landscape'
-      ? [
-          { x: 60, y: 94, w: 184, h: 90 },
-          { x: 250, y: 94, w: 184, h: 90 },
-          { x: 440, y: 94, w: 184, h: 90 },
-        ]
-      : [
-          { x: 5, y: 113, w: 114, h: 109 },
-          { x: 123, y: 113, w: 114, h: 109 },
-          { x: 241, y: 113, w: 114, h: 109 },
-        ];
+      ? hasBoss
+        ? [
+            { x: 60, y: 98, w: 184, h: 86 },
+            { x: 250, y: 98, w: 184, h: 86 },
+            { x: 440, y: 98, w: 184, h: 86 },
+          ]
+        : [
+            { x: 60, y: 94, w: 184, h: 90 },
+            { x: 250, y: 94, w: 184, h: 90 },
+            { x: 440, y: 94, w: 184, h: 90 },
+          ]
+      : hasBoss
+        ? [
+            { x: 5, y: 116, w: 114, h: 106 },
+            { x: 123, y: 116, w: 114, h: 106 },
+            { x: 241, y: 116, w: 114, h: 106 },
+          ]
+        : [
+            { x: 5, y: 113, w: 114, h: 109 },
+            { x: 123, y: 113, w: 114, h: 109 },
+            { x: 241, y: 113, w: 114, h: 109 },
+          ];
 
   const fryerRects: Rect[] =
     orientation === 'landscape'
@@ -242,8 +295,14 @@ export function computeLayout(
 
   const hitboxes: HitboxRect[] = [];
 
-  // 1. Top HUD Buttons (always accessible during active shift)
+  // 1. 4 Clean Top-Right HUD Buttons (always accessible during active shift)
   hitboxes.push(
+    {
+      id: 'hud_build',
+      ...zones.hudBuild,
+      action: { type: 'open_build' },
+      label: '当前Build流派',
+    },
     {
       id: 'hud_mute',
       ...zones.hudMute,
@@ -320,7 +379,7 @@ export function computeLayout(
     }
   }
 
-  // 5. Plating Slots + Corner Trash Buttons (trash added AFTER select so top-most wins!)
+  // 5. Plating Slots + Corner Trash Buttons (trash checked above select_plated!)
   const platedCount = Math.min(platingRects.length, snapshot.plating.length);
   for (let i = 0; i < platedCount; i++) {
     hitboxes.push({
@@ -385,7 +444,7 @@ export function computeLayout(
     );
   }
 
-  // 9. Pigeon Thief — highest priority hitbox appended last & checked first in hitTest!
+  // 9. Pigeon Thief — top-priority interactive threat
   if (
     snapshot.pigeon.active &&
     (snapshot.pigeon.phase === 'swooping' || snapshot.pigeon.phase === 'stealing')
@@ -404,6 +463,25 @@ export function computeLayout(
     });
   }
 
+  // 10. Boss 3 Rascal Mischief Kid — highest-priority interactive threat
+  if (
+    snapshot.rascal?.active &&
+    (snapshot.rascal.phase === 'incoming' || snapshot.rascal.phase === 'mischief')
+  ) {
+    const rCenter = getRascalCenter(orientation, snapshot.rascal, zones, fryerRects);
+    const rw = 64;
+    const rh = 54;
+    hitboxes.push({
+      id: 'flick_rascal',
+      x: Math.max(4, Math.min(width - rw - 4, Math.floor(rCenter.x - rw / 2))),
+      y: Math.max(38, Math.min(height - rh - 4, Math.floor(rCenter.y - rh / 2))),
+      w: rw,
+      h: rh,
+      action: { type: 'flick_rascal' },
+      label: '弹走熊孩子',
+    });
+  }
+
   return {
     orientation,
     width,
@@ -413,7 +491,7 @@ export function computeLayout(
     fryerRects,
     platingRects,
     counterY: orientation === 'landscape' ? 186 : 224,
-    stallRoofY: orientation === 'landscape' ? 76 : 93,
+    stallRoofY: orientation === 'landscape' ? 75 : 92,
   };
 }
 
@@ -423,12 +501,24 @@ function pointInRect(px: number, py: number, rect: Rect): boolean {
 
 /**
  * Hit test logical canvas coordinates against layout hitboxes.
- * Priority: `shoo_pigeon` ALWAYS wins first if present, then top-most (reverse order).
+ * Priority:
+ *   1) `flick_rascal` and `shoo_pigeon` ALWAYS win first if present.
+ *   2) `trash_plated_*` wins over `select_plated`.
+ *   3) Top-most (reverse order) for all remaining hitboxes.
  */
 export function hitTest(layout: StallLayout, px: number, py: number): HitboxRect | null {
   for (let i = layout.hitboxes.length - 1; i >= 0; i--) {
     const h = layout.hitboxes[i];
-    if (h.action.type === 'shoo_pigeon' && pointInRect(px, py, h)) {
+    if (
+      (h.action.type === 'flick_rascal' || h.action.type === 'shoo_pigeon') &&
+      pointInRect(px, py, h)
+    ) {
+      return h;
+    }
+  }
+  for (let i = layout.hitboxes.length - 1; i >= 0; i--) {
+    const h = layout.hitboxes[i];
+    if (h.action.type === 'trash_plated' && pointInRect(px, py, h)) {
       return h;
     }
   }

@@ -5,16 +5,25 @@ import { loadSave } from './engine/saveSystem';
 import { hitTest, type StallLayout } from './render/layout';
 import { PixelRenderer } from './render/renderer';
 import type {
+  BuildSummary,
   DifficultyMode,
+  GameMode,
+  HeatLevel,
   HitboxAction,
   HudSnapshot,
   LayoutOrientation,
+  MetaData,
+  MetaTalentId,
+  NightContractId,
   RandomEventId,
+  RogueCardId,
+  RunOverSummary,
   SaveData,
   ShiftSummary,
+  StarterId,
   UpgradeId,
 } from './types/game';
-import { UIOverlays } from './ui/overlays';
+import { type MetaTab, UIOverlays } from './ui/overlays';
 
 interface ZhengxinAudioBridge {
   setCustomBgmUrl: (url: string) => Promise<boolean>;
@@ -36,6 +45,40 @@ interface GameDebugBridge {
   forceFinishShift: () => ShiftSummary;
   addMoney: (amount: number) => void;
   buyUpgrade: (id: UpgradeId) => { ok: boolean; reason?: string };
+
+  // v2 Rogue-like, Boss & Meta Debug Hooks
+  startNewRun: (opts?: {
+    starterId?: StarterId;
+    heat?: HeatLevel;
+    mode?: GameMode;
+    startDay?: number;
+  }) => void;
+  continueActiveRun: () => void;
+  proceedFromSettlement: () => void;
+  continueIntoEndless: () => void;
+  cashOutRun: () => RunOverSummary;
+  pickDraftCard: (cardId: RogueCardId) => boolean;
+  rerollDraft: () => { ok: boolean; reason?: string };
+  skipDraft: () => void;
+  proceedFromShop: () => void;
+  selectContractAndStartNight: (contractId: NightContractId) => boolean;
+  openMeta: (tab?: MetaTab) => void;
+  openBuild: () => void;
+  addStarEmblems: (amount: number) => void;
+  selectStarter: (starterId: StarterId) => boolean;
+  unlockStarter: (starterId: StarterId) => { ok: boolean; reason?: string };
+  buyMetaTalent: (talentId: MetaTalentId) => { ok: boolean; reason?: string };
+  setHeat: (heat: HeatLevel) => void;
+  flickRascal: () => boolean;
+  forceTriggerRascal: () => void;
+  forceJumpToNight: (day: number, contractId?: NightContractId) => void;
+  forceOpenDraft: () => void;
+  forceOpenContract: (nextDay?: number) => void;
+  forceClearBoss: () => void;
+  forceFailRun: () => RunOverSummary;
+  getBuildSummary: () => BuildSummary;
+  getMetaData: () => MetaData;
+  getRunOverSummary: () => RunOverSummary | null;
 }
 
 declare global {
@@ -65,7 +108,7 @@ function bootstrap(): void {
   }
 
   let resumeOnSettingsClose = false;
-  let activeRunMode: 'story' | 'endless' = 'story';
+  let resumeOnBuildClose = false;
 
   const flushEffectsAndAudio = (): void => {
     const effects = engine.drainVisualEffects();
@@ -84,7 +127,12 @@ function bootstrap(): void {
     if (renderFrame) {
       renderer.render(snapshot, 0);
     }
-    overlays.sync(snapshot, engine.getSaveData(), engine.getLastSummary());
+    overlays.sync(
+      snapshot,
+      engine.getSaveData(),
+      engine.getLastSummary(),
+      engine.getRunOverSummary(),
+    );
   };
 
   const openSettingsModal = (): void => {
@@ -92,7 +140,7 @@ function bootstrap(): void {
     if (snap.phase === 'playing') {
       resumeOnSettingsClose = true;
       engine.setPaused(true);
-    } else {
+    } else if (!overlays.isBuildOpen()) {
       resumeOnSettingsClose = false;
     }
     overlays.openSettings();
@@ -102,6 +150,29 @@ function bootstrap(): void {
   const closeSettingsModal = (): void => {
     if (!overlays.isSettingsOpen()) return;
     overlays.closeSettings(true);
+    syncNow();
+  };
+
+  const openBuildModal = (): void => {
+    const snap = engine.getSnapshot();
+    if (snap.phase === 'playing') {
+      resumeOnBuildClose = true;
+      engine.setPaused(true);
+    } else if (!overlays.isSettingsOpen()) {
+      resumeOnBuildClose = false;
+    }
+    overlays.openBuild();
+    syncNow();
+  };
+
+  const closeBuildModal = (): void => {
+    if (!overlays.isBuildOpen()) return;
+    overlays.closeBuild(true);
+    syncNow();
+  };
+
+  const openMetaModal = (tab?: MetaTab): void => {
+    overlays.openMeta(tab);
     syncNow();
   };
 
@@ -120,48 +191,85 @@ function bootstrap(): void {
   };
 
   const overlays = new UIOverlays(uiLayer, {
-    onStartStory: () => {
+    onStartNewRun: (opts) => {
       sound.unlock();
       resumeOnSettingsClose = false;
-      activeRunMode = 'story';
-      engine.startShift({ mode: 'story' });
+      resumeOnBuildClose = false;
+      overlays.closeAllModals(false);
+      engine.startNewRun(opts);
       syncNow(true);
     },
-    onStartEndless: () => {
+    onContinueActiveRun: () => {
       sound.unlock();
       resumeOnSettingsClose = false;
-      activeRunMode = 'endless';
-      engine.startShift({ day: 1, mode: 'endless' });
+      resumeOnBuildClose = false;
+      overlays.closeAllModals(false);
+      engine.continueActiveRun();
       syncNow(true);
     },
+    hasActiveRun: () => engine.hasActiveRun(),
     onResume: () => {
       sound.unlock();
+      resumeOnSettingsClose = false;
+      resumeOnBuildClose = false;
+      overlays.closeAllModals(false);
       engine.setPaused(false);
       syncNow(true);
     },
     onReturnToTitle: () => {
       sound.unlock();
       resumeOnSettingsClose = false;
-      activeRunMode = 'story';
+      resumeOnBuildClose = false;
+      overlays.closeAllModals(false);
       engine.returnToTitle();
       syncNow(true);
     },
     onOpenShop: () => {
       sound.unlock();
       resumeOnSettingsClose = false;
+      resumeOnBuildClose = false;
+      overlays.closeAllModals(false);
       engine.openShop();
       syncNow(true);
     },
-    onNextNight: () => {
+    onProceedFromSettlement: () => {
       sound.unlock();
       resumeOnSettingsClose = false;
-      const prevSummary = engine.getLastSummary();
-      if (activeRunMode === 'endless' && prevSummary?.mode === 'endless') {
-        engine.startShift({ mode: 'endless', day: prevSummary.day + 1 });
-      } else {
-        activeRunMode = 'story';
-        engine.startShift({ mode: 'story' });
-      }
+      resumeOnBuildClose = false;
+      engine.proceedFromSettlement();
+      syncNow(true);
+    },
+    onContinueIntoEndless: () => {
+      sound.unlock();
+      resumeOnSettingsClose = false;
+      resumeOnBuildClose = false;
+      overlays.closeAllModals(false);
+      engine.continueIntoEndless();
+      syncNow(true);
+    },
+    onCashOutRun: () => {
+      sound.unlock();
+      resumeOnSettingsClose = false;
+      resumeOnBuildClose = false;
+      overlays.closeAllModals(false);
+      engine.cashOutRun();
+      syncNow(true);
+    },
+    onPickDraftCard: (cardId: RogueCardId) => {
+      sound.unlock();
+      const ok = engine.pickDraftCard(cardId);
+      syncNow(true);
+      return ok;
+    },
+    onRerollDraft: () => {
+      sound.unlock();
+      const res = engine.rerollDraft();
+      syncNow();
+      return res;
+    },
+    onSkipDraft: () => {
+      sound.unlock();
+      engine.skipDraft();
       syncNow(true);
     },
     onBuyUpgrade: (id: UpgradeId) => {
@@ -171,6 +279,44 @@ function bootstrap(): void {
       return result;
     },
     getUpgradeCost: (id: UpgradeId) => engine.getUpgradeCost(id),
+    onProceedFromShop: () => {
+      sound.unlock();
+      engine.proceedFromShop();
+      syncNow(true);
+    },
+    onSelectContractAndStartNight: (contractId: NightContractId) => {
+      sound.unlock();
+      resumeOnSettingsClose = false;
+      resumeOnBuildClose = false;
+      overlays.closeAllModals(false);
+      const ok = engine.selectContractAndStartNight(contractId);
+      syncNow(true);
+      return ok;
+    },
+    onSelectStarter: (starterId: StarterId) => {
+      sound.unlock();
+      const ok = engine.selectStarter(starterId);
+      syncNow();
+      return ok;
+    },
+    onUnlockStarter: (starterId: StarterId) => {
+      sound.unlock();
+      const res = engine.unlockStarter(starterId);
+      syncNow();
+      return res;
+    },
+    onBuyMetaTalent: (talentId: MetaTalentId) => {
+      sound.unlock();
+      const res = engine.buyMetaTalent(talentId);
+      syncNow();
+      return res;
+    },
+    onSetHeat: (heat: HeatLevel) => {
+      sound.unlock();
+      engine.setHeat(heat);
+      syncNow();
+    },
+    getBuildSummary: () => engine.getBuildSummary(),
     onToggleMute: () => {
       toggleMute(false);
     },
@@ -204,6 +350,8 @@ function bootstrap(): void {
     onResetSave: () => {
       sound.unlock();
       resumeOnSettingsClose = false;
+      resumeOnBuildClose = false;
+      overlays.closeAllModals(false);
       engine.resetAllProgress();
       sound.setMuted(false);
       sound.clearCustomBgm();
@@ -220,9 +368,19 @@ function bootstrap(): void {
       }
       syncNow(true);
     },
+    onCloseBuild: () => {
+      if (resumeOnBuildClose) {
+        resumeOnBuildClose = false;
+        engine.setPaused(false);
+      }
+      syncNow(true);
+    },
+    onCloseMeta: () => {
+      syncNow(true);
+    },
   });
 
-  // Responsive canvas sizing for dual orientations (640x360 landscape / 360x640 portrait)
+  // True DPR HD Canvas sizing for dual orientations (640x360 landscape / 360x640 portrait)
   const computeOrientation = (): LayoutOrientation =>
     window.innerWidth < window.innerHeight ? 'portrait' : 'landscape';
 
@@ -236,6 +394,9 @@ function bootstrap(): void {
     const scale = Math.min(vw / lw, vh / lh);
     const cssW = Math.max(1, Math.floor(lw * scale));
     const cssH = Math.max(1, Math.floor(lh * scale));
+    const dpr = Math.min(window.devicePixelRatio || 1, 3);
+
+    renderer.setDisplaySize(cssW, cssH, dpr);
     canvas.style.width = `${cssW}px`;
     canvas.style.height = `${cssH}px`;
     renderer.render(engine.getSnapshot(), 0);
@@ -251,6 +412,7 @@ function bootstrap(): void {
   };
   window.addEventListener('pointerdown', unlockOnce, { capture: true, passive: true });
 
+  // Always map CSS pointer coordinates cleanly back into logical pixel coordinates (lw x lh)
   const toLogicalCoords = (clientX: number, clientY: number): { x: number; y: number } | null => {
     const rect = canvas.getBoundingClientRect();
     if (rect.width <= 0 || rect.height <= 0) return null;
@@ -275,6 +437,10 @@ function bootstrap(): void {
         sound.playCue({ type: 'ui_click' });
         openSettingsModal();
         return true;
+      case 'open_build':
+        sound.playCue({ type: 'ui_click' });
+        openBuildModal();
+        return true;
       default: {
         const handled = engine.handleAction(action);
         flushEffectsAndAudio();
@@ -286,7 +452,7 @@ function bootstrap(): void {
   canvas.addEventListener('pointerdown', (e: PointerEvent) => {
     sound.unlock();
     if (e.pointerType === 'mouse' && e.button !== 0) return;
-    if (overlays.isSettingsOpen()) return;
+    if (overlays.hasBlockingModal()) return;
     if (engine.getSnapshot().phase !== 'playing') return;
 
     const pt = toLogicalCoords(e.clientX, e.clientY);
@@ -300,7 +466,7 @@ function bootstrap(): void {
   });
 
   canvas.addEventListener('pointermove', (e: PointerEvent) => {
-    if (overlays.isSettingsOpen() || engine.getSnapshot().phase !== 'playing') {
+    if (overlays.hasBlockingModal() || engine.getSnapshot().phase !== 'playing') {
       renderer.setHoverHitboxId(null);
       return;
     }
@@ -320,7 +486,7 @@ function bootstrap(): void {
 
   canvas.addEventListener('contextmenu', (e: MouseEvent) => {
     e.preventDefault();
-    if (overlays.isSettingsOpen() || engine.getSnapshot().phase !== 'playing') return;
+    if (overlays.hasBlockingModal() || engine.getSnapshot().phase !== 'playing') return;
     const pt = toLogicalCoords(e.clientX, e.clientY);
     const layout = renderer.getLastLayout();
     if (!pt || !layout) return;
@@ -336,6 +502,16 @@ function bootstrap(): void {
   });
 
   const handleSmartSpaceAction = (snapshot: HudSnapshot): void => {
+    // Priority 1: Flick Boss 3 Rascal Kid mischief
+    if (
+      snapshot.rascal.active &&
+      (snapshot.rascal.phase === 'incoming' || snapshot.rascal.phase === 'mischief')
+    ) {
+      dispatchHitboxAction({ type: 'flick_rascal' });
+      return;
+    }
+
+    // Priority 2: Shoo chubby pigeon thief
     if (
       snapshot.pigeon.active &&
       (snapshot.pigeon.phase === 'swooping' || snapshot.pigeon.phase === 'stealing')
@@ -344,6 +520,7 @@ function bootstrap(): void {
       return;
     }
 
+    // Priority 3: Smart pull ready fryer (perfect -> good -> overcooked -> burnt)
     const priority: Array<'perfect' | 'good' | 'overcooked' | 'burnt'> = [
       'perfect',
       'good',
@@ -389,11 +566,47 @@ function bootstrap(): void {
       return;
     }
 
+    if (code === 'Tab' || code === 'KeyI') {
+      const phase = engine.getSnapshot().phase;
+      if (overlays.isBuildOpen()) {
+        e.preventDefault();
+        sound.playCue({ type: 'ui_click' });
+        closeBuildModal();
+        return;
+      }
+      if (
+        !overlays.isSettingsOpen() &&
+        !overlays.isMetaOpen() &&
+        (phase === 'playing' ||
+          phase === 'paused' ||
+          phase === 'draft' ||
+          phase === 'shop' ||
+          phase === 'contract')
+      ) {
+        e.preventDefault();
+        sound.playCue({ type: 'ui_click' });
+        openBuildModal();
+        return;
+      }
+    }
+
     if (code === 'Escape' || code === 'KeyP') {
       if (overlays.isSettingsOpen()) {
         e.preventDefault();
         sound.playCue({ type: 'ui_click' });
         closeSettingsModal();
+        return;
+      }
+      if (overlays.isBuildOpen()) {
+        e.preventDefault();
+        sound.playCue({ type: 'ui_click' });
+        closeBuildModal();
+        return;
+      }
+      if (overlays.isMetaOpen() && code === 'Escape') {
+        e.preventDefault();
+        sound.playCue({ type: 'ui_click' });
+        overlays.closeMeta(true);
         return;
       }
       const phase = engine.getSnapshot().phase;
@@ -404,7 +617,7 @@ function bootstrap(): void {
       return;
     }
 
-    if (overlays.isSettingsOpen()) return;
+    if (overlays.hasBlockingModal()) return;
 
     const snapshot = engine.getSnapshot();
     if (snapshot.phase !== 'playing') return;
@@ -511,21 +724,22 @@ function bootstrap(): void {
     },
     startStoryDay: (day?: number) => {
       resumeOnSettingsClose = false;
-      activeRunMode = 'story';
-      overlays.closeSettings(false);
+      resumeOnBuildClose = false;
+      overlays.closeAllModals(false);
       engine.startShift({ day, mode: 'story' });
       syncNow(true);
     },
     startEndless: () => {
       resumeOnSettingsClose = false;
-      activeRunMode = 'endless';
-      overlays.closeSettings(false);
+      resumeOnBuildClose = false;
+      overlays.closeAllModals(false);
       engine.startShift({ day: 1, mode: 'endless' });
       syncNow(true);
     },
     openShop: () => {
       resumeOnSettingsClose = false;
-      overlays.closeSettings(false);
+      resumeOnBuildClose = false;
+      overlays.closeAllModals(false);
       engine.openShop();
       syncNow(true);
     },
@@ -547,6 +761,129 @@ function bootstrap(): void {
       syncNow(true);
       return result;
     },
+
+    // v2 Rogue-like, Boss & Meta Debug Hooks
+    startNewRun: (opts) => {
+      resumeOnSettingsClose = false;
+      resumeOnBuildClose = false;
+      overlays.closeAllModals(false);
+      engine.startNewRun(opts);
+      syncNow(true);
+    },
+    continueActiveRun: () => {
+      resumeOnSettingsClose = false;
+      resumeOnBuildClose = false;
+      overlays.closeAllModals(false);
+      engine.continueActiveRun();
+      syncNow(true);
+    },
+    proceedFromSettlement: () => {
+      engine.proceedFromSettlement();
+      syncNow(true);
+    },
+    continueIntoEndless: () => {
+      overlays.closeAllModals(false);
+      engine.continueIntoEndless();
+      syncNow(true);
+    },
+    cashOutRun: () => {
+      overlays.closeAllModals(false);
+      const summary = engine.cashOutRun();
+      syncNow(true);
+      return summary;
+    },
+    pickDraftCard: (cardId: RogueCardId) => {
+      const ok = engine.pickDraftCard(cardId);
+      syncNow(true);
+      return ok;
+    },
+    rerollDraft: () => {
+      const res = engine.rerollDraft();
+      syncNow(true);
+      return res;
+    },
+    skipDraft: () => {
+      engine.skipDraft();
+      syncNow(true);
+    },
+    proceedFromShop: () => {
+      engine.proceedFromShop();
+      syncNow(true);
+    },
+    selectContractAndStartNight: (contractId: NightContractId) => {
+      overlays.closeAllModals(false);
+      const ok = engine.selectContractAndStartNight(contractId);
+      syncNow(true);
+      return ok;
+    },
+    openMeta: (tab?: MetaTab) => {
+      openMetaModal(tab);
+    },
+    openBuild: () => {
+      openBuildModal();
+    },
+    addStarEmblems: (amount: number) => {
+      engine.addStarEmblems(amount);
+      syncNow();
+    },
+    selectStarter: (starterId: StarterId) => {
+      const ok = engine.selectStarter(starterId);
+      syncNow();
+      return ok;
+    },
+    unlockStarter: (starterId: StarterId) => {
+      const res = engine.unlockStarter(starterId);
+      syncNow();
+      return res;
+    },
+    buyMetaTalent: (talentId: MetaTalentId) => {
+      const res = engine.buyMetaTalent(talentId);
+      syncNow();
+      return res;
+    },
+    setHeat: (heat: HeatLevel) => {
+      engine.setHeat(heat);
+      syncNow();
+    },
+    flickRascal: () => {
+      const ok = engine.flickRascal();
+      syncNow(true);
+      return ok;
+    },
+    forceTriggerRascal: () => {
+      engine.forceTriggerRascal();
+      syncNow(true);
+    },
+    forceJumpToNight: (day: number, contractId?: NightContractId) => {
+      resumeOnSettingsClose = false;
+      resumeOnBuildClose = false;
+      overlays.closeAllModals(false);
+      engine.forceJumpToNight(day, contractId);
+      syncNow(true);
+    },
+    forceOpenDraft: () => {
+      overlays.closeAllModals(false);
+      engine.forceOpenDraft();
+      syncNow(true);
+    },
+    forceOpenContract: (nextDay?: number) => {
+      overlays.closeAllModals(false);
+      engine.forceOpenContract(nextDay);
+      syncNow(true);
+    },
+    forceClearBoss: () => {
+      engine.forceClearBoss();
+      syncNow(true);
+    },
+    forceFailRun: () => {
+      overlays.closeAllModals(false);
+      const summary = engine.forceFailRun();
+      syncNow(true);
+      return summary;
+    },
+    getBuildSummary: () => engine.getBuildSummary(),
+    getMetaData: () => engine.getMetaData(),
+    getRunOverSummary: () => engine.getRunOverSummary(),
   };
 
   // Main animation loop
@@ -561,22 +898,29 @@ function bootstrap(): void {
     flushEffectsAndAudio();
 
     const snapshot = engine.getSnapshot();
-    const isPlaying = snapshot.phase === 'playing' && !overlays.isSettingsOpen();
+    const isPlaying = snapshot.phase === 'playing' && !overlays.hasBlockingModal();
     const isRush =
       snapshot.activeEvent?.id === 'delivery_rush' ||
       snapshot.activeEvent?.id === 'vlogger_spotlight' ||
       (isPlaying && snapshot.timeRemaining <= 20);
+    const isBossActive = isPlaying && Boolean(snapshot.boss && !snapshot.boss.defeated);
 
     sound.setBgmState({
       playing: isPlaying,
       fever: isPlaying && snapshot.feverTimer > 0,
       rush: isPlaying && isRush,
+      boss: isBossActive,
       rainIntensity: snapshot.rainIntensity,
       activeFryers: isPlaying ? engine.getActiveFryingCount() : 0,
     });
 
     renderer.render(snapshot, dt);
-    overlays.sync(snapshot, engine.getSaveData(), engine.getLastSummary());
+    overlays.sync(
+      snapshot,
+      engine.getSaveData(),
+      engine.getLastSummary(),
+      engine.getRunOverSummary(),
+    );
 
     rafId = window.requestAnimationFrame(frame);
   };
