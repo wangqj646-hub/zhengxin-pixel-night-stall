@@ -570,3 +570,56 @@ body {
     padding: 10px;
   }
 }
+
+@media (max-height: 440px) {
+  .px-backdrop {
+    padding: 6px;
+  }
+  .px-panel {
+    max-height: 96dvh;
+  }
+  .px-panel-header {
+    padding: 6px 12px;
+  }
+  .px-panel-body {
+    padding: 8px 12px;
+    gap: 6px;
+  }
+  .title-hero {
+    gap: 4px;
+    padding: 0;
+  }
+  .title-hero svg {
+    width: 36px;
+    height: 36px;
+  }
+  .title-main-h1 {
+    font-size: 20px;
+  }
+  .title-sub {
+    font-size: 11px;
+    line-height: 1.3;
+  }
+  .guide-step {
+    padding: 5px 4px;
+    gap: 2px;
+  }
+  .guide-step-desc {
+    display: none;
+  }
+  .px-btn.lg {
+    min-height: 38px;
+    padding: 6px 14px;
+    font-size: 14px;
+  }
+  .px-btn {
+    min-height: 34px;
+    padding: 6px 12px;
+    font-size: 12px;
+  }
+  .disclaimer-note {
+    font-size: 10px;
+    padding-top: 2px;
+  }
+}
+

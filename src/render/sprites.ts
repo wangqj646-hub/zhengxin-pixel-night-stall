@@ -166,11 +166,34 @@ export function drawChickenKingMascot(
   const wingUp = animTimer > 0 ? Math.floor(time * 16) % 2 === 0 : Math.floor(time * 4) % 2 === 0;
   const capeShift = Math.round(Math.sin(time * 6) * 1);
 
-  // Subtle golden master aura (lv2 or fever)
+  // Soft organic radial glow + twinkling pixel stars (lv2 or fever, no hard square box!)
   if (helperLevel >= 2 || fever) {
     const auraColor = fever ? PALETTE.neonPink : PALETTE.zxYellow;
-    ctx.fillStyle = rgba(auraColor, 0.22 + 0.12 * Math.sin(time * 8));
-    ctx.fillRect(ix - 2 * s, iy + 2 * s, 26 * s, 26 * s);
+    const pulse = 0.5 + 0.5 * Math.sin(time * 7);
+    const gcx = ix + 11 * s;
+    const gcy = iy + 14 * s;
+    if (typeof ctx.createRadialGradient === 'function') {
+      const grad = ctx.createRadialGradient(gcx, gcy, 2 * s, gcx, gcy, 15 * s);
+      grad.addColorStop(0, rgba(auraColor, 0.24 + pulse * 0.1));
+      grad.addColorStop(0.6, rgba(auraColor, 0.08 + pulse * 0.05));
+      grad.addColorStop(1, rgba(auraColor, 0));
+      ctx.fillStyle = grad;
+      ctx.fillRect(ix - 4 * s, iy - 1 * s, 30 * s, 30 * s);
+    }
+
+    // Crisp twinkling golden pixel cross-sparkles orbiting crown/cape
+    const twinkle = Math.floor(time * 8) % 2 === 0;
+    const spCol = fever ? PALETTE.zxWhite : PALETTE.zxYellowLight;
+    ctx.fillStyle = spCol;
+    const sx1 = ix + (twinkle ? 0 : 1) * s;
+    const sy1 = iy + (twinkle ? 3 : 5) * s;
+    ctx.fillRect(sx1, sy1 + s, 3 * s, s);
+    ctx.fillRect(sx1 + s, sy1, s, 3 * s);
+
+    const sx2 = ix + (twinkle ? 20 : 19) * s;
+    const sy2 = iy + (twinkle ? 6 : 3) * s;
+    ctx.fillRect(sx2, sy2 + s, 3 * s, s);
+    ctx.fillRect(sx2 + s, sy2, s, 3 * s);
   }
 
   // Flowing crimson royal cape behind body (with dynamic flutter)

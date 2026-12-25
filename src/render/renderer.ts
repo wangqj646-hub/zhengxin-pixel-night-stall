@@ -450,10 +450,11 @@ export class PixelRenderer {
 
     // 8. Tutorial Ribbon & Random Event Alert Banner (playing/paused only)
     if (!isTitle) {
-      if (snapshot.tutorialHint) {
+      const hasEventBanner = Boolean(snapshot.activeEvent && snapshot.activeEvent.bannerTimer > 0);
+      if (snapshot.tutorialHint && !hasEventBanner) {
         this.drawTutorialRibbon(ctx, zones.tutorialBar, snapshot.tutorialHint);
       }
-      if (snapshot.activeEvent && snapshot.activeEvent.bannerTimer > 0) {
+      if (hasEventBanner) {
         this.drawEventBanner(ctx, layout, snapshot);
       }
       // Top HUD Bar
@@ -1018,13 +1019,13 @@ export class PixelRenderer {
     if (!flickerOff) {
       const neonPulse = 0.72 + 0.28 * Math.sin(this.time * 4.5);
       if (layout.orientation === 'landscape') {
-        this.drawVerticalNeonSign(ctx, 18, 30, '夜市', PALETTE.neonCyan, neonPulse);
-        this.drawVerticalNeonSign(ctx, 118, 34, '24H', PALETTE.neonPink, neonPulse);
-        this.drawVerticalNeonSign(ctx, 502, 32, '宵夜', PALETTE.neonPink, neonPulse);
-        this.drawVerticalNeonSign(ctx, 608, 30, '夜市', PALETTE.neonCyan, neonPulse);
+        this.drawVerticalNeonSign(ctx, 18, 31, '夜市', PALETTE.neonCyan, neonPulse);
+        this.drawVerticalNeonSign(ctx, 118, 29, '24H', PALETTE.neonPink, neonPulse);
+        this.drawVerticalNeonSign(ctx, 502, 31, '宵夜', PALETTE.neonPink, neonPulse);
+        this.drawVerticalNeonSign(ctx, 608, 31, '夜市', PALETTE.neonCyan, neonPulse);
       } else {
-        this.drawVerticalNeonSign(ctx, 10, 42, '夜市', PALETTE.neonCyan, neonPulse);
-        this.drawVerticalNeonSign(ctx, 330, 42, '宵夜', PALETTE.neonPink, neonPulse);
+        this.drawVerticalNeonSign(ctx, 4, 43, '夜市', PALETTE.neonCyan, neonPulse);
+        this.drawVerticalNeonSign(ctx, 341, 43, '宵夜', PALETTE.neonPink, neonPulse);
       }
     }
 
@@ -1060,7 +1061,8 @@ export class PixelRenderer {
     const ix = Math.floor(x);
     const iy = Math.floor(y);
     const chars = Array.from(label);
-    const h = chars.length * 10 + 6;
+    const step = chars.length >= 3 ? 9 : 10;
+    const h = chars.length * step + 5;
     const w = 15;
 
     // Outer neon halo
@@ -1071,7 +1073,7 @@ export class PixelRenderer {
     drawPixelBox(ctx, ix, iy, w, h, PALETTE.uiBg, color);
 
     for (let i = 0; i < chars.length; i++) {
-      drawPixelText(ctx, chars[i], ix + Math.floor(w / 2), iy + 4 + i * 10, {
+      drawPixelText(ctx, chars[i], ix + Math.floor(w / 2), iy + 3 + i * step, {
         size: 8,
         color: i % 2 === 0 ? PALETTE.zxWhite : color,
         align: 'center',
@@ -1211,7 +1213,7 @@ export class PixelRenderer {
     // Signboard Brand Typography (evolves with neon_sign level!)
     const textCenterX = sb.x + 34 + Math.floor((sb.w - 38) / 2);
     const titleSize = layout.orientation === 'landscape' ? 13 : 12;
-    drawPixelText(ctx, '正新鸡排', textCenterX, sb.y + 5, {
+    drawPixelText(ctx, '正新鸡排', textCenterX, sb.y + 4, {
       size: titleSize,
       color: PALETTE.zxYellow,
       shadow: PALETTE.zxRedDeep,
@@ -1231,7 +1233,7 @@ export class PixelRenderer {
       neonLv >= 2 && Math.floor(this.time * 4) % 2 === 0
         ? PALETTE.zxYellowLight
         : PALETTE.zxWhite;
-    drawPixelText(ctx, slogan, textCenterX, sb.y + (layout.orientation === 'landscape' ? 21 : 23), {
+    drawPixelText(ctx, slogan, textCenterX, sb.y + 21, {
       size: 8,
       color: sloganColor,
       shadow: PALETTE.zxRedDeep,
@@ -1302,7 +1304,11 @@ export class PixelRenderer {
     }
 
     // Hidden Combos Chalkboard Mini-Sign (when unlock_combos >= 1)
-    if ((snapshot.upgrades.unlock_combos ?? 0) >= 1 && !isTitle) {
+    const hidePortraitComboForBanner =
+      layout.orientation === 'portrait' &&
+      (Boolean(snapshot.tutorialHint) ||
+        Boolean(snapshot.activeEvent && snapshot.activeEvent.bannerTimer > 0));
+    if ((snapshot.upgrades.unlock_combos ?? 0) >= 1 && !isTitle && !hidePortraitComboForBanner) {
       const cs = zones.comboSign;
       drawPixelBox(ctx, cs.x, cs.y, cs.w, cs.h, '#1C2421', PALETTE.woodLight, PALETTE.woodMid);
       drawPixelText(ctx, '★深夜隐藏套餐', cs.x + cs.w / 2, cs.y + 4, {
@@ -1345,8 +1351,11 @@ export class PixelRenderer {
     canvasW: number,
   ): void {
     const bw = Math.min(130, Math.max(66, text.length * 9 + 14));
-    const bx = Math.min(canvasW - bw - 6, Math.max(6, spot.x + 2));
-    const by = Math.max(28, spot.y - 16);
+    const isPortrait = this.orientation === 'portrait';
+    const bx = isPortrait
+      ? Math.min(canvasW - bw - 6, spot.x + spot.w + 4)
+      : Math.min(canvasW - bw - 6, Math.max(6, spot.x + 2));
+    const by = isPortrait ? Math.max(40, spot.y + 4) : Math.max(29, spot.y - 16);
     drawPixelBox(ctx, bx, by, bw, 16, PALETTE.zxWhite, PALETTE.zxRed);
     drawPixelText(ctx, text, bx + bw / 2, by + 4, {
       size: 8,
@@ -1553,8 +1562,8 @@ export class PixelRenderer {
     );
 
     // Character name tag pill beneath chin
-    drawPixelBox(ctx, slot.x + 2, slot.y + 74, 48, 13, PALETTE.uiBg, PALETTE.uiBorder);
-    drawPixelText(ctx, c.name.slice(0, 4), slot.x + 26, slot.y + 77, {
+    drawPixelBox(ctx, slot.x + 1, slot.y + 74, 50, 13, PALETTE.uiBg, PALETTE.uiBorder);
+    drawPixelText(ctx, c.name.slice(0, 6), slot.x + 26, slot.y + 77, {
       size: 8,
       color: c.isHiddenCombo ? PALETTE.zxYellow : PALETTE.uiText,
       align: 'center',
@@ -1723,7 +1732,7 @@ export class PixelRenderer {
     );
 
     const requiresPerfect = c.items.some((it) => it.requirePerfect);
-    drawPixelText(ctx, c.name.slice(0, 4), slot.x + 32, slot.y + 5, {
+    drawPixelText(ctx, c.name.slice(0, 6), slot.x + 32, slot.y + 5, {
       size: 9,
       color: c.isHiddenCombo ? PALETTE.zxYellow : PALETTE.uiText,
     });
@@ -1750,11 +1759,11 @@ export class PixelRenderer {
     ctx.fillStyle = PALETTE.uiBorder;
     ctx.fillRect(slot.x + 3, slot.y + 35, slot.w - 6, 1);
 
-    // Order Items (up to 3 rows, 18px each)
+    // Order Items (up to 3 rows, 17px each)
     const startY = slot.y + 38;
     for (let idx = 0; idx < Math.min(3, c.items.length); idx++) {
       const req = c.items[idx];
-      const ry = startY + idx * 18;
+      const ry = startY + idx * 17;
       const foodDef = FOODS[req.food];
 
       if (req.fulfilled) {
@@ -1947,8 +1956,8 @@ export class PixelRenderer {
     );
 
     if (isPortrait) {
-      drawFlourBowl(ctx, fr.x + fr.w / 2, fr.y + 22, ratio, lowPulse);
-      drawPixelText(ctx, `裹粉`, fr.x + fr.w / 2, fr.y + 38, {
+      drawFlourBowl(ctx, fr.x + fr.w / 2, fr.y + 28, ratio, lowPulse);
+      drawPixelText(ctx, `裹粉`, fr.x + fr.w / 2, fr.y + 46, {
         size: 8,
         color: PALETTE.uiMuted,
         align: 'center',
@@ -1957,7 +1966,7 @@ export class PixelRenderer {
         ctx,
         lowFlour ? '点补粉!' : `${snapshot.flourStock}/${snapshot.maxFlourStock}`,
         fr.x + fr.w / 2,
-        fr.y + 51,
+        fr.y + 60,
         {
           size: 9,
           color: lowFlour ? PALETTE.zxYellow : PALETTE.zxWhite,
@@ -1984,27 +1993,46 @@ export class PixelRenderer {
 
     // Raw Fried Prep Trays
     const hasFreeFryer = snapshot.fryers.some((f) => f.unlocked && f.food === null);
-    const canDrop = hasFreeFryer && snapshot.flourStock > 0;
+    const hasFlour = snapshot.flourStock > 0;
 
-    this.drawRawFoodButton(ctx, zones.rawCutletRect, 'cutlet', canDrop, isPortrait && hasExtraFried);
+    this.drawRawFoodButton(
+      ctx,
+      zones.rawCutletRect,
+      'cutlet',
+      hasFlour,
+      hasFreeFryer,
+      isPortrait && hasExtraFried,
+    );
     if (hasExtraFried) {
-      this.drawRawFoodButton(ctx, zones.rawDrumstickRect, 'drumstick', canDrop, isPortrait);
-      this.drawRawFoodButton(ctx, zones.rawNuggetsRect, 'nuggets', canDrop, isPortrait);
+      this.drawRawFoodButton(
+        ctx,
+        zones.rawDrumstickRect,
+        'drumstick',
+        hasFlour,
+        hasFreeFryer,
+        isPortrait,
+      );
+      this.drawRawFoodButton(
+        ctx,
+        zones.rawNuggetsRect,
+        'nuggets',
+        hasFlour,
+        hasFreeFryer,
+        isPortrait,
+      );
     } else {
       const lr = zones.rawLockedRect;
       drawPixelBox(ctx, lr.x, lr.y, lr.w, lr.h, '#0E1429', '#273459');
-      drawPixelText(ctx, '鸡腿/鸡块', lr.x + lr.w / 2, lr.y + (isPortrait ? 3 : 10), {
+      drawPixelText(ctx, '鸡腿/鸡块', lr.x + lr.w / 2, lr.y + (isPortrait ? 5 : 10), {
         size: 8,
         color: '#5A6C99',
         align: 'center',
       });
-      if (!isPortrait) {
-        drawPixelText(ctx, '商店解锁', lr.x + lr.w / 2, lr.y + 23, {
-          size: 8,
-          color: '#465680',
-          align: 'center',
-        });
-      }
+      drawPixelText(ctx, '商店解锁', lr.x + lr.w / 2, lr.y + (isPortrait ? 16 : 23), {
+        size: 8,
+        color: '#465680',
+        align: 'center',
+      });
     }
   }
 
@@ -2012,10 +2040,23 @@ export class PixelRenderer {
     ctx: CanvasRenderingContext2D,
     rect: Rect,
     food: 'cutlet' | 'drumstick' | 'nuggets',
-    canDrop: boolean,
+    hasFlour: boolean,
+    hasFreeFryer: boolean,
     compact: boolean,
   ): void {
     const def = FOODS[food];
+    const canDrop = hasFlour && hasFreeFryer;
+    const statusLabel = canDrop
+      ? `下锅 [${def.hotkey}]`
+      : !hasFlour
+        ? '缺粉!先补粉'
+        : '油锅已满';
+    const statusColor = canDrop
+      ? PALETTE.zxYellow
+      : !hasFlour
+        ? PALETTE.zxRedLight
+        : '#7E8FB8';
+
     drawPixelBox(
       ctx,
       rect.x,
@@ -2023,7 +2064,7 @@ export class PixelRenderer {
       rect.w,
       rect.h,
       canDrop ? PALETTE.uiCard : '#11172B',
-      canDrop ? PALETTE.zxYellowDark : '#2B3759',
+      canDrop ? PALETTE.zxYellowDark : !hasFlour ? '#6E2630' : '#2B3759',
       canDrop ? PALETTE.uiCardHover : undefined,
     );
 
@@ -2035,14 +2076,13 @@ export class PixelRenderer {
     });
 
     if (compact) {
-      drawPixelText(ctx, def.shortName, rect.x + 32, rect.y + 6, {
+      drawPixelText(ctx, def.shortName, rect.x + 32, rect.y + 4, {
         size: 8,
         color: canDrop ? PALETTE.uiText : PALETTE.uiMuted,
       });
-      drawPixelText(ctx, `[${def.hotkey}]`, rect.x + rect.w - 6, rect.y + 6, {
-        size: 8,
-        color: canDrop ? PALETTE.zxYellow : '#5C6D94',
-        align: 'right',
+      drawPixelText(ctx, statusLabel, rect.x + 32, rect.y + 15, {
+        size: 7,
+        color: statusColor,
       });
     } else {
       drawPixelText(ctx, def.shortName, rect.x + 34, rect.y + Math.floor(rect.h / 2) - 9, {
@@ -2051,12 +2091,12 @@ export class PixelRenderer {
       });
       drawPixelText(
         ctx,
-        canDrop ? `下锅 [${def.hotkey}]` : '缺粉/满锅',
+        statusLabel,
         rect.x + 34,
         rect.y + Math.floor(rect.h / 2) + 3,
         {
           size: 8,
-          color: canDrop ? PALETTE.zxYellow : '#6E7FA6',
+          color: statusColor,
         },
       );
     }
@@ -2487,28 +2527,28 @@ export class PixelRenderer {
         drawPixelText(ctx, qLabel, rect.x + 31, rect.y + 5, { size: 8, color: qColor });
 
         if (item.food === 'burger') {
-          drawPixelText(ctx, '鸡腿堡', rect.x + 31, rect.y + 20, {
+          drawPixelText(ctx, '鸡腿堡', rect.x + 31, rect.y + 22, {
             size: 8,
             color: PALETTE.bunLight,
           });
         } else if (item.seasoning) {
           const sDef = SEASONINGS[item.seasoning];
-          drawPixelBox(ctx, rect.x + 31, rect.y + 18, 42, 14, sDef.accent, sDef.color);
-          drawPixelText(ctx, sDef.shortName, rect.x + 52, rect.y + 21, {
+          drawPixelBox(ctx, rect.x + 31, rect.y + 22, 42, 13, sDef.accent, sDef.color);
+          drawPixelText(ctx, sDef.shortName, rect.x + 52, rect.y + 24, {
             size: 8,
             color: PALETTE.zxWhite,
             align: 'center',
           });
         } else {
-          drawPixelText(ctx, '待撒粉', rect.x + 31, rect.y + 21, {
+          drawPixelText(ctx, '待撒粉', rect.x + 31, rect.y + 22, {
             size: 8,
             color: PALETTE.uiMuted,
           });
         }
       }
 
-      // Crisp top-right red trash corner button
-      const tr = getTrashCornerRect(rect, layout.orientation);
+      // Crisp top-right red trash corner button (22x20 logical px)
+      const tr = getTrashCornerRect(rect);
       const trHover = this.hoverHitboxId === `trash_plated_${i}`;
       drawPixelBox(
         ctx,
@@ -2965,7 +3005,7 @@ export class PixelRenderer {
     const bw = layout.orientation === 'landscape' ? 320 : 288;
     const bh = 30;
     const bx = Math.floor((layout.width - bw) / 2);
-    const by = layout.orientation === 'landscape' ? 78 : 104;
+    const by = layout.orientation === 'landscape' ? 78 : 96;
     const pulse = Math.floor(this.time * 8) % 2 === 0;
 
     drawPixelBox(

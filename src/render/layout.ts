@@ -83,11 +83,11 @@ export function getStallZones(
     const rawLockedRect: Rect = { x: 10, y: 312, w: 112, h: 40 };
 
     return {
-      hudBar: { x: 0, y: 0, w: 640, h: 26 },
-      hudMute: { x: 550, y: 2, w: 26, h: 22 },
-      hudSettings: { x: 579, y: 2, w: 26, h: 22 },
-      hudPause: { x: 608, y: 2, w: 26, h: 22 },
-      signboard: { x: 168, y: 28, w: 304, h: 36 },
+      hudBar: { x: 0, y: 0, w: 640, h: 27 },
+      hudMute: { x: 550, y: 2, w: 26, h: 23 },
+      hudSettings: { x: 579, y: 2, w: 26, h: 23 },
+      hudPause: { x: 608, y: 2, w: 26, h: 23 },
+      signboard: { x: 168, y: 29, w: 304, h: 35 },
       helperSpot: { x: 8, y: 120, w: 46, h: 62 },
       comboSign: { x: 6, y: 66, w: 86, h: 18 },
       tutorialBar: { x: 96, y: 78, w: 448, h: 15 },
@@ -115,28 +115,28 @@ export function getStallZones(
 
   // Portrait: 360x640
   const rawCutletRect: Rect = hasDrumstickNuggets
-    ? { x: 66, y: 256, w: 114, h: 21 }
-    : { x: 66, y: 256, w: 114, h: 42 };
-  const rawDrumstickRect: Rect = { x: 66, y: 279, w: 114, h: 21 };
-  const rawNuggetsRect: Rect = { x: 66, y: 302, w: 114, h: 22 };
-  const rawLockedRect: Rect = { x: 66, y: 301, w: 114, h: 23 };
+    ? { x: 66, y: 245, w: 114, h: 26 }
+    : { x: 66, y: 245, w: 114, h: 50 };
+  const rawDrumstickRect: Rect = { x: 66, y: 273, w: 114, h: 26 };
+  const rawNuggetsRect: Rect = { x: 66, y: 301, w: 114, h: 26 };
+  const rawLockedRect: Rect = { x: 66, y: 299, w: 114, h: 28 };
 
   return {
     hudBar: { x: 0, y: 0, w: 360, h: 38 },
     hudMute: { x: 266, y: 5, w: 28, h: 28 },
     hudSettings: { x: 297, y: 5, w: 28, h: 28 },
     hudPause: { x: 328, y: 5, w: 28, h: 28 },
-    signboard: { x: 48, y: 42, w: 264, h: 42 },
-    helperSpot: { x: 4, y: 46, w: 42, h: 46 },
-    comboSign: { x: 276, y: 88, w: 78, h: 15 },
-    tutorialBar: { x: 6, y: 105, w: 348, h: 15 },
-    prepZone: { x: 4, y: 244, w: 179, h: 86 },
-    flourRect: { x: 8, y: 256, w: 54, h: 68 },
+    signboard: { x: 65, y: 41, w: 230, h: 38 },
+    helperSpot: { x: 25, y: 48, w: 26, h: 30 },
+    comboSign: { x: 136, y: 95, w: 88, h: 15 },
+    tutorialBar: { x: 6, y: 96, w: 348, h: 15 },
+    prepZone: { x: 4, y: 232, w: 179, h: 100 },
+    flourRect: { x: 8, y: 245, w: 54, h: 82 },
     rawCutletRect,
     rawDrumstickRect,
     rawNuggetsRect,
     rawLockedRect,
-    fryerZone: { x: 4, y: 334, w: 352, h: 126 },
+    fryerZone: { x: 4, y: 336, w: 352, h: 124 },
     platingZone: { x: 4, y: 464, w: 352, h: 172 },
     seasonRects: [
       { x: 6, y: 554, w: 84, h: 40 },
@@ -145,10 +145,10 @@ export function getStallZones(
       { x: 270, y: 554, w: 84, h: 40 },
     ],
     burgerRect: { x: 6, y: 598, w: 348, h: 34 },
-    sidesZone: { x: 187, y: 244, w: 169, h: 86 },
-    sausageRect: { x: 190, y: 256, w: 54, h: 68 },
-    plumRect: { x: 247, y: 256, w: 51, h: 68 },
-    lemonRect: { x: 301, y: 256, w: 51, h: 68 },
+    sidesZone: { x: 187, y: 232, w: 169, h: 100 },
+    sausageRect: { x: 190, y: 245, w: 54, h: 82 },
+    plumRect: { x: 247, y: 245, w: 51, h: 82 },
+    lemonRect: { x: 301, y: 245, w: 51, h: 82 },
   };
 }
 
@@ -169,13 +169,13 @@ export function getPigeonCenter(
   }
   return {
     x: Math.round(44 + nx * 272),
-    y: Math.round(234 + ny * 260),
+    y: Math.round(224 + ny * 260),
   };
 }
 
-export function getTrashCornerRect(slot: Rect, orientation: LayoutOrientation): Rect {
-  const tw = orientation === 'portrait' ? 17 : 16;
-  const th = orientation === 'portrait' ? 16 : 15;
+export function getTrashCornerRect(slot: Rect): Rect {
+  const tw = 22;
+  const th = 20;
   return {
     x: slot.x + slot.w - tw - 1,
     y: slot.y + 1,
@@ -207,9 +207,9 @@ export function computeLayout(
           { x: 440, y: 94, w: 184, h: 90 },
         ]
       : [
-          { x: 5, y: 122, w: 114, h: 110 },
-          { x: 123, y: 122, w: 114, h: 110 },
-          { x: 241, y: 122, w: 114, h: 110 },
+          { x: 5, y: 113, w: 114, h: 109 },
+          { x: 123, y: 113, w: 114, h: 109 },
+          { x: 241, y: 113, w: 114, h: 109 },
         ];
 
   const fryerRects: Rect[] =
@@ -220,9 +220,9 @@ export function computeLayout(
           { x: 263, y: 208, w: 60, h: 144 },
         ]
       : [
-          { x: 6, y: 348, w: 112, h: 108 },
-          { x: 124, y: 348, w: 112, h: 108 },
-          { x: 242, y: 348, w: 112, h: 108 },
+          { x: 6, y: 350, w: 112, h: 106 },
+          { x: 124, y: 350, w: 112, h: 106 },
+          { x: 242, y: 350, w: 112, h: 106 },
         ];
 
   const platingRects: Rect[] =
@@ -329,7 +329,7 @@ export function computeLayout(
       action: { type: 'select_plated', index: i },
       label: `选中切配位 ${i + 1}`,
     });
-    const trashRect = getTrashCornerRect(platingRects[i], orientation);
+    const trashRect = getTrashCornerRect(platingRects[i]);
     hitboxes.push({
       id: `trash_plated_${i}`,
       ...trashRect,
@@ -412,8 +412,8 @@ export function computeLayout(
     customerSlots,
     fryerRects,
     platingRects,
-    counterY: orientation === 'landscape' ? 186 : 236,
-    stallRoofY: orientation === 'landscape' ? 76 : 98,
+    counterY: orientation === 'landscape' ? 186 : 224,
+    stallRoofY: orientation === 'landscape' ? 76 : 93,
   };
 }
 
