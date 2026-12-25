@@ -1,9 +1,10 @@
 /**
- * Dual-orientation responsive pixel geometry & hitbox engine for 《正新鸡排：像素深夜摊》 v3.0.
+ * Dual-orientation responsive pixel geometry & hitbox engine for 《正新鸡排：像素深夜摊》 v4.0.
  * Landscape: 640x360 logical pixels.
  * Portrait:  360x640 logical pixels.
- * Every button, slot, chain bar, ultimate button, and zone is mathematically placed with zero
- * overlap across all upgrade levels and Boss battle states, preserving >= 24px CSS mobile targets.
+ * Every button, slot, Oil Heat + Cool-Oil bar, Circuit Breaker overlay, Dual Rascal threat,
+ * chain bar, ultimate button, and zone is mathematically placed with zero overlap across all
+ * upgrade levels and Boss Phase-2 states, preserving >= 24px CSS mobile targets.
  */
 
 import { FOODS, SEASONINGS, SEASONING_LIST } from '../config/gameData';
@@ -47,6 +48,7 @@ export interface StallZoneBoxes {
   comboSign: Rect;
   tutorialBar: Rect;
   bossBar: Rect;
+  inspectionBadge: Rect;
   chainBar: Rect;
   smartSpaceCue: Rect;
   prepZone: Rect;
@@ -56,6 +58,9 @@ export interface StallZoneBoxes {
   rawNuggetsRect: Rect;
   rawLockedRect: Rect;
   fryerZone: Rect;
+  oilGaugeRect: Rect;
+  coolOilBtn: Rect;
+  breakerOverlay: Rect;
   platingZone: Rect;
   seasonRects: [Rect, Rect, Rect, Rect];
   burgerRect: Rect;
@@ -92,8 +97,8 @@ export function getStallZones(
 
     return {
       hudBar: { x: 0, y: 0, w: 640, h: 28 },
-      hudUlt: { x: 455, y: 2, w: 54, h: 24 },
-      hudBuild: { x: 512, y: 2, w: 43, h: 24 },
+      hudUlt: { x: 450, y: 2, w: 54, h: 24 },
+      hudBuild: { x: 507, y: 2, w: 48, h: 24 },
       hudMute: { x: 558, y: 2, w: 24, h: 24 },
       hudSettings: { x: 585, y: 2, w: 24, h: 24 },
       hudPause: { x: 612, y: 2, w: 24, h: 24 },
@@ -102,6 +107,7 @@ export function getStallZones(
       comboSign: { x: 6, y: 66, w: 86, h: 18 },
       tutorialBar: { x: 96, y: 76, w: 448, h: 14 },
       bossBar: { x: 60, y: 75, w: 564, h: 18 },
+      inspectionBadge: { x: 112, y: 74, w: 416, h: 16 },
       chainBar: { x: 6, y: 180, w: 510, h: 16 },
       smartSpaceCue: { x: 520, y: 180, w: 114, h: 16 },
       prepZone: { x: 6, y: 197, w: 120, h: 159 },
@@ -111,6 +117,9 @@ export function getStallZones(
       rawNuggetsRect,
       rawLockedRect,
       fryerZone: { x: 132, y: 197, w: 194, h: 159 },
+      oilGaugeRect: { x: 135, y: 211, w: 121, h: 22 },
+      coolOilBtn: { x: 259, y: 210, w: 64, h: 24 },
+      breakerOverlay: { x: 476, y: 204, w: 152, h: 48 },
       platingZone: { x: 332, y: 197, w: 184, h: 159 },
       seasonRects: [
         { x: 335, y: 291, w: 43, h: 29 },
@@ -136,16 +145,17 @@ export function getStallZones(
 
   return {
     hudBar: { x: 0, y: 0, w: 360, h: 44 },
-    hudUlt: { x: 209, y: 8, w: 36, h: 28 },
-    hudBuild: { x: 247, y: 8, w: 30, h: 28 },
-    hudMute: { x: 279, y: 8, w: 24, h: 28 },
-    hudSettings: { x: 305, y: 8, w: 24, h: 28 },
-    hudPause: { x: 331, y: 8, w: 24, h: 28 },
+    hudUlt: { x: 208, y: 8, w: 35, h: 28 },
+    hudBuild: { x: 245, y: 8, w: 34, h: 28 },
+    hudMute: { x: 281, y: 8, w: 24, h: 28 },
+    hudSettings: { x: 307, y: 8, w: 24, h: 28 },
+    hudPause: { x: 333, y: 8, w: 24, h: 28 },
     signboard: { x: 65, y: 45, w: 230, h: 33 },
     helperSpot: { x: 24, y: 48, w: 28, h: 30 },
     comboSign: { x: 136, y: 94, w: 88, h: 15 },
     tutorialBar: { x: 6, y: 94, w: 348, h: 16 },
     bossBar: { x: 6, y: 94, w: 348, h: 18 },
+    inspectionBadge: { x: 6, y: 93, w: 348, h: 16 },
     chainBar: { x: 4, y: 218, w: 352, h: 14 },
     smartSpaceCue: { x: 232, y: 465, w: 120, h: 11 },
     prepZone: { x: 4, y: 234, w: 179, h: 99 },
@@ -154,7 +164,10 @@ export function getStallZones(
     rawDrumstickRect,
     rawNuggetsRect,
     rawLockedRect,
-    fryerZone: { x: 4, y: 336, w: 352, h: 124 },
+    fryerZone: { x: 4, y: 335, w: 352, h: 127 },
+    oilGaugeRect: { x: 7, y: 349, w: 248, h: 22 },
+    coolOilBtn: { x: 259, y: 348, w: 94, h: 24 },
+    breakerOverlay: { x: 196, y: 256, w: 152, h: 48 },
     platingZone: { x: 4, y: 464, w: 352, h: 172 },
     seasonRects: [
       { x: 6, y: 554, w: 84, h: 40 },
@@ -327,14 +340,14 @@ export function computeLayout(
   const fryerRects: Rect[] =
     orientation === 'landscape'
       ? [
-          { x: 135, y: 210, w: 60, h: 143 },
-          { x: 199, y: 210, w: 60, h: 143 },
-          { x: 263, y: 210, w: 60, h: 143 },
+          { x: 135, y: 237, w: 60, h: 116 },
+          { x: 199, y: 237, w: 60, h: 116 },
+          { x: 263, y: 237, w: 60, h: 116 },
         ]
       : [
-          { x: 6, y: 350, w: 112, h: 106 },
-          { x: 124, y: 350, w: 112, h: 106 },
-          { x: 242, y: 350, w: 112, h: 106 },
+          { x: 6, y: 375, w: 112, h: 85 },
+          { x: 124, y: 375, w: 112, h: 85 },
+          { x: 242, y: 375, w: 112, h: 85 },
         ];
 
   const platingRects: Rect[] =
@@ -434,7 +447,13 @@ export function computeLayout(
     );
   }
 
-  // 4. Fryers (unlocked slots)
+  // 4. Oil Cool Button (`cool_oil`) + Unlocked Fryers (zero overlap: coolOilBtn sits cleanly above fryerRects!)
+  hitboxes.push({
+    id: 'cool_oil',
+    ...zones.coolOilBtn,
+    action: { type: 'cool_oil' },
+    label: '换油降火 [C]',
+  });
   for (let i = 0; i < fryerRects.length; i++) {
     const slot = snapshot.fryers[i];
     if (slot && slot.unlocked) {
@@ -531,22 +550,29 @@ export function computeLayout(
     });
   }
 
-  // 10. Boss 3 Rascal Mischief Kid — highest-priority interactive threat
-  if (
-    snapshot.rascal?.active &&
-    (snapshot.rascal.phase === 'incoming' || snapshot.rascal.phase === 'mischief')
-  ) {
-    const rCenter = getRascalCenter(orientation, snapshot.rascal, zones, fryerRects);
-    const rw = 64;
-    const rh = 54;
+  // 10. Boss 3 Dual Simultaneous Rascal Mischief Kids — highest-priority interactive threats
+  const rascalsList = getSnapshotRascals(snapshot);
+  const placedRascalRects: Rect[] = [];
+  for (let idx = 0; idx < rascalsList.length; idx++) {
+    const r = rascalsList[idx];
+    if (!r?.active || (r.phase !== 'incoming' && r.phase !== 'mischief')) continue;
+    const rRect = computeSeparatedRascalRect(orientation, r, zones, fryerRects, placedRascalRects);
+    placedRascalRects.push(rRect);
     hitboxes.push({
-      id: 'flick_rascal',
-      x: Math.max(4, Math.min(width - rw - 4, Math.floor(rCenter.x - rw / 2))),
-      y: Math.max(46, Math.min(height - rh - 4, Math.floor(rCenter.y - rh / 2))),
-      w: rw,
-      h: rh,
-      action: { type: 'flick_rascal' },
+      id: idx === 0 ? 'flick_rascal' : `flick_rascal_${idx}`,
+      ...rRect,
+      action: { type: 'flick_rascal', index: idx },
       label: '弹走熊孩子',
+    });
+  }
+
+  // 11. Hardcore Circuit Overload Electric Breaker Overlay — highest-priority interactive threat
+  if (snapshot.circuitBreaker?.active) {
+    hitboxes.push({
+      id: 'repair_breaker',
+      ...zones.breakerOverlay,
+      action: { type: 'repair_breaker' },
+      label: '抢修跳闸电闸 [V]',
     });
   }
 
@@ -564,6 +590,56 @@ export function computeLayout(
   };
 }
 
+/**
+ * Return normalized rascal array from snapshot (v4 dual `rascals` with v3 `rascal` fallback).
+ */
+export function getSnapshotRascals(snapshot: HudSnapshot): RascalMischiefState[] {
+  if (Array.isArray(snapshot.rascals) && snapshot.rascals.length > 0) {
+    return snapshot.rascals;
+  }
+  return snapshot.rascal ? [snapshot.rascal] : [];
+}
+
+/**
+ * Compute a rascal hitbox/frame rect (`60x52`) cleanly separated from any earlier active rascal!
+ * Shared between `computeLayout` and `PixelRenderer.drawRascals` for pixel-exact alignment.
+ */
+export function computeSeparatedRascalRect(
+  orientation: LayoutOrientation,
+  rascal: RascalMischiefState,
+  zones: StallZoneBoxes,
+  fryerRects: readonly Rect[],
+  alreadyPlaced: readonly Rect[],
+): Rect {
+  const { width, height } = getLogicalDimensions(orientation);
+  const rCenter = getRascalCenter(orientation, rascal, zones, fryerRects);
+  const rw = 60;
+  const rh = 52;
+  let rx = Math.max(4, Math.min(width - rw - 4, Math.floor(rCenter.x - rw / 2)));
+  let ry = Math.max(46, Math.min(height - rh - 4, Math.floor(rCenter.y - rh / 2)));
+
+  for (const prev of alreadyPlaced) {
+    const overlaps =
+      rx < prev.x + prev.w &&
+      rx + rw > prev.x &&
+      ry < prev.y + prev.h &&
+      ry + rh > prev.y;
+    if (overlaps) {
+      const tryRight = prev.x + prev.w + 4;
+      const tryLeft = prev.x - rw - 4;
+      if (tryRight + rw <= width - 4) {
+        rx = tryRight;
+      } else if (tryLeft >= 4) {
+        rx = tryLeft;
+      } else {
+        ry = Math.min(height - rh - 4, prev.y + prev.h + 4);
+      }
+    }
+  }
+
+  return { x: rx, y: ry, w: rw, h: rh };
+}
+
 function pointInRect(px: number, py: number, rect: Rect): boolean {
   return px >= rect.x && px <= rect.x + rect.w && py >= rect.y && py <= rect.y + rect.h;
 }
@@ -571,7 +647,7 @@ function pointInRect(px: number, py: number, rect: Rect): boolean {
 /**
  * Hit test logical canvas coordinates against layout hitboxes.
  * Priority:
- *   1) `flick_rascal` and `shoo_pigeon` ALWAYS win first if present.
+ *   1) `repair_breaker`, `flick_rascal` (0 & 1), and `shoo_pigeon` ALWAYS win first if present.
  *   2) `trash_plated_*` wins over `select_plated`.
  *   3) Top-most (reverse order) for all remaining hitboxes.
  */
@@ -579,7 +655,9 @@ export function hitTest(layout: StallLayout, px: number, py: number): HitboxRect
   for (let i = layout.hitboxes.length - 1; i >= 0; i--) {
     const h = layout.hitboxes[i];
     if (
-      (h.action.type === 'flick_rascal' || h.action.type === 'shoo_pigeon') &&
+      (h.action.type === 'repair_breaker' ||
+        h.action.type === 'flick_rascal' ||
+        h.action.type === 'shoo_pigeon') &&
       pointInRect(px, py, h)
     ) {
       return h;

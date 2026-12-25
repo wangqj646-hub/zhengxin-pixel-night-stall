@@ -1,6 +1,6 @@
 /**
  * Master color palette, retro pixel helpers & native-DPR HD typography helpers
- * for 《正新鸡排：像素深夜摊》 v3.0 Dual-Layer Canvas Pipeline.
+ * for 《正新鸡排：像素深夜摊》 v4.0 Dual-Layer Canvas Pipeline.
  */
 
 export const PALETTE = {
@@ -77,6 +77,27 @@ export const PALETTE = {
   kingPigeonCream: '#FFEFA8',
   kingPigeonGold: '#FFC824',
   kingPigeonShade: '#D4B76A',
+
+  // v4.0 Oil Overheat, Circuit Breaker, Inspection Audit, Phase-2 Enrage & Bullet-Time Cinema
+  oilCoolCyan: '#38E8FF',
+  oilCoolDeep: '#0C3A4F',
+  oilWarmAmber: '#FFB422',
+  oilDangerRed: '#FF2E3B',
+  oilDangerDeep: '#4F0B12',
+  oilSmokeDark: '#1C191C',
+  breakerPanelBg: '#161C30',
+  breakerHazardYellow: '#FFE135',
+  breakerSparkCyan: '#52F4FF',
+  breakerDangerRed: '#FF3347',
+  auditNavy: '#0D2149',
+  auditBlueLight: '#3B82F6',
+  auditGold: '#FFD644',
+  auditStrikeRed: '#FF2E4C',
+  enrageCrimson: '#FF1E42',
+  enrageDark: '#3B0612',
+  enrageGold: '#FFD93B',
+  bulletGold: '#FFE45E',
+  bulletCrimson: '#E01E37',
 
   // Warm Tungsten Stall Lighting & Stainless Counter
   bulbCore: '#FFFBE0',

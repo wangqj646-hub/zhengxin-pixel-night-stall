@@ -3,6 +3,8 @@ import {
   createDefaultMetaTalents,
   createDefaultPriceBoosts,
   createDefaultUpgrades,
+  ECONOMY_CAPS,
+  MAX_CORE_CARD_SLOTS,
   META_TALENT_MAP,
   NIGHT_CONTRACTS,
   PRICE_BOOST_MAP,
@@ -34,7 +36,7 @@ import type {
 
 export const SAVE_STORAGE_KEY = 'zhengxin_pixel_night_stall_v1';
 
-export const CURRENT_SAVE_VERSION = 3;
+export const CURRENT_SAVE_VERSION = 4;
 
 function getStorage(): Storage | null {
   try {
@@ -51,11 +53,29 @@ function getStorage(): Storage | null {
   }
 }
 
+function isOverflowNumber(value: number): boolean {
+  return (
+    !Number.isFinite(value) ||
+    value > Number.MAX_SAFE_INTEGER ||
+    String(value).toLowerCase().includes('e+')
+  );
+}
+
 function toSafeNonNegInt(value: unknown, fallback: number): number {
-  if (typeof value !== 'number' || !Number.isFinite(value)) {
+  if (typeof value !== 'number' || isOverflowNumber(value)) {
     return fallback;
   }
   return Math.max(0, Math.floor(value));
+}
+
+function toSafeMoney(value: unknown, fallback = 0): number {
+  if (typeof value !== 'number' || isOverflowNumber(value)) {
+    return fallback;
+  }
+  if (value < 0) {
+    return 0;
+  }
+  return Math.min(ECONOMY_CAPS.maxMoneyCap, Math.floor(value));
 }
 
 function sanitizeDifficulty(value: unknown): DifficultyMode {
@@ -188,13 +208,21 @@ function sanitizeCards(raw: unknown): Partial<Record<RogueCardId, number>> {
     return result;
   }
   const source = raw as Record<string, unknown>;
+  const entries: Array<{ id: RogueCardId; stacks: number; order: number }> = [];
+  let order = 0;
   for (const [key, val] of Object.entries(source)) {
     if (!isRogueCardId(key)) continue;
     const def = ROGUE_CARD_MAP[key];
     const stacks = Math.min(def.maxStacks, toSafeNonNegInt(val, 0));
     if (stacks > 0) {
-      result[key] = stacks;
+      entries.push({ id: key, stacks, order: order++ });
     }
+  }
+  if (entries.length > MAX_CORE_CARD_SLOTS) {
+    entries.sort((a, b) => (b.stacks !== a.stacks ? b.stacks - a.stacks : a.order - b.order));
+  }
+  for (const entry of entries.slice(0, MAX_CORE_CARD_SLOTS)) {
+    result[entry.id] = entry.stacks;
   }
   return result;
 }
@@ -338,7 +366,7 @@ function sanitizeActiveRun(raw: unknown): ActiveRunSave | null {
     starterId: isStarterId(src.starterId) ? src.starterId : 'classic_flame',
     heat: sanitizeHeat(src.heat),
     day: Math.max(1, toSafeNonNegInt(src.day, 1)),
-    money: toSafeNonNegInt(src.money, 0),
+    money: toSafeMoney(src.money, 0),
     reputation: toSafeNonNegInt(src.reputation, 0),
     hearts,
     maxHearts,
@@ -352,7 +380,7 @@ function sanitizeActiveRun(raw: unknown): ActiveRunSave | null {
     bossesDefeated: sanitizeBossList(src.bossesDefeated),
     runMaxCombo: toSafeNonNegInt(src.runMaxCombo, 0),
     runTotalServed: toSafeNonNegInt(src.runTotalServed, 0),
-    runTotalEarned: toSafeNonNegInt(src.runTotalEarned, 0),
+    runTotalEarned: toSafeMoney(src.runTotalEarned, 0),
     runContractEmblems: toSafeNonNegInt(src.runContractEmblems, 0),
     pendingStep: sanitizePendingStep(src.pendingStep),
     draftState: sanitizeDraftState(src.draftState),
@@ -439,11 +467,11 @@ export function cloneSaveData(data: SaveData): SaveData {
   const sanitizedHighest = Math.max(sanitizedDay, toSafeNonNegInt(src.highestDay, 1));
   return {
     version: CURRENT_SAVE_VERSION,
-    money: toSafeNonNegInt(src.money, 0),
+    money: toSafeMoney(src.money, 0),
     reputation: toSafeNonNegInt(src.reputation, 0),
     day: sanitizedDay,
     highestDay: sanitizedHighest,
-    endlessBestScore: toSafeNonNegInt(src.endlessBestScore, 0),
+    endlessBestScore: toSafeMoney(src.endlessBestScore, 0),
     endlessBestCombo: toSafeNonNegInt(src.endlessBestCombo, 0),
     totalServed: toSafeNonNegInt(src.totalServed, 0),
     totalPerfects: toSafeNonNegInt(src.totalPerfects, 0),

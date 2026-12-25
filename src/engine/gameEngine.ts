@@ -3,12 +3,15 @@ import {
   createDefaultPriceBoosts,
   createDefaultUpgrades,
   CUSTOMER_ARCHETYPES,
+  ECONOMY_CAPS,
   FOODS,
   getBossForDay,
+  getCardSellRefund,
   getDayConfig,
   getPriceBoostCost as calcPriceBoostCost,
   HEAT_LEVELS,
   HIDDEN_COMBOS,
+  MAX_CORE_CARD_SLOTS,
   META_TALENT_MAP,
   NIGHT_CONTRACTS,
   NORMAL_CONTRACT_POOL,
@@ -30,7 +33,9 @@ import type {
   BossId,
   BossState,
   BuildSummary,
+  BulletTimeState,
   ChainRuntimeState,
+  CircuitBreakerState,
   ContractOfferState,
   CustomerArchetypeId,
   CustomerEntity,
@@ -46,6 +51,7 @@ import type {
   HeatLevel,
   HitboxAction,
   HudSnapshot,
+  InspectionAuditState,
   MetaData,
   MetaTalentId,
   NightContractId,
@@ -126,6 +132,7 @@ const MAX_CUSTOMERS = 3;
 const MAX_FLOUR_STOCK = 6;
 const MAX_SAUSAGES = 4;
 const MAX_DRINK_READY = 2;
+const MAX_HOOKED_STACKS = 8;
 const SAUSAGE_BASE_COOK_SEC = 4.2;
 const SAUSAGE_HELPER_COOK_SEC = 2.6;
 const DRINK_AUTO_POUR_SEC = 1.2;
@@ -136,7 +143,7 @@ const PIGEON_STEAL_TIME = 3.8;
 const PIGEON_HELPER_SHOO_TIME = 1.1;
 const PIGEON_SHOO_BONUS = 15;
 const PIGEON_WORK_CYCLE_SEC = 5.0;
-const PIGEON_KING_DELIVERY_SEC = 3.2;
+const PIGEON_KING_DELIVERY_SEC = 3.5;
 const RASCAL_MISCHIEF_TIME = 3.6;
 const RASCAL_HELPER_FLICK_TIME = 1.1;
 const CHAOS_TAMER_INTERCEPT_TIME = 0.45;
@@ -145,6 +152,7 @@ const MAX_OIL_CHAIN_RECURSION = 6;
 const MAX_AROMA_AUTO_CHAINS = 2;
 
 const THERMO_BURN_SLOWDOWN = [1.0, 0.62, 0.42, 0.25] as const;
+const THERMO_HEAT_MULT = [1.0, 0.85, 0.72, 0.6] as const;
 const NEON_TIP_BONUS = [1.0, 1.15, 1.3, 1.5] as const;
 const NEON_PATIENCE_MULT = [1.0, 1.18, 1.28, 1.38] as const;
 const STARTING_CASH_BONUS = [0, 35, 75, 120] as const;
@@ -194,6 +202,43 @@ function createInactiveRascal(): RascalMischiefState {
     xNorm: 0.16,
     yNorm: 0.72,
     taunt: '',
+  };
+}
+
+function createInactiveCircuitBreaker(): CircuitBreakerState {
+  return {
+    active: false,
+    remaining: 0,
+    duration: 8.0,
+    clicksDone: 0,
+    clicksNeeded: 4,
+    flashTimer: 0,
+  };
+}
+
+function createInactiveInspection(): InspectionAuditState {
+  return {
+    active: false,
+    remaining: 0,
+    duration: 15.0,
+    strikes: 0,
+    maxStrikes: 2,
+    fineTotal: 0,
+  };
+}
+
+function createInactiveBulletTime(): BulletTimeState {
+  return {
+    active: false,
+    timer: 0,
+    duration: 0.45,
+    timeScale: 1.0,
+    zoom: 1.0,
+    shockwaveProgress: 0,
+    bannerTitle: '',
+    bannerSub: '',
+    color: '#ffe41e',
+    cooldown: 0,
   };
 }
 
@@ -354,11 +399,23 @@ export class GameEngine {
   private patrolCustomerIds = new Set<number>();
   private rushRiderIds = new Set<number>();
 
+  // v4.0 Risk-Reward, Hardcore Events, Bullet-Time & Zero-Deadlock runtime
+  private oilHeat = 0;
+  private oilLockTimer = 0;
+  private circuitBreaker: CircuitBreakerState = createInactiveCircuitBreaker();
+  private inspection: InspectionAuditState = createInactiveInspection();
+  private bulletTime: BulletTimeState = createInactiveBulletTime();
+  private takeoutCount = 0;
+
   private boss: BossState | null = null;
   private bossSpawnsThisShift = 0;
-  private rascal: RascalMischiefState = createInactiveRascal();
+  private rascals: [RascalMischiefState, RascalMischiefState] = [
+    createInactiveRascal(),
+    createInactiveRascal(),
+  ];
   private rascalSpawnTimer = 10.5;
-  private rascalExitTimer = 0;
+  private rascalExitTimers: [number, number] = [0, 0];
+  private helperInterceptedThisWave = false;
 
   private pigeon: PigeonState = {
     active: false,
@@ -418,6 +475,13 @@ export class GameEngine {
   getSnapshot(): HudSnapshot {
     this.refreshPlatingMatchedFlags();
     const totalCardCount = Object.values(this.cards).reduce((acc, v) => acc + (v ?? 0), 0);
+    const usedCardSlots = this.getUsedCardSlots();
+    const primaryRascal = this.rascals[0].active
+      ? this.rascals[0]
+      : this.rascals[1].active
+        ? this.rascals[1]
+        : this.rascals[0];
+
     return {
       phase: this.phase,
       mode: this.mode,
@@ -440,6 +504,14 @@ export class GameEngine {
       feverTimer: this.feverTimer,
       ultCharge: this.ultCharge,
       ultActiveTimer: this.ultActiveTimer,
+      oilHeat: Number(this.oilHeat.toFixed(2)),
+      oilLockTimer: this.oilLockTimer,
+      circuitBreaker: { ...this.circuitBreaker },
+      inspection: { ...this.inspection },
+      bulletTime: { ...this.bulletTime },
+      usedCardSlots,
+      maxCardSlots: MAX_CORE_CARD_SLOTS,
+      takeoutCount: this.takeoutCount,
       chain: this.buildChainRuntimeState(),
       pigeonSquad: this.buildPigeonSquadState(),
       activeTacticals: [...this.activeTacticals],
@@ -455,7 +527,8 @@ export class GameEngine {
       activeEvent: this.activeEvent ? { ...this.activeEvent } : null,
       activeContract: this.activeContract,
       boss: this.boss ? { ...this.boss } : null,
-      rascal: { ...this.rascal },
+      rascal: { ...primaryRascal },
+      rascals: [{ ...this.rascals[0] }, { ...this.rascals[1] }],
       draft: this.draftState
         ? { ...this.draftState, options: [...this.draftState.options] }
         : null,
@@ -508,6 +581,54 @@ export class GameEngine {
     return cloned.meta;
   }
 
+  getUsedCardSlots(): number {
+    let count = 0;
+    for (const stacks of Object.values(this.cards)) {
+      if ((stacks ?? 0) > 0) {
+        count += 1;
+      }
+    }
+    return count;
+  }
+
+  canAcquireCard(cardId: RogueCardId): boolean {
+    const def = ROGUE_CARD_MAP[cardId];
+    if (!def) return false;
+    const cur = this.cards[cardId] ?? 0;
+    if (cur >= def.maxStacks) return false;
+    if (cur > 0) return true;
+    return this.getUsedCardSlots() < MAX_CORE_CARD_SLOTS;
+  }
+
+  sellCard(cardId: RogueCardId): { ok: boolean; refund?: number; reason?: string } {
+    const stacks = this.cards[cardId] ?? 0;
+    if (stacks <= 0) {
+      return { ok: false, reason: '未持有该强化卡' };
+    }
+    const refund = getCardSellRefund(cardId, stacks);
+    delete this.cards[cardId];
+    delete this.cardGlowTimers[cardId];
+
+    if (this.phase === 'playing' || this.phase === 'paused') {
+      this.moneyAtShiftStart = Math.min(ECONOMY_CAPS.maxMoneyCap, this.moneyAtShiftStart + refund);
+      this.recomputeEarnings();
+    } else {
+      this.save.money = Math.min(ECONOMY_CAPS.maxMoneyCap, this.save.money + refund);
+      this.moneyAtShiftStart = this.save.money;
+    }
+
+    this.emitAudio({ type: 'card_sell' });
+    if (this.runActive) {
+      this.syncActiveRunSave(
+        this.phase === 'draft' || this.phase === 'shop' || this.phase === 'contract'
+          ? this.phase
+          : 'playing',
+      );
+    }
+    saveGame(this.save);
+    return { ok: true, refund };
+  }
+
   getBuildSummary(): BuildSummary {
     const cardsList: Array<{ id: RogueCardId; stacks: number }> = [];
     const archetypeCounts: Record<RogueArchetype, number> = {
@@ -542,6 +663,8 @@ export class GameEngine {
       heat: this.heat,
       activeContract: this.activeContract,
       cards: cardsList,
+      usedCardSlots: cardsList.length,
+      maxCardSlots: MAX_CORE_CARD_SLOTS,
       totalCards,
       archetypeCounts,
       dominantArchetype,
@@ -904,7 +1027,7 @@ export class GameEngine {
     return this.settleRunOver(false);
   }
 
-  pickDraftCard(cardId: RogueCardId): boolean {
+  pickDraftCard(cardId: RogueCardId, replaceCardId?: RogueCardId): boolean {
     if (this.phase !== 'draft' || !this.draftState) return false;
     if (this.draftState.pickedCardId !== null) return false;
     if (!this.draftState.options.includes(cardId)) return false;
@@ -913,6 +1036,20 @@ export class GameEngine {
     if (!def) return false;
 
     const cur = this.cards[cardId] ?? 0;
+    if (cur >= def.maxStacks) return false;
+
+    if (cur === 0 && this.getUsedCardSlots() >= MAX_CORE_CARD_SLOTS) {
+      if (!replaceCardId || replaceCardId === cardId || (this.cards[replaceCardId] ?? 0) <= 0) {
+        this.emitAudio({ type: 'error_buzz' });
+        return false;
+      }
+      const sold = this.sellCard(replaceCardId);
+      if (!sold.ok) {
+        this.emitAudio({ type: 'error_buzz' });
+        return false;
+      }
+    }
+
     const newLevel = Math.min(def.maxStacks, cur + 1);
     this.cards[cardId] = newLevel;
     this.applyOnPickCardEffects(cardId, newLevel);
@@ -963,9 +1100,9 @@ export class GameEngine {
 
   skipDraft(): void {
     if (this.phase !== 'draft') return;
-    this.save.money += 20;
+    this.save.money = Math.min(ECONOMY_CAPS.maxMoneyCap, this.save.money + 20);
     this.moneyAtShiftStart = this.save.money;
-    this.runTotalEarned += 20;
+    this.runTotalEarned = Math.min(ECONOMY_CAPS.maxMoneyCap, this.runTotalEarned + 20);
     this.draftState = null;
     this.shopMarket = this.generateShopMarket();
     this.phase = 'shop';
@@ -1010,7 +1147,10 @@ export class GameEngine {
 
   // ==================== Rogue Grand Market (phase === 'shop') ====================
 
-  buyShopCard(index: number): {
+  buyShopCard(
+    index: number,
+    replaceCardId?: RogueCardId,
+  ): {
     ok: boolean;
     cardId?: RogueCardId;
     newLevel?: number;
@@ -1035,7 +1175,23 @@ export class GameEngine {
     if (cur >= def.maxStacks) {
       return { ok: false, reason: '已升至满级金卡' };
     }
-    if (this.save.money < offer.price) {
+
+    if (cur === 0 && this.getUsedCardSlots() >= MAX_CORE_CARD_SLOTS) {
+      if (!replaceCardId) {
+        return { ok: false, reason: '核心卡槽已满 (6/6)，请先出售旧卡腾位' };
+      }
+      if (replaceCardId === offer.cardId || (this.cards[replaceCardId] ?? 0) <= 0) {
+        return { ok: false, reason: '无效的替换旧卡' };
+      }
+      const potentialRefund = getCardSellRefund(replaceCardId, this.cards[replaceCardId] ?? 0);
+      if (this.save.money + potentialRefund < offer.price) {
+        return { ok: false, reason: '金币不足' };
+      }
+      const sold = this.sellCard(replaceCardId);
+      if (!sold.ok) {
+        return { ok: false, reason: sold.reason ?? '出售旧卡失败' };
+      }
+    } else if (this.save.money < offer.price) {
       return { ok: false, reason: '金币不足' };
     }
 
@@ -1214,6 +1370,14 @@ export class GameEngine {
     this.powerDim = 0;
     this.stormFlickerTimer = 6.5;
 
+    // v4.0 Risk-Reward, Hardcore Events, Bullet-Time & Zero-Deadlock reset
+    this.oilHeat = 0;
+    this.oilLockTimer = 0;
+    this.circuitBreaker = createInactiveCircuitBreaker();
+    this.inspection = createInactiveInspection();
+    this.bulletTime = createInactiveBulletTime();
+    this.takeoutCount = 0;
+
     // Ultimate & Chain runtime reset
     this.ultCharge = this.activeTacticals.includes('emergency_soda') ? 35 : 0;
     this.ultActiveTimer = 0;
@@ -1274,7 +1438,7 @@ export class GameEngine {
     this.customerMetrics.clear();
     this.patrolCustomerIds.clear();
     this.rushRiderIds.clear();
-    this.nextSpawnTimer = 1.1;
+    this.nextSpawnTimer = this.dayConfig.act >= 2 ? 0.5 : 1.1;
 
     this.pigeon = {
       active: false,
@@ -1287,9 +1451,10 @@ export class GameEngine {
     };
     this.pigeonExitTimer = 0;
 
-    this.rascal = createInactiveRascal();
+    this.rascals = [createInactiveRascal(), createInactiveRascal()];
     this.rascalSpawnTimer = 10.5;
-    this.rascalExitTimer = 0;
+    this.rascalExitTimers = [0, 0];
+    this.helperInterceptedThisWave = false;
 
     this.helperAnimTimer = 0;
     this.helperSpeech = '';
@@ -1307,18 +1472,17 @@ export class GameEngine {
     this.audioQueue = [];
     this.fxQueue = [];
 
-    // Initialize Boss State if Boss Night (Day 4, 8, 12, 16, 20...)
+    // Initialize Buffed 2-Phase Enraged Boss State if Boss Night (Day 4, 8, 12, 16, 20...)
     this.bossSpawnsThisShift = 0;
     const bossInfo = getBossForDay(this.day);
     if (bossInfo) {
       const bossDef = BOSS_DEFINITIONS[bossInfo.bossId];
-      let target = bossDef.baseTarget + bossInfo.empoweredTier * 2;
-      if (this.heat >= 2) {
-        target += 1;
-      }
-      if (this.activeContract === 'boss_overdrive') {
-        target = Math.ceil(target * 1.2);
-      }
+      const heatDef = HEAT_LEVELS[this.heat] ?? HEAT_LEVELS[0];
+      const target = Math.round(
+        (bossDef.baseTarget + bossInfo.empoweredTier * 10) *
+          heatDef.bossTargetMult *
+          (this.activeContract === 'boss_overdrive' ? 1.22 : 1.0),
+      );
       this.boss = {
         id: bossInfo.bossId,
         name: bossInfo.empoweredTier > 0 ? `${bossDef.name} EX` : bossDef.name,
@@ -1327,6 +1491,11 @@ export class GameEngine {
         empoweredTier: bossInfo.empoweredTier,
         progress: 0,
         target,
+        phase: 1,
+        phase2Title: bossDef.phase2Title,
+        phase2Hint: bossDef.phase2Hint,
+        phase2BannerTimer: 0,
+        phase2Timer: 0,
         defeated: false,
         introTimer: 2.4,
         dormChain: 0,
@@ -1336,6 +1505,7 @@ export class GameEngine {
         mischiefCleared: 0,
         flavorSwaps: 0,
       };
+      this.nextSpawnTimer = 0.45;
       this.emitAudio({ type: 'boss_intro', bossId: bossInfo.bossId });
     } else {
       this.boss = null;
@@ -1348,8 +1518,14 @@ export class GameEngine {
     this.phase = 'title';
     this.activeEvent = null;
     this.powerDim = 0;
+    this.oilHeat = 0;
+    this.oilLockTimer = 0;
+    this.circuitBreaker = createInactiveCircuitBreaker();
+    this.inspection = createInactiveInspection();
+    this.bulletTime = createInactiveBulletTime();
     this.pigeon.active = false;
-    this.rascal.active = false;
+    this.rascals[0].active = false;
+    this.rascals[1].active = false;
     this.rainIntensity = 0.25;
   }
 
@@ -1357,8 +1533,14 @@ export class GameEngine {
     this.phase = 'shop';
     this.activeEvent = null;
     this.powerDim = 0;
+    this.oilHeat = 0;
+    this.oilLockTimer = 0;
+    this.circuitBreaker = createInactiveCircuitBreaker();
+    this.inspection = createInactiveInspection();
+    this.bulletTime = createInactiveBulletTime();
     this.pigeon.active = false;
-    this.rascal.active = false;
+    this.rascals[0].active = false;
+    this.rascals[1].active = false;
     this.ensureShopMarket();
     if (this.runActive) {
       this.syncActiveRunSave('shop');
@@ -1444,6 +1626,12 @@ export class GameEngine {
     this.maxCombo = 0;
     this.feverTimer = 0;
     this.patienceFreezeTimer = 0;
+    this.oilHeat = 0;
+    this.oilLockTimer = 0;
+    this.circuitBreaker = createInactiveCircuitBreaker();
+    this.inspection = createInactiveInspection();
+    this.bulletTime = createInactiveBulletTime();
+    this.takeoutCount = 0;
     this.ultCharge = 0;
     this.ultActiveTimer = 0;
     this.ultAutoServeTimer = 0;
@@ -1479,7 +1667,9 @@ export class GameEngine {
     this.rushRiderIds.clear();
     this.contagionCustomerIds.clear();
     this.boss = null;
-    this.rascal = createInactiveRascal();
+    this.rascals = [createInactiveRascal(), createInactiveRascal()];
+    this.rascalExitTimers = [0, 0];
+    this.helperInterceptedThisWave = false;
     this.pigeon.active = false;
     this.lastSummary = null;
     this.serveCount = 0;
@@ -1497,9 +1687,39 @@ export class GameEngine {
 
     let remaining = dt;
     while (remaining > 0 && this.phase === 'playing') {
-      const step = Math.min(remaining, MAX_SIM_STEP);
-      this.stepSimulation(step);
-      remaining -= step;
+      const realStep = Math.min(remaining, MAX_SIM_STEP);
+      remaining -= realStep;
+
+      // Advance cinematic Bullet-Time timer & cooldown by REAL dt!
+      let timeScale = 1.0;
+      if (this.bulletTime.cooldown > 0) {
+        this.bulletTime.cooldown = Math.max(0, this.bulletTime.cooldown - realStep);
+      }
+      if (this.bulletTime.active) {
+        this.bulletTime.timer = Math.max(0, this.bulletTime.timer - realStep);
+        const progress =
+          this.bulletTime.duration > 0
+            ? 1 - this.bulletTime.timer / this.bulletTime.duration
+            : 1;
+        timeScale = 0.2 + 0.8 * (progress * progress);
+        this.bulletTime.timeScale = Number(timeScale.toFixed(4));
+        this.bulletTime.zoom = Number((1 + 0.055 * Math.sin(progress * Math.PI)).toFixed(4));
+        this.bulletTime.shockwaveProgress = Number(Math.min(1, Math.max(0, progress)).toFixed(4));
+        if (this.bulletTime.timer <= 0) {
+          this.bulletTime.active = false;
+          this.bulletTime.timeScale = 1.0;
+          this.bulletTime.zoom = 1.0;
+          this.bulletTime.shockwaveProgress = 1.0;
+        }
+      } else {
+        this.bulletTime.timeScale = 1.0;
+        this.bulletTime.zoom = 1.0;
+      }
+
+      const simDt = realStep * timeScale;
+      if (simDt > 0) {
+        this.stepSimulation(simDt);
+      }
     }
   }
 
@@ -1559,6 +1779,12 @@ export class GameEngine {
       if (this.boss.grudgeAlertTimer > 0) {
         this.boss.grudgeAlertTimer = Math.max(0, this.boss.grudgeAlertTimer - dt);
       }
+      if (this.boss.phase2BannerTimer > 0) {
+        this.boss.phase2BannerTimer = Math.max(0, this.boss.phase2BannerTimer - dt);
+      }
+      if (this.boss.phase2Timer > 0) {
+        this.boss.phase2Timer = Math.max(0, this.boss.phase2Timer - dt);
+      }
     }
 
     // Crisp hitstop freeze-frame pauses cooking & patience briefly for tactile punch
@@ -1591,7 +1817,10 @@ export class GameEngine {
       this.flashFryCooldown = Math.max(0, this.flashFryCooldown - dt);
     }
 
-    // Update fryers (includes Zero-Burn lock, Auto-Fryer Arm, Ult auto-pull, & Chain Lv.3 auto-pop)
+    // Update Oil Overheat Risk-Reward Gauge & Lockout Timer
+    this.updateOilHeat(dt);
+
+    // Update fryers (includes Oil Lockout pause, Red-Zone 2x burn, Zero-Burn lock, Auto-Fryer Arm, Ult auto-pull, & Chain Lv.3 auto-pop)
     this.updateFryers(dt);
 
     // Update plating pop animations
@@ -1601,11 +1830,15 @@ export class GameEngine {
       }
     }
 
-    // Update Smart Conveyor God-Gear
+    // Update Smart Deficit-Only Conveyor God-Gear
     this.updateSmartConveyor(dt);
 
-    // Update helper king flour refill (supports virtual helper via side_king_turbo!)
-    if (this.getEffectiveHelperLevel() >= 1 && this.flourStock <= 1) {
+    // Update helper king flour refill (frozen during Circuit Breaker blackout!)
+    if (
+      !this.circuitBreaker.active &&
+      this.getEffectiveHelperLevel() >= 1 &&
+      this.flourStock <= 1
+    ) {
       const refillDelay = this.getCardStacks('side_king_turbo') > 0 ? 0.15 : 0.3;
       this.helperFlourTimer += dt;
       if (this.helperFlourTimer >= refillDelay) {
@@ -1625,7 +1858,7 @@ export class GameEngine {
     // Update sausage roller
     this.updateSausages(dt);
 
-    // Update drink dispensers (v3 baseline auto-refill!)
+    // Update drink dispensers (v3/v4 baseline auto-refill!)
     this.updateDrinks(dt);
 
     // Update Golden Time Ultimate auto-season & auto-serve loop (~0.35s cadence)
@@ -1637,16 +1870,16 @@ export class GameEngine {
     // Update Worker Pigeon Squad & Golden Crown Pigeon King
     this.updatePigeonSquad(dt);
 
-    // Update active event, weather, power flicker, and scheduled events
+    // Update active event, Hardcore Circuit Breaker, Inspection Audit, weather, and scheduled events
     this.updateEvents(dt);
 
     // Update wild stealing pigeon
     this.updatePigeon(dt);
 
-    // Update Boss 3 rascal mischief
+    // Update Boss 3 dual rascal mischief
     this.updateRascal(dt);
 
-    // Update customers & spawning
+    // Update customers & dense dynamic spawning
     this.updateCustomers(dt);
 
     if (this.patienceFreezeTimer > 0) {
@@ -1657,6 +1890,99 @@ export class GameEngine {
     if (this.timeRemaining <= 0) {
       this.finishShift();
     }
+  }
+
+  private getOilHeatRateMult(): number {
+    const heatDef = HEAT_LEVELS[this.heat] ?? HEAT_LEVELS[0];
+    const thermoLv = Math.max(0, Math.min(3, this.save.upgrades.thermo_basket));
+    const thermoMult = THERMO_HEAT_MULT[thermoLv];
+    const antiBurnMult = this.activeTacticals.includes('anti_burn_gel') ? 0.5 : 1.0;
+    const infernoCardMult = this.getCardStacks('curse_inferno_vat') > 0 ? 1.35 : 1.0;
+    const infernoContractMult = this.activeContract === 'inferno_rush' ? 1.3 : 1.0;
+    return heatDef.heatRateMult * thermoMult * antiBurnMult * infernoCardMult * infernoContractMult;
+  }
+
+  private applyRawOilHeatDelta(delta: number): void {
+    if (delta <= 0 || this.oilLockTimer > 0) return;
+    this.oilHeat = Math.min(100, this.oilHeat + delta);
+    if (this.oilHeat >= 100 && this.oilLockTimer <= 0) {
+      this.triggerOilOverheatLockout();
+    }
+  }
+
+  private addOilHeat(baseAmount: number): void {
+    if (baseAmount <= 0 || this.oilLockTimer > 0) return;
+    this.applyRawOilHeatDelta(baseAmount * this.getOilHeatRateMult());
+  }
+
+  private triggerOilOverheatLockout(): void {
+    this.oilHeat = 100;
+    this.oilLockTimer = 4.5;
+    this.shakeTimer = Math.max(this.shakeTimer, 0.28);
+    this.shakeIntensity = Math.max(this.shakeIntensity, 5);
+    this.emitAudio({ type: 'oil_overheat' });
+    let emittedSmoke = false;
+    for (const slot of this.fryers) {
+      if (slot.unlocked && slot.food !== null) {
+        this.emitFx({ type: 'burnt_smoke', fryerIndex: slot.id });
+        emittedSmoke = true;
+      }
+    }
+    if (!emittedSmoke) {
+      this.emitFx({ type: 'burnt_smoke', fryerIndex: 0 });
+    }
+    this.emitFx({
+      type: 'floating_text',
+      xNorm: 0.36,
+      yNorm: 0.56,
+      text: '🔥油温爆表锁锅! 点[C]换油!',
+      color: '#ff3b30',
+      big: true,
+    });
+  }
+
+  private updateOilHeat(dt: number): void {
+    if (this.oilLockTimer > 0) {
+      this.oilLockTimer = Math.max(0, this.oilLockTimer - dt);
+      // Gradually vent smoke down to 55 as lockout naturally clears so it doesn't instantly re-lock
+      this.oilHeat = Math.max(55, this.oilHeat - 10 * dt);
+      return;
+    }
+
+    const activeFryers = this.getActiveFryingCount();
+    if (activeFryers === 0) {
+      this.oilHeat = Math.max(0, this.oilHeat - 10 * dt);
+      return;
+    }
+
+    const rateMult = this.getOilHeatRateMult();
+    const heatGain = activeFryers * 2.8 * rateMult;
+    const passiveCool = activeFryers === 1 && this.oilChainTimer <= 0 ? 3.0 : 0;
+    const netDelta = (heatGain - passiveCool) * dt;
+    if (netDelta >= 0) {
+      this.applyRawOilHeatDelta(netDelta);
+    } else {
+      this.oilHeat = Math.max(0, this.oilHeat + netDelta);
+    }
+  }
+
+  private isFryerRascalBlockingArm(): boolean {
+    return this.rascals.some(
+      (r) =>
+        r.active &&
+        r.targetStation === 'fryer' &&
+        (r.phase === 'incoming' || r.phase === 'mischief'),
+    );
+  }
+
+  private isBoss2AutoServeBlocked(): boolean {
+    return Boolean(
+      this.boss &&
+        this.boss.id === 'overtime_workers' &&
+        !this.boss.defeated &&
+        this.boss.phase === 2 &&
+        this.boss.phase2Timer > 0,
+    );
   }
 
   private updateFryers(dt: number): void {
@@ -1678,7 +2004,9 @@ export class GameEngine {
 
     const infernoVatBurn = infernoLv > 0 ? 1.55 : 1.0;
     const infernoContractBurn = this.activeContract === 'inferno_rush' ? 1.3 : 1.0;
-    const burnSlowdown = THERMO_BURN_SLOWDOWN[thermoLv] * infernoVatBurn * infernoContractBurn;
+    const overheatBurnMult = this.oilHeat >= 75 ? 2.0 : 1.0;
+    const burnSlowdown =
+      THERMO_BURN_SLOWDOWN[thermoLv] * infernoVatBurn * infernoContractBurn * overheatBurnMult;
     const isZeroBurn =
       this.ultActiveTimer > 0 || this.activeTacticals.includes('anti_burn_gel');
     const lockPeak = Math.min(0.7, win.perfectEnd - 0.01);
@@ -1690,12 +2018,20 @@ export class GameEngine {
       if (slot.chainFlash && slot.chainFlash > 0) {
         slot.chainFlash = Math.max(0, slot.chainFlash - dt);
       }
+    }
+
+    // Overheat Lockout pauses ALL fryer cooking & auto-pulls until cleared!
+    if (this.oilLockTimer > 0) {
+      return;
+    }
+
+    for (const slot of this.fryers) {
       if (!slot.unlocked || slot.food === null || slot.duration <= 0) {
         continue;
       }
 
       slot.elapsed += dt;
-      const postGoodSlowdown = slot.progress >= 0.86 ? burnSlowdown : 1.0;
+      const postGoodSlowdown = slot.progress >= win.goodEnd ? burnSlowdown : 1.0;
       const rate = (speedMult * postGoodSlowdown) / slot.duration;
 
       if (isZeroBurn) {
@@ -1724,8 +2060,12 @@ export class GameEngine {
       slot.quality = this.classifyFryQuality(slot.progress, win);
     }
 
-    // Auto-pulls: Golden Time Ultimate, Auto-Fryer Arm, and blaze_chain_explosion Lv.3!
-    const armLv = this.save.upgrades.auto_fryer_arm;
+    // Auto-pulls: Golden Time Ultimate, Auto-Fryer Arm (frozen on Circuit Breaker or Fryer Rascal!), and blaze_chain_explosion Lv.3!
+    // Never blocked by full plating tray thanks to Takeout Overflow Auto-Clear!
+    const armLv =
+      this.circuitBreaker.active || this.isFryerRascalBlockingArm()
+        ? 0
+        : this.save.upgrades.auto_fryer_arm;
     const chainLv3AutoPop =
       this.getCardStacks('blaze_chain_explosion') >= 3 &&
       this.oilChainTimer > 0 &&
@@ -1733,20 +2073,22 @@ export class GameEngine {
 
     for (const slot of this.fryers) {
       if (!slot.unlocked || slot.food === null) continue;
+      if (this.oilLockTimer > 0) break;
 
-      if (this.ultActiveTimer > 0 && slot.quality === 'perfect' && this.plating.length < MAX_PLATING) {
+      if (this.ultActiveTimer > 0 && slot.quality === 'perfect') {
         this.pullFryerInternal(slot.id, { autoSource: 'ult' });
-      } else if (armLv >= 1 && slot.quality === 'perfect' && this.plating.length < MAX_PLATING) {
+      } else if (armLv >= 1 && slot.quality === 'perfect') {
         this.autoArmAnimTimer = 0.45;
         this.autoArmTargetFryer = slot.id;
         this.pullFryerInternal(slot.id, { autoSource: 'auto_arm' });
       } else if (armLv >= 2 && slot.quality === 'burnt') {
         this.autoArmAnimTimer = 0.45;
         this.autoArmTargetFryer = slot.id;
-        if (this.getCardStacks('blaze_phoenix_oil') > 0 && this.plating.length < MAX_PLATING) {
+        if (this.getCardStacks('blaze_phoenix_oil') > 0) {
           this.pullFryerInternal(slot.id, { autoSource: 'auto_arm' });
         } else {
           this.clearFryerSlot(slot);
+          this.recordInspectionStrike('burnt', fryerXNorm(slot.id));
           this.emitAudio({ type: 'burnt_trash' });
           this.emitFx({ type: 'burnt_smoke', fryerIndex: slot.id });
           this.emitFx({
@@ -1757,11 +2099,7 @@ export class GameEngine {
             color: '#38e2f2',
           });
         }
-      } else if (
-        chainLv3AutoPop &&
-        slot.quality === 'perfect' &&
-        this.plating.length < MAX_PLATING
-      ) {
+      } else if (chainLv3AutoPop && slot.quality === 'perfect') {
         this.pullFryerInternal(slot.id, { autoSource: 'chain_lv3' });
       }
     }
@@ -1769,17 +2107,18 @@ export class GameEngine {
 
   private updateSmartConveyor(dt: number): void {
     const convLv = this.save.upgrades.smart_conveyor;
-    if (convLv < 1) return;
+    if (convLv < 1 || this.circuitBreaker.active || this.oilLockTimer > 0) return;
 
     this.conveyorAnimPhase = (this.conveyorAnimPhase + dt * (convLv >= 2 ? 3.2 : 1.6)) % 1000;
-    const interval = convLv >= 2 ? 0.7 : 1.8;
+    const interval = convLv >= 2 ? 0.65 : 1.6;
     this.conveyorTimer += dt;
     if (this.conveyorTimer < interval) return;
 
     const emptySlot = this.fryers.find((f) => f.unlocked && f.food === null);
     if (!emptySlot) return;
 
-    const neededFood = this.pickNeededFriedForCustomers();
+    // v4 Deficit-Only Conveyor: ONLY drop food when strict demand[k] - supply[k] > 0!
+    const neededFood = this.pickConveyorDeficitFood();
     if (!neededFood) return;
 
     if (convLv === 1 && this.flourStock <= 0) {
@@ -1823,6 +2162,8 @@ export class GameEngine {
   }
 
   private updateHelperAutoServe(dt: number): void {
+    if (this.circuitBreaker.active || this.isBoss2AutoServeBlocked()) return;
+
     const hasAutoDeliver =
       this.save.upgrades.helper_king >= 3 || this.activeTacticals.includes('temp_delivery_pass');
     if (!hasAutoDeliver) return;
@@ -1871,7 +2212,7 @@ export class GameEngine {
     if (this.pigeonWorkProgress >= 1) {
       this.pigeonWorkProgress -= 1;
       const workerCount = Math.max(1, this.pigeonWorkers);
-      const tip = 15 * workerCount;
+      const tip = 16 * workerCount;
       this.shiftEventBonus += tip;
       this.recomputeEarnings();
 
@@ -1879,9 +2220,9 @@ export class GameEngine {
       if (this.sausages.unlocked && this.sausages.readyCount < this.sausages.maxCount) {
         this.sausages.readyCount += 1;
         droppedSnack = '烤肠';
-      } else if (this.plating.length < MAX_PLATING) {
+      } else {
         const autoS = this.findAutoSeasoningFor('nuggets');
-        this.plating.push({
+        this.pushPlatingItemWithOverflow({
           id: this.nextPlatedId++,
           food: 'nuggets',
           quality: 'perfect',
@@ -1889,8 +2230,6 @@ export class GameEngine {
           bonusFree: true,
           popAnim: 1,
         });
-        this.selectedPlatingIndex = this.plating.length - 1;
-        this.refreshPlatingMatchedFlags();
         droppedSnack = '香酥鸡块';
       }
 
@@ -1903,8 +2242,12 @@ export class GameEngine {
       this.emitChainLink('side_pigeon_bounty', 'pigeon', 0, '#ffe41e', `打工+¥${tip}`);
     }
 
-    // Golden Crown Pigeon King Lv.3 swoop auto-delivery every 3.2s + ¥60 Crown Rain!
-    if (this.getCardStacks('side_pigeon_bounty') >= 3 && this.pigeonKingTier > 0) {
+    // Golden Crown Pigeon King Lv.3 swoop auto-delivery every 3.5s + ¥65 Crown Rain (blocked during Boss 2 Phase-2 grudge aura!)
+    if (
+      !this.isBoss2AutoServeBlocked() &&
+      this.getCardStacks('side_pigeon_bounty') >= 3 &&
+      this.pigeonKingTier > 0
+    ) {
       this.pigeonKingDeliveryTimer -= dt;
       if (this.pigeonKingDeliveryTimer <= 0) {
         const waiting = this.getWaitingCustomersSortedByUrgency();
@@ -1914,9 +2257,10 @@ export class GameEngine {
         });
         if (ready) {
           this.pigeonKingDeliveryTimer = PIGEON_KING_DELIVERY_SEC;
-          this.shiftEventBonus += 60;
+          const swoopBonus = Math.min(ECONOMY_CAPS.maxPigeonRainBonus, 65);
+          this.shiftEventBonus += swoopBonus;
           this.recomputeEarnings();
-          this.pigeonLastActionText = '👑 金冠鸽王俯冲送餐 +¥60!';
+          this.pigeonLastActionText = `👑 金冠鸽王俯冲送餐 +¥${swoopBonus}!`;
           this.pigeonActionFlashTimer = 2.0;
           this.emitFx({
             type: 'coin_shower',
@@ -1928,7 +2272,7 @@ export class GameEngine {
             type: 'floating_text',
             xNorm: customerXNorm(ready.slotIndex),
             yNorm: 0.42,
-            text: '👑 金冠鸽王俯冲送餐! +¥60',
+            text: `👑 金冠鸽王俯冲送餐! +¥${swoopBonus}`,
             color: '#ffe41e',
             big: true,
           });
@@ -1962,8 +2306,8 @@ export class GameEngine {
       this.sausages.cookProgress = 0;
       return;
     }
-    let cookSec =
-      this.save.upgrades.helper_king >= 2 ? SAUSAGE_HELPER_COOK_SEC : SAUSAGE_BASE_COOK_SEC;
+    const helperFast = !this.circuitBreaker.active && this.save.upgrades.helper_king >= 2;
+    let cookSec = helperFast ? SAUSAGE_HELPER_COOK_SEC : SAUSAGE_BASE_COOK_SEC;
     const tycoonLv = this.getCardStacks('side_sausage_tycoon');
     if (tycoonLv >= 2) {
       cookSec /= 3;
@@ -1981,7 +2325,7 @@ export class GameEngine {
   }
 
   private updateDrinks(dt: number): void {
-    const helperFast = this.save.upgrades.helper_king >= 2;
+    const helperFast = !this.circuitBreaker.active && this.save.upgrades.helper_king >= 2;
     let pourSec = helperFast ? DRINK_HELPER_POUR_SEC : DRINK_AUTO_POUR_SEC;
     const icedLv = this.getCardStacks('side_iced_combo');
     if (icedLv > 0) {
@@ -1992,7 +2336,7 @@ export class GameEngine {
       const slot = this.drinks[kind];
       if (!slot.unlocked) continue;
 
-      // v3 Baseline UX: unlocked drinks ALWAYS auto-refill when below maxReady!
+      // v3/v4 Baseline UX: unlocked drinks ALWAYS auto-refill when below maxReady!
       if (!slot.pouring && slot.readyCount < slot.maxReady) {
         slot.pouring = true;
         slot.fillProgress = 0;
@@ -2011,13 +2355,78 @@ export class GameEngine {
   }
 
   private updateEvents(dt: number): void {
-    // Check scheduled events when no other event is currently active
-    if (!this.activeEvent && !this.pigeon.active && this.timeRemaining > 8) {
+    // Check scheduled events when no other major event is currently active
+    if (
+      !this.activeEvent &&
+      !this.pigeon.active &&
+      !this.circuitBreaker.active &&
+      !this.inspection.active &&
+      this.timeRemaining > 8
+    ) {
       for (const sched of this.scheduledEvents) {
         if (!sched.fired && this.shiftElapsed >= sched.triggerAtElapsed) {
           sched.fired = true;
           this.triggerEventInternal(sched.eventId);
           break;
+        }
+      }
+    }
+
+    // Update Hardcore Event 1: Circuit Overload Blackout
+    if (this.circuitBreaker.active) {
+      this.circuitBreaker.flashTimer = Math.max(0, this.circuitBreaker.flashTimer - dt);
+      this.circuitBreaker.remaining = Math.max(0, this.circuitBreaker.remaining - dt);
+      this.powerDim = Math.max(this.powerDim, 0.62);
+      if (this.circuitBreaker.remaining <= 0) {
+        this.circuitBreaker.active = false;
+        this.powerDim = 0;
+        if (this.activeEvent?.id === 'circuit_overload') {
+          this.activeEvent = null;
+        }
+        this.emitAudio({ type: 'breaker_click', restored: true });
+        this.emitFx({
+          type: 'floating_text',
+          xNorm: 0.5,
+          yNorm: 0.32,
+          text: '⚡ 备用电源恢复供电',
+          color: '#ffd166',
+        });
+      }
+    }
+
+    // Update Hardcore Event 2: Midnight Food-Safety Inspection Audit
+    if (this.inspection.active) {
+      this.inspection.remaining = Math.max(0, this.inspection.remaining - dt);
+      if (this.inspection.remaining <= 0) {
+        const passedClean = this.inspection.strikes === 0;
+        this.inspection.active = false;
+        if (this.activeEvent?.id === 'inspection_audit') {
+          this.activeEvent = null;
+        }
+        if (passedClean) {
+          this.shiftEventBonus += 95;
+          this.recomputeEarnings();
+          this.save.reputation += 10;
+          this.shiftRepDelta += 10;
+          this.unlockAchievement('audit_ace');
+          this.emitAudio({ type: 'inspection_pass' });
+          this.emitFx({ type: 'coin_shower', xNorm: 0.5, yNorm: 0.3, count: 18 });
+          this.emitFx({
+            type: 'floating_text',
+            xNorm: 0.5,
+            yNorm: 0.26,
+            text: '🏅 模范夜摊 +¥95',
+            color: '#4be37d',
+            big: true,
+          });
+        } else {
+          this.emitFx({
+            type: 'floating_text',
+            xNorm: 0.5,
+            yNorm: 0.28,
+            text: '🕵️ 食安检查结束（有违章无奖励）',
+            color: '#ffd166',
+          });
         }
       }
     }
@@ -2036,7 +2445,11 @@ export class GameEngine {
     }
 
     // Periodic power flicker under storm_flicker contract
-    if (this.activeContract === 'storm_flicker' && this.activeEvent?.id !== 'power_flicker') {
+    if (
+      this.activeContract === 'storm_flicker' &&
+      this.activeEvent?.id !== 'power_flicker' &&
+      !this.circuitBreaker.active
+    ) {
       this.stormFlickerTimer -= dt;
       if (this.stormFlickerTimer <= 0) {
         this.stormFlickerTimer = 11;
@@ -2052,16 +2465,22 @@ export class GameEngine {
       if (this.activeEvent.id === 'power_flicker') {
         const elapsed = this.activeEvent.duration - this.activeEvent.remaining;
         this.powerDim = 0.32 + 0.5 * Math.abs(Math.sin(elapsed * 8.5));
+      } else if (this.circuitBreaker.active) {
+        this.powerDim = 0.62;
       } else {
         this.powerDim = Math.max(0, this.powerDim - dt * 2.5);
       }
 
       if (this.activeEvent.remaining <= 0) {
-        if (this.activeEvent.id !== 'pigeon_thief' || !this.pigeon.active) {
+        const stillLive =
+          (this.activeEvent.id === 'pigeon_thief' && this.pigeon.active) ||
+          (this.activeEvent.id === 'circuit_overload' && this.circuitBreaker.active) ||
+          (this.activeEvent.id === 'inspection_audit' && this.inspection.active);
+        if (!stillLive) {
           this.activeEvent = null;
         }
       }
-    } else {
+    } else if (!this.circuitBreaker.active) {
       this.powerDim = Math.max(0, this.powerDim - dt * 1.4);
     }
 
@@ -2074,6 +2493,47 @@ export class GameEngine {
       this.rainIntensity = Math.min(targetRain, this.rainIntensity + dt * 1.8);
     } else if (this.rainIntensity > targetRain) {
       this.rainIntensity = Math.max(targetRain, this.rainIntensity - dt * 0.65);
+    }
+  }
+
+  private recordInspectionStrike(kind: 'burnt' | 'lost', xNorm: number): void {
+    if (!this.inspection.active) return;
+
+    const fine = kind === 'burnt' ? 45 : 60;
+    this.inspection.strikes += 1;
+    this.inspection.fineTotal += fine;
+    this.wastePenalty += fine;
+    this.recomputeEarnings();
+    this.emitAudio({ type: 'inspection_fail' });
+    this.emitFx({
+      type: 'floating_text',
+      xNorm,
+      yNorm: 0.34,
+      text:
+        kind === 'burnt'
+          ? `🕵️食安违章(炸糊)! -¥45 (${this.inspection.strikes}/${this.inspection.maxStrikes})`
+          : `🕵️口碑违章(流失)! -¥60 (${this.inspection.strikes}/${this.inspection.maxStrikes})`,
+      color: '#ff3b30',
+      big: true,
+    });
+
+    if (this.inspection.strikes >= this.inspection.maxStrikes) {
+      this.inspection.active = false;
+      this.inspection.remaining = 0;
+      if (this.activeEvent?.id === 'inspection_audit') {
+        this.activeEvent = null;
+      }
+      this.hearts = Math.max(0, this.hearts - 1);
+      this.shakeTimer = Math.max(this.shakeTimer, 0.35);
+      this.shakeIntensity = Math.max(this.shakeIntensity, 6);
+      this.emitFx({
+        type: 'floating_text',
+        xNorm: 0.5,
+        yNorm: 0.24,
+        text: '🚨 食安突击考失败! 扣除 1 ❤️ 招牌心!',
+        color: '#ff3b30',
+        big: true,
+      });
     }
   }
 
@@ -2103,8 +2563,8 @@ export class GameEngine {
         return;
       }
 
-      // Helper King (or side_king_turbo virtual helper) auto-shoos/recruits pigeon
-      if (this.getEffectiveHelperLevel() >= 1) {
+      // Helper King (frozen during Circuit Breaker blackout!) auto-shoos/recruits pigeon
+      if (!this.circuitBreaker.active && this.getEffectiveHelperLevel() >= 1) {
         const helperDelay =
           this.getCardStacks('side_king_turbo') > 0
             ? PIGEON_HELPER_SHOO_TIME * 0.5
@@ -2165,87 +2625,106 @@ export class GameEngine {
   }
 
   private updateRascal(dt: number): void {
-    // Periodic rascal mischief during Boss 3
+    const anyRascalActive = this.rascals[0].active || this.rascals[1].active;
+
+    // Periodic rascal mischief during Boss 3 (Dual simultaneous wave in Phase 2!)
     if (
-      !this.rascal.active &&
+      !anyRascalActive &&
       this.boss?.id === 'rascal_frenzy' &&
       !this.boss.defeated &&
       this.timeRemaining > 6
     ) {
       this.rascalSpawnTimer -= dt;
       if (this.rascalSpawnTimer <= 0) {
-        this.rascalSpawnTimer = 10.5;
-        this.spawnRascalMischief();
-      }
-    }
-
-    if (!this.rascal.active) return;
-
-    if (this.rascal.phase === 'incoming' || this.rascal.phase === 'mischief') {
-      this.rascal.timer += dt;
-      if (this.rascal.timer >= 0.3) {
-        this.rascal.phase = 'mischief';
-      }
-
-      // Boss 3 Legendary side_chaos_tamer auto-intercepts within 0.45s
-      if (
-        this.getCardStacks('side_chaos_tamer') > 0 &&
-        this.rascal.timer >= CHAOS_TAMER_INTERCEPT_TIME
-      ) {
-        this.flickRascalInternal('chaos_tamer');
-        return;
-      }
-
-      // Helper King (or side_king_turbo virtual helper) auto-intercepts
-      if (this.getEffectiveHelperLevel() >= 1) {
-        const helperDelay =
-          this.getCardStacks('side_king_turbo') > 0
-            ? RASCAL_HELPER_FLICK_TIME * 0.5
-            : RASCAL_HELPER_FLICK_TIME;
-        if (this.rascal.timer >= helperDelay) {
-          this.flickRascalInternal('helper');
-          return;
-        }
-      }
-
-      // Unintercepted mischief strikes station!
-      if (this.rascal.timer >= this.rascal.maxTime) {
-        this.rascal.phase = 'struck';
-        this.rascalExitTimer = 0;
-        this.emitAudio({ type: 'error_buzz' });
-
-        if (this.rascal.targetStation === 'flour') {
-          this.flourStock = 0;
-          this.emitFx({
-            type: 'floating_text',
-            xNorm: this.rascal.xNorm,
-            yNorm: this.rascal.yNorm - 0.06,
-            text: '熊孩子打翻了裹粉盆!',
-            color: '#ff5252',
-            big: true,
-          });
+        if (this.boss.phase === 2 && this.boss.phase2Timer > 0) {
+          this.rascalSpawnTimer = 9.0;
+          this.spawnDualRascalWave();
         } else {
-          const slot = this.fryers[this.rascal.targetFryerIndex];
-          if (slot && slot.unlocked && slot.food !== null) {
-            slot.progress = Math.min(1.05, slot.progress + 0.16);
-            slot.quality = this.classifyFryQuality(slot.progress, this.getFryWindow());
-          }
-          this.emitFx({
-            type: 'floating_text',
-            xNorm: this.rascal.xNorm,
-            yNorm: this.rascal.yNorm - 0.06,
-            text: '熊孩子乱按油锅火力!',
-            color: '#ff5252',
-            big: true,
-          });
+          this.rascalSpawnTimer = 10.5;
+          this.spawnRascalMischief();
         }
       }
-      return;
     }
 
-    this.rascalExitTimer += dt;
-    if (this.rascalExitTimer >= 0.65) {
-      this.rascal.active = false;
+    const isPhase2Dual =
+      this.boss?.id === 'rascal_frenzy' && this.boss.phase === 2 && !this.boss.defeated;
+
+    for (let idx = 0; idx < 2; idx++) {
+      const r = this.rascals[idx];
+      if (!r.active) continue;
+
+      if (r.phase === 'incoming' || r.phase === 'mischief') {
+        r.timer += dt;
+        if (r.timer >= 0.3) {
+          r.phase = 'mischief';
+        }
+
+        // Boss 3 Legendary side_chaos_tamer auto-intercepts within 0.45s
+        if (
+          this.getCardStacks('side_chaos_tamer') > 0 &&
+          r.timer >= CHAOS_TAMER_INTERCEPT_TIME
+        ) {
+          this.flickRascalInternal(idx as 0 | 1, 'chaos_tamer');
+          continue;
+        }
+
+        // Helper King auto-intercepts (frozen during Circuit Breaker; limited to 1 rascal per wave in Phase 2!)
+        if (
+          !this.circuitBreaker.active &&
+          this.getEffectiveHelperLevel() >= 1 &&
+          (!isPhase2Dual || !this.helperInterceptedThisWave)
+        ) {
+          const helperDelay =
+            this.getCardStacks('side_king_turbo') > 0
+              ? RASCAL_HELPER_FLICK_TIME * 0.5
+              : RASCAL_HELPER_FLICK_TIME;
+          if (r.timer >= helperDelay) {
+            this.helperInterceptedThisWave = true;
+            this.flickRascalInternal(idx as 0 | 1, 'helper');
+            continue;
+          }
+        }
+
+        // Unintercepted mischief strikes station!
+        if (r.timer >= r.maxTime) {
+          r.phase = 'struck';
+          this.rascalExitTimers[idx] = 0;
+          this.emitAudio({ type: 'error_buzz' });
+
+          if (r.targetStation === 'flour') {
+            this.flourStock = 0;
+            this.emitFx({
+              type: 'floating_text',
+              xNorm: r.xNorm,
+              yNorm: r.yNorm - 0.06,
+              text: '熊孩子打翻了裹粉盆!',
+              color: '#ff5252',
+              big: true,
+            });
+          } else {
+            const slot = this.fryers[r.targetFryerIndex];
+            if (slot && slot.unlocked && slot.food !== null) {
+              slot.progress = Math.min(1.05, slot.progress + 0.16);
+              slot.quality = this.classifyFryQuality(slot.progress, this.getFryWindow());
+            }
+            this.addOilHeat(12);
+            this.emitFx({
+              type: 'floating_text',
+              xNorm: r.xNorm,
+              yNorm: r.yNorm - 0.06,
+              text: '熊孩子乱按油锅火力!',
+              color: '#ff5252',
+              big: true,
+            });
+          }
+        }
+        continue;
+      }
+
+      this.rascalExitTimers[idx] += dt;
+      if (this.rascalExitTimers[idx] >= 0.65) {
+        r.active = false;
+      }
     }
   }
 
@@ -2342,9 +2821,27 @@ export class GameEngine {
         : this.dayConfig.maxConcurrentCustomers;
 
     if (activeCount < maxSlots) {
-      if (this.boss && !this.boss.defeated && activeCount === 0 && this.nextSpawnTimer > 0.7) {
-        this.nextSpawnTimer = 0.7;
+      const isBoss1Phase2Surge =
+        this.boss?.id === 'college_horde' &&
+        !this.boss.defeated &&
+        this.boss.phase === 2 &&
+        this.boss.phase2Timer > 0;
+      const isDenseFlow =
+        this.dayConfig.act >= 2 ||
+        this.activeEvent?.id === 'delivery_rush' ||
+        this.activeContract === 'rider_blitz' ||
+        (this.boss !== null && !this.boss.defeated);
+
+      if (isBoss1Phase2Surge) {
+        this.nextSpawnTimer = Math.min(this.nextSpawnTimer, 0.3);
+      } else if (isDenseFlow) {
+        if (activeCount <= 1) {
+          this.nextSpawnTimer = Math.min(this.nextSpawnTimer, 0.45);
+        } else if (activeCount === 2) {
+          this.nextSpawnTimer = Math.min(this.nextSpawnTimer, this.boss?.phase === 2 ? 0.4 : 1.1);
+        }
       }
+
       this.nextSpawnTimer -= dt;
       if (this.nextSpawnTimer <= 0) {
         this.spawnCustomer({
@@ -2354,18 +2851,22 @@ export class GameEngine {
             this.activeContract === 'boss_overdrive' ||
             this.getCardStacks('flex_rain_gold') >= 2,
         });
-        const minInt = this.dayConfig.spawnIntervalMin;
-        const maxInt = this.dayConfig.spawnIntervalMax;
-        const feverMult = this.feverTimer > 0 || this.ultActiveTimer > 0 ? 0.76 : 1.0;
-        const riderBlitzMult = this.activeContract === 'rider_blitz' ? 1 / 1.22 : 1.0;
-        const overdriveMult = this.activeContract === 'boss_overdrive' ? 0.88 : 1.0;
-        const day1Pacing = this.mode === 'story' && this.day === 1 ? 1.08 : 1.0;
-        this.nextSpawnTimer =
-          (minInt + this.rng() * (maxInt - minInt)) *
-          feverMult *
-          riderBlitzMult *
-          overdriveMult *
-          day1Pacing;
+        if (isBoss1Phase2Surge) {
+          this.nextSpawnTimer = 0.3;
+        } else {
+          const minInt = this.dayConfig.spawnIntervalMin;
+          const maxInt = this.dayConfig.spawnIntervalMax;
+          const feverMult = this.feverTimer > 0 || this.ultActiveTimer > 0 ? 0.76 : 1.0;
+          const riderBlitzMult = this.activeContract === 'rider_blitz' ? 1 / 1.22 : 1.0;
+          const overdriveMult = this.activeContract === 'boss_overdrive' ? 0.88 : 1.0;
+          const day1Pacing = this.mode === 'story' && this.day === 1 ? 1.08 : 1.0;
+          this.nextSpawnTimer =
+            (minInt + this.rng() * (maxInt - minInt)) *
+            feverMult *
+            riderBlitzMult *
+            overdriveMult *
+            day1Pacing;
+        }
       }
     }
   }
@@ -2393,6 +2894,12 @@ export class GameEngine {
       color: '#ff66b2',
       big: true,
     });
+
+    // v4 Instant Stock Re-Match: immediately dust unseasoned plated stock for the swapped flavor!
+    if (this.save.upgrades.auto_seasoner >= 2 || this.getCardStacks('spice_double_dust') >= 2) {
+      this.autoSeasonPlatingForCustomers();
+    }
+    this.refreshPlatingMatchedFlags();
   }
 
   private handleCustomerLost(c: CustomerEntity, slotIndex: number): void {
@@ -2411,6 +2918,9 @@ export class GameEngine {
     const actualLoss = Math.min(this.save.reputation, repLoss);
     this.save.reputation -= actualLoss;
     this.shiftRepDelta -= actualLoss;
+
+    // Food-Safety & Reputation Inspection Audit strike (-¥60 fine, 2 strikes = fail & -1 ❤️!)
+    this.recordInspectionStrike('lost', customerXNorm(slotIndex));
 
     // Cursed Greed Bell penalty: -¥25 per lost customer
     if (this.getCardStacks('curse_greed_bell') > 0) {
@@ -2471,7 +2981,7 @@ export class GameEngine {
     });
   }
 
-  // ==================== Player Actions & v3 Light Controls ====================
+  // ==================== Player Actions & v4 Controls ====================
 
   handleAction(action: HitboxAction): boolean {
     switch (action.type) {
@@ -2483,6 +2993,10 @@ export class GameEngine {
         return this.smartSpaceAction();
       case 'activate_ult':
         return this.activateUltimate();
+      case 'cool_oil':
+        return this.coolOil();
+      case 'repair_breaker':
+        return this.repairBreaker();
       case 'refill_flour':
         return this.refillFlour();
       case 'pull_fryer':
@@ -2504,7 +3018,7 @@ export class GameEngine {
       case 'shoo_pigeon':
         return this.shooPigeon();
       case 'flick_rascal':
-        return this.flickRascal();
+        return this.flickRascal(action.index);
       case 'toggle_mute':
         this.setMuted(!this.save.muted);
         this.emitAudio({ type: 'ui_click' });
@@ -2521,8 +3035,94 @@ export class GameEngine {
     }
   }
 
+  coolOil(): boolean {
+    if (this.phase !== 'playing') return false;
+    if (this.oilHeat <= 5 && this.oilLockTimer <= 0) {
+      this.emitAudio({ type: 'error_buzz' });
+      return false;
+    }
+
+    const wasHotOrLocked = this.oilHeat >= 45 || this.oilLockTimer > 0;
+    this.oilHeat = 0;
+    this.oilLockTimer = 0;
+    this.oilChainMult = 1.0;
+    this.oilChainCount = 0;
+    this.oilChainTimer = 0;
+
+    if (wasHotOrLocked) {
+      this.shiftEventBonus += 18;
+      this.recomputeEarnings();
+    }
+
+    this.emitAudio({ type: 'oil_cool' });
+    this.emitFx({ type: 'oil_cool_mist' });
+    this.emitFx({
+      type: 'floating_text',
+      xNorm: 0.36,
+      yNorm: 0.58,
+      text: wasHotOrLocked ? '🧊换油降火! 护锅奖+¥18' : '🧊换油降火!',
+      color: '#38e2f2',
+      big: wasHotOrLocked,
+    });
+    return true;
+  }
+
+  repairBreaker(): boolean {
+    if (this.phase !== 'playing' || !this.circuitBreaker.active) {
+      this.emitAudio({ type: 'error_buzz' });
+      return false;
+    }
+
+    this.circuitBreaker.clicksDone += 1;
+    this.circuitBreaker.flashTimer = 0.25;
+    const restored = this.circuitBreaker.clicksDone >= this.circuitBreaker.clicksNeeded;
+    this.emitAudio({ type: 'breaker_click', restored });
+
+    if (restored) {
+      this.circuitBreaker.active = false;
+      this.circuitBreaker.remaining = 0;
+      this.powerDim = 0;
+      if (this.activeEvent?.id === 'circuit_overload') {
+        this.activeEvent = null;
+      }
+      this.shiftEventBonus += 45;
+      this.recomputeEarnings();
+      this.emitFx({ type: 'coin_shower', xNorm: 0.5, yNorm: 0.34, count: 14 });
+      this.emitFx({
+        type: 'floating_text',
+        xNorm: 0.5,
+        yNorm: 0.3,
+        text: '⚡电路抢修成功! +¥45',
+        color: '#ffe41e',
+        big: true,
+      });
+    } else {
+      this.emitFx({
+        type: 'floating_text',
+        xNorm: 0.5,
+        yNorm: 0.36,
+        text: `⚡抢修电闸 (${this.circuitBreaker.clicksDone}/${this.circuitBreaker.clicksNeeded})`,
+        color: '#38e2f2',
+      });
+    }
+    return true;
+  }
+
   smartPrepFried(): boolean {
     if (this.phase !== 'playing') return false;
+
+    if (this.oilLockTimer > 0) {
+      this.emitAudio({ type: 'error_buzz' });
+      this.emitFx({
+        type: 'floating_text',
+        xNorm: 0.34,
+        yNorm: 0.62,
+        text: '🔥锁锅中! 按[C]换油!',
+        color: '#ff3b30',
+        big: true,
+      });
+      return false;
+    }
 
     const emptySlot = this.fryers.find((slot) => slot.unlocked && slot.food === null);
     if (!emptySlot) {
@@ -2555,12 +3155,12 @@ export class GameEngine {
   smartSpaceAction(): boolean {
     if (this.phase !== 'playing') return false;
 
-    // 1. Intercept active Rascal mischief
-    if (
-      this.rascal.active &&
-      (this.rascal.phase === 'incoming' || this.rascal.phase === 'mischief')
-    ) {
-      return this.flickRascal();
+    // 1. Intercept active Rascal mischief (supports dual simultaneous Phase-2 rascals!)
+    for (let idx = 0; idx < 2; idx++) {
+      const r = this.rascals[idx];
+      if (r.active && (r.phase === 'incoming' || r.phase === 'mischief')) {
+        return this.flickRascal(idx);
+      }
     }
 
     // 2. Slap / recruit active Pigeon
@@ -2571,8 +3171,7 @@ export class GameEngine {
       return this.shooPigeon();
     }
 
-    // 3. Pull ALL ready fryers in one cascade (perfect first for oil chains, then good/overcooked/burnt)
-    const hasPhoenix = this.getCardStacks('blaze_phoenix_oil') > 0;
+    // 3. Pull ALL ready fryers in one cascade (perfect first for oil chains, never blocked by full tray!)
     const readyOrder = (q: FryerQuality): number => {
       if (q === 'perfect') return 0;
       if (q === 'good') return 1;
@@ -2583,13 +3182,12 @@ export class GameEngine {
     const readyFryers = this.fryers
       .filter((f) => {
         if (!f.unlocked || f.food === null) return false;
-        if (f.quality === 'burnt') {
-          return !hasPhoenix || this.plating.length < MAX_PLATING;
-        }
-        if (f.quality === 'perfect' || f.quality === 'good' || f.quality === 'overcooked') {
-          return this.plating.length < MAX_PLATING;
-        }
-        return false;
+        return (
+          f.quality === 'perfect' ||
+          f.quality === 'good' ||
+          f.quality === 'overcooked' ||
+          f.quality === 'burnt'
+        );
       })
       .sort((a, b) => readyOrder(a.quality) - readyOrder(b.quality));
 
@@ -2597,10 +3195,8 @@ export class GameEngine {
       let pulledAny = false;
       for (const f of readyFryers) {
         if (f.food === null) continue; // may have already been chain-popped!
-        if (f.quality === 'burnt' && !hasPhoenix) {
-          if (this.pullFryer(f.id)) pulledAny = true;
-        } else if (this.plating.length < MAX_PLATING) {
-          if (this.pullFryer(f.id)) pulledAny = true;
+        if (this.pullFryer(f.id)) {
+          pulledAny = true;
         }
       }
       if (pulledAny) return true;
@@ -2633,7 +3229,7 @@ export class GameEngine {
 
     // 5. Drop needed fried item into an empty unlocked fryer!
     const hasEmptyFryer = this.fryers.some((f) => f.unlocked && f.food === null);
-    if (hasEmptyFryer) {
+    if (hasEmptyFryer && this.oilLockTimer <= 0) {
       return this.smartPrepFried();
     }
 
@@ -2660,15 +3256,29 @@ export class GameEngine {
       type: 'floating_text',
       xNorm: 0.5,
       yNorm: 0.22,
-      text: '⚡ 鸡王黄金时刻!! 2×暴击全自动!',
+      text: '⚡ 鸡王黄金时刻!! ×1.8暴击全自动!',
       color: '#ffe41e',
       big: true,
     });
+    this.triggerBulletTime('⚡ 鸡王黄金时刻!!', '×1.8 爆发 · 2.5×零炸糊全自动!', '#ffe41e');
     return true;
   }
 
   prepFried(food: FriedFoodKind): boolean {
     if (this.phase !== 'playing') return false;
+
+    if (this.oilLockTimer > 0) {
+      this.emitAudio({ type: 'error_buzz' });
+      this.emitFx({
+        type: 'floating_text',
+        xNorm: 0.34,
+        yNorm: 0.62,
+        text: '🔥锁锅中! 按[C]换油!',
+        color: '#ff3b30',
+        big: true,
+      });
+      return false;
+    }
 
     const foodDef = FOODS[food];
     if (foodDef.unlockUpgrade && this.save.upgrades[foodDef.unlockUpgrade] < 1) {
@@ -2760,19 +3370,6 @@ export class GameEngine {
 
     if (quality === 'burnt') {
       if (phoenixLv > 0) {
-        if (this.plating.length >= MAX_PLATING) {
-          if (!opts.autoSource) {
-            this.emitAudio({ type: 'error_buzz' });
-            this.emitFx({
-              type: 'floating_text',
-              xNorm: 0.6,
-              yNorm: 0.68,
-              text: '切配台满啦!',
-              color: '#ff7043',
-            });
-          }
-          return false;
-        }
         isPhoenixRebirth = true;
         effectiveQuality = 'perfect';
       } else {
@@ -2793,6 +3390,9 @@ export class GameEngine {
           color: '#ff5252',
         });
 
+        // Food-Safety Inspection Audit strike (-¥45 fine!)
+        this.recordInspectionStrike('burnt', fryerXNorm(index));
+
         // Boss 2: burning food triggers Grudge Contagion (+22 grudge, -5s to waiting customers)
         if (this.boss?.id === 'overtime_workers' && !this.boss.defeated) {
           this.triggerBoss2GrudgeContagion(22);
@@ -2800,19 +3400,6 @@ export class GameEngine {
         return true;
       }
     } else {
-      if (this.plating.length >= MAX_PLATING) {
-        if (!opts.autoSource) {
-          this.emitAudio({ type: 'error_buzz' });
-          this.emitFx({
-            type: 'floating_text',
-            xNorm: 0.6,
-            yNorm: 0.68,
-            text: '切配台满啦!',
-            color: '#ff7043',
-          });
-        }
-        return false;
-      }
       effectiveQuality = quality;
     }
 
@@ -2835,8 +3422,17 @@ export class GameEngine {
       phoenixCrisp: isPhoenixRebirth ? true : undefined,
       popAnim: 1,
     };
-    this.plating.push(plated);
-    this.selectedPlatingIndex = this.plating.length - 1;
+    // v4 Zero-Deadlock: ALWAYS enters plating tray via Takeout Overflow Auto-Clear if tray is full!
+    const platedIdx = this.pushPlatingItemWithOverflow(plated);
+
+    // Oil Heat buildup on pulls
+    if (opts.fromOilChain || opts.autoSource === 'oil_chain') {
+      this.addOilHeat(16);
+    } else if (opts.autoSource === 'auto_arm' || opts.autoSource === 'chain_lv3') {
+      this.addOilHeat(9);
+    } else if (!opts.autoSource && effectiveQuality === 'perfect') {
+      this.addOilHeat(6);
+    }
 
     if (effectiveQuality === 'perfect') {
       if (!opts.autoSource) {
@@ -2866,13 +3462,13 @@ export class GameEngine {
       }
 
       if (isPhoenixRebirth) {
-        const pMult = phoenixLv >= 3 ? 3.8 : phoenixLv === 2 ? 2.8 : 2.0;
+        const pBonusPct = phoenixLv >= 3 ? 180 : phoenixLv === 2 ? 140 : 100;
         this.emitAudio({ type: 'crit_burst' });
         this.emitFx({
           type: 'floating_text',
           xNorm: fryerXNorm(index),
           yNorm: 0.61,
-          text: `黑金涅槃脆排! ×${pMult.toFixed(1)}`,
+          text: `黑金涅槃脆排! +${pBonusPct}%`,
           color: '#ff9f1c',
           big: true,
         });
@@ -2903,7 +3499,7 @@ export class GameEngine {
           this.emitAudio({ type: 'fever_start' });
         }
         if (phoenixLv >= 2) {
-          this.shiftEventBonus += 20;
+          this.shiftEventBonus += 22;
           this.recomputeEarnings();
         }
         if (isPhoenixRebirth) {
@@ -2970,8 +3566,7 @@ export class GameEngine {
           const willPop =
             other.progress >= win.perfectStart &&
             other.quality === 'perfect' &&
-            this.oilChainRecursionDepth < MAX_OIL_CHAIN_RECURSION &&
-            this.plating.length < MAX_PLATING;
+            this.oilChainRecursionDepth < MAX_OIL_CHAIN_RECURSION;
 
           if (willPop) {
             this.advanceOilChainMult(other.id, splashCardId, true);
@@ -2993,7 +3588,7 @@ export class GameEngine {
 
           if (willPop) {
             if (overclockLv >= 3) {
-              this.shiftEventBonus += 28;
+              this.shiftEventBonus += 32;
               this.recomputeEarnings();
               this.emitFx({
                 type: 'coin_shower',
@@ -3005,7 +3600,7 @@ export class GameEngine {
                 type: 'floating_text',
                 xNorm: fryerXNorm(other.id),
                 yNorm: 0.52,
-                text: '🔥金卡爆油泉 +¥28!',
+                text: '🔥金卡爆油泉 +¥32!',
                 color: '#ffe41e',
                 big: true,
               });
@@ -3021,8 +3616,8 @@ export class GameEngine {
               this.oilChainRecursionDepth -= 1;
             }
 
-            // Lv.3 blaze_overclock also auto-drops into an empty fryer on chain pop!
-            if (overclockLv >= 3) {
+            // Lv.3 blaze_overclock also auto-drops into an empty fryer on chain pop (unless locked out)!
+            if (overclockLv >= 3 && this.oilLockTimer <= 0) {
               const emptyAfterPop = this.fryers.find((f) => f.unlocked && f.food === null);
               if (emptyAfterPop) {
                 const autoFood = this.pickNeededFriedForCustomers() ?? 'cutlet';
@@ -3037,9 +3632,9 @@ export class GameEngine {
         }
       }
 
-      // blaze_flash_fry Lv.1/2/3: auto-drop needed fried item into 1 empty fryer (no flour!)
+      // blaze_flash_fry Lv.1/2/3: auto-drop needed fried item into 1 empty fryer (no flour, skipped if oil locked)!
       const flashLv = this.getCardStacks('blaze_flash_fry');
-      if (flashLv > 0 && (flashLv >= 2 || this.flashFryCooldown <= 0)) {
+      if (flashLv > 0 && this.oilLockTimer <= 0 && (flashLv >= 2 || this.flashFryCooldown <= 0)) {
         const freeSlot =
           this.fryers.find((f) => f.unlocked && f.food === null && f.id !== index) ??
           this.fryers.find((f) => f.unlocked && f.food === null);
@@ -3111,12 +3706,12 @@ export class GameEngine {
       this.emitAudio({ type: 'season_shake', seasoning: autoSeasoning });
       this.emitFx({
         type: 'season_dust',
-        platingIndex: this.plating.length - 1,
+        platingIndex: platedIdx,
         color: sDef.color,
       });
       this.emitFx({
         type: 'floating_text',
-        xNorm: platingXNorm(this.plating.length - 1),
+        xNorm: platingXNorm(platedIdx),
         yNorm: 0.68,
         text: `旋风撒${sDef.shortName}!`,
         color: sDef.color,
@@ -3132,7 +3727,7 @@ export class GameEngine {
               it.seasoning = autoSeasoning;
             }
           }
-          target.hookedStacks = Math.min(12, (target.hookedStacks ?? 0) + 1);
+          target.hookedStacks = Math.min(MAX_HOOKED_STACKS, (target.hookedStacks ?? 0) + 1);
           target.aromaFlashTimer = 1.2;
           this.emitAudio({ type: 'aroma_wave' });
           this.emitFx({
@@ -3170,12 +3765,12 @@ export class GameEngine {
     } else if (this.oilChainCount === 2) {
       this.oilChainMult = 2.2;
     } else if (chainExpLv >= 2) {
-      this.oilChainMult = 4.5;
+      this.oilChainMult = 3.8;
     } else {
-      this.oilChainMult = 3.5;
+      this.oilChainMult = 3.2;
     }
 
-    this.oilChainTimer = chainExpLv >= 3 ? 7.0 : 8.5;
+    this.oilChainTimer = chainExpLv >= 3 ? 6.0 : 8.5;
 
     if (isChainPop) {
       this.emitAudio({ type: 'oil_chain_pop', chainCount: this.oilChainCount });
@@ -3190,9 +3785,18 @@ export class GameEngine {
       );
     }
 
-    // blaze_chain_explosion Lv.2+: every 3rd chain sprays +¥55 full-screen coin shower!
+    // 3-Chain Oil Explosion triggers Cinematic Bullet Time!
+    if (this.oilChainCount >= 3) {
+      this.triggerBulletTime(
+        `🔥 三连爆油 · ×${this.oilChainMult.toFixed(1)}!`,
+        '满屏热油连锁大爆!',
+        '#ff9f1c',
+      );
+    }
+
+    // blaze_chain_explosion Lv.2+: every 3rd chain sprays +¥65 full-screen coin shower!
     if (chainExpLv >= 2 && this.oilChainCount % 3 === 0) {
-      this.shiftEventBonus += 55;
+      this.shiftEventBonus += 65;
       this.recomputeEarnings();
       this.emitAudio({ type: 'crit_burst' });
       this.emitFx({ type: 'coin_shower', xNorm: 0.4, yNorm: 0.5, count: 18 });
@@ -3200,7 +3804,7 @@ export class GameEngine {
         type: 'floating_text',
         xNorm: 0.4,
         yNorm: 0.46,
-        text: '💥三连爆油金雨! +¥55',
+        text: '💥三连爆油金雨! +¥65',
         color: '#ffe41e',
         big: true,
       });
@@ -3600,13 +4204,25 @@ export class GameEngine {
     return true;
   }
 
-  flickRascal(): boolean {
+  flickRascal(index?: number): boolean {
     if (this.phase !== 'playing') return false;
-    if (!this.rascal.active) return false;
-    if (this.rascal.phase !== 'incoming' && this.rascal.phase !== 'mischief') {
-      return false;
+    let targetIdx: 0 | 1 | null = null;
+    if (index === 0 || index === 1) {
+      const r = this.rascals[index];
+      if (r.active && (r.phase === 'incoming' || r.phase === 'mischief')) {
+        targetIdx = index;
+      }
+    } else {
+      for (const idx of [0, 1] as const) {
+        const r = this.rascals[idx];
+        if (r.active && (r.phase === 'incoming' || r.phase === 'mischief')) {
+          targetIdx = idx;
+          break;
+        }
+      }
     }
-    this.flickRascalInternal('player');
+    if (targetIdx === null) return false;
+    this.flickRascalInternal(targetIdx, 'player');
     return true;
   }
 
@@ -3669,10 +4285,10 @@ export class GameEngine {
     const delta = Math.floor(amount);
     if (!Number.isFinite(delta)) return;
     if (this.phase === 'playing' || this.phase === 'paused') {
-      this.moneyAtShiftStart += delta;
+      this.moneyAtShiftStart = Math.min(ECONOMY_CAPS.maxMoneyCap, this.moneyAtShiftStart + delta);
       this.recomputeEarnings();
     } else {
-      this.save.money = Math.max(0, this.save.money + delta);
+      this.save.money = Math.min(ECONOMY_CAPS.maxMoneyCap, Math.max(0, this.save.money + delta));
       this.moneyAtShiftStart = this.save.money;
     }
     if (this.runActive) {
@@ -3722,13 +4338,68 @@ export class GameEngine {
     this.emitAudio({ type: 'ult_ready' });
   }
 
+  setDebugOilHeat(h: number): void {
+    if (!Number.isFinite(h)) return;
+    const clamped = Math.max(0, Math.min(100, h));
+    this.oilHeat = clamped;
+    if (clamped >= 100) {
+      this.triggerOilOverheatLockout();
+    } else {
+      this.oilLockTimer = 0;
+    }
+  }
+
+  forceTriggerBulletTime(title?: string, sub?: string): void {
+    if (this.phase !== 'playing') return;
+    this.triggerBulletTime(
+      title ?? '⚡ 满堂爆金 · 超级大爆!',
+      sub ?? '电影级慢动作冲击时刻!',
+      '#ffe41e',
+      true,
+    );
+  }
+
+  forceTriggerBossPhase2(): void {
+    if (this.phase !== 'playing' || !this.boss || this.boss.defeated) return;
+    const halfTarget = Math.ceil(this.boss.target * 0.5);
+    if (this.boss.progress < halfTarget) {
+      this.boss.progress = halfTarget;
+    }
+    this.bulletTime.cooldown = 0;
+    this.enterBossPhase2();
+  }
+
+  forceFillPlatingOverflow(): void {
+    if (this.phase !== 'playing') return;
+    while (this.plating.length < MAX_PLATING) {
+      this.plating.push({
+        id: this.nextPlatedId++,
+        food: 'cutlet',
+        quality: 'good',
+        seasoning: null,
+        popAnim: 0,
+      });
+    }
+    this.pushPlatingItemWithOverflow({
+      id: this.nextPlatedId++,
+      food: 'cutlet',
+      quality: 'perfect',
+      seasoning: null,
+      popAnim: 1,
+    });
+  }
+
   forceRecruitPigeon(): void {
     this.recruitWorkerPigeon();
   }
 
   forceTriggerRascal(): void {
     if (this.phase !== 'playing') return;
-    this.spawnRascalMischief();
+    if (this.boss?.id === 'rascal_frenzy' && this.boss.phase === 2 && !this.boss.defeated) {
+      this.spawnDualRascalWave();
+    } else {
+      this.spawnRascalMischief();
+    }
   }
 
   forceJumpToNight(day: number, contractId?: NightContractId): void {
@@ -3772,7 +4443,91 @@ export class GameEngine {
     return this.settleRunOver(false);
   }
 
-  // ==================== Internal Order Delivery & Chain Economy ====================
+  // ==================== Cinematic Bullet-Time & Zero-Deadlock Plating ====================
+
+  private triggerBulletTime(
+    bannerTitle: string,
+    bannerSub: string,
+    color = '#ffe41e',
+    bypassCooldown = false,
+  ): boolean {
+    if (!bypassCooldown && this.bulletTime.cooldown > 0) {
+      return false;
+    }
+    this.bulletTime = {
+      active: true,
+      timer: 0.45,
+      duration: 0.45,
+      timeScale: 0.2,
+      zoom: 1.0,
+      shockwaveProgress: 0,
+      bannerTitle,
+      bannerSub,
+      color,
+      cooldown: 6.0,
+    };
+    this.emitAudio({ type: 'bullet_time_boom' });
+    this.emitFx({ type: 'coin_shower', xNorm: 0.5, yNorm: 0.36, count: 22 });
+    return true;
+  }
+
+  private pushPlatingItemWithOverflow(item: PlatedItem): number {
+    if (this.plating.length >= MAX_PLATING) {
+      this.refreshPlatingMatchedFlags();
+      const neededFoods = new Set<FoodKind>();
+      const hasBurgerEmp = this.getCardStacks('side_burger_empire') > 0;
+      const canAutoBurger = this.save.upgrades.unlock_burger >= 1 || hasBurgerEmp;
+      for (const c of this.customers) {
+        if (!c || c.leaving || c.satisfied) continue;
+        for (const req of c.items) {
+          if (req.fulfilled) continue;
+          neededFoods.add(req.food);
+          if (req.food === 'burger' && canAutoBurger) {
+            neededFoods.add('cutlet');
+            neededFoods.add('drumstick');
+            if (hasBurgerEmp) neededFoods.add('nuggets');
+          }
+        }
+      }
+
+      // Evict oldest plated item NOT needed by any waiting customer (fallback: oldest unmatched -> index 0)
+      let removeIdx = this.plating.findIndex((p) => !p.matched && !neededFoods.has(p.food));
+      if (removeIdx < 0) {
+        removeIdx = this.plating.findIndex((p) => !p.matched);
+      }
+      if (removeIdx < 0) {
+        removeIdx = 0;
+      }
+
+      const [removed] = this.plating.splice(removeIdx, 1);
+      const payout = Math.max(5, Math.round(FOODS[removed.food].price * 0.5));
+      this.shiftEventBonus += payout;
+      this.takeoutCount += 1;
+      this.recomputeEarnings();
+
+      this.emitAudio({ type: 'takeout_fly' });
+      this.emitFx({
+        type: 'takeout_overflow',
+        platingIndex: removeIdx,
+        payout,
+        foodName: FOODS[removed.food].shortName,
+      });
+      this.emitFx({
+        type: 'floating_text',
+        xNorm: platingXNorm(removeIdx),
+        yNorm: 0.62,
+        text: `🛵顺风外卖 +¥${payout}`,
+        color: '#38e2f2',
+      });
+    }
+
+    this.plating.push(item);
+    this.selectedPlatingIndex = this.plating.length - 1;
+    this.refreshPlatingMatchedFlags();
+    return this.plating.length - 1;
+  }
+
+  // ==================== Internal Order Delivery & v4 Bounded 4-Bucket Economy ====================
 
   private finalizeAfterItemDelivery(
     customer: CustomerEntity,
@@ -3847,14 +4602,14 @@ export class GameEngine {
     // Charge Golden Time Ultimate on serve
     this.addUltCharge(5);
     if (razorLv >= 3 && (isPerfectOrder || metrics.perfectItems > 0)) {
-      this.addUltCharge(16);
+      this.addUltCharge(15);
     }
     if (tyrantLv >= 3 && metrics.hasDevilChili) {
       this.addUltCharge(12);
     }
 
-    // === 🧋 冰火套餐雪崩流: Stack smoke & fresh BEFORE multiplier calculation ===
-    const maxIceFireCap = icedLv >= 3 ? 12 : 8;
+    // === 🧋 冰火套餐雪崩流: Stack smoke & fresh BEFORE multiplier calculation (cap 8 / Lv.3 cap 10) ===
+    const maxIceFireCap = icedLv >= 3 ? 10 : 8;
     let flatBonus = 0;
     let triggerSausageLv3Firework = false;
 
@@ -3870,7 +4625,7 @@ export class GameEngine {
         triggerSausageLv3Firework = true;
       }
       if (sausageLv >= 2 && (sausageLv >= 3 || this.rng() < 0.6)) {
-        flatBonus += 16;
+        flatBonus += 18;
       }
       this.emitChainLink('side_sausage_tycoon', 'customer', slotIndex, '#ff7043', `烟火+${addSmoke}`);
     }
@@ -3888,7 +4643,7 @@ export class GameEngine {
     }
 
     if (burgerEmpLv > 0 && metrics.burgersServed > 0) {
-      flatBonus += (burgerEmpLv >= 2 ? 26 : 16) * metrics.burgersServed;
+      flatBonus += (burgerEmpLv >= 2 ? 30 : 18) * metrics.burgersServed;
       this.smokeStacks = Math.min(maxIceFireCap, this.smokeStacks + 2 * metrics.burgersServed);
       if (burgerEmpLv >= 2) {
         this.freshStacks = Math.min(maxIceFireCap, this.freshStacks + 1);
@@ -3896,22 +4651,26 @@ export class GameEngine {
       this.emitChainLink('side_burger_empire', 'customer', slotIndex, '#ffd166', '汉堡+2烟火');
     }
 
-    // === Quality Multiplier ===
-    let qualityBonus = 1.0;
+    // === v4.0 STRICT 4-BUCKET BOUNDED ECONOMY ===
+    // Bucket 1: baseReward + flatBonus (sane clamped)
+    const baseReward = Math.min(2400, Math.max(1, customer.baseReward));
+
+    // Bucket 2: coreMult (ADDITIVE, hard-capped <= ECONOMY_CAPS.maxCoreMult = 6.0)
+    let qualityAdd = 0;
     if (isPerfectOrder) {
-      qualityBonus =
-        razorLv >= 3 ? 3.4 : razorLv === 2 ? 2.6 : razorLv === 1 ? 2.0 : 1.25;
+      qualityAdd =
+        0.25 + (razorLv >= 3 ? 1.7 : razorLv === 2 ? 1.2 : razorLv === 1 ? 0.75 : 0);
       if (this.starterId === 'classic_flame') {
-        qualityBonus *= 1.15;
+        qualityAdd += 0.15;
       }
       if (this.activeContract === 'vlogger_night') {
-        qualityBonus *= 1.45;
+        qualityAdd += 0.4;
       }
     } else if (metrics.perfectItems > 0 && metrics.overcookedItems === 0) {
-      qualityBonus =
-        razorLv >= 3 ? 2.3 : razorLv === 2 ? 1.85 : razorLv === 1 ? 1.5 : 1.12;
+      qualityAdd =
+        0.12 + (razorLv >= 3 ? 1.1 : razorLv === 2 ? 0.75 : razorLv === 1 ? 0.45 : 0);
     } else if (metrics.overcookedItems > 0) {
-      qualityBonus = 0.85;
+      qualityAdd = -0.15;
     }
 
     if (razorLv > 0 && (isPerfectOrder || metrics.perfectItems > 0)) {
@@ -3921,109 +4680,123 @@ export class GameEngine {
         'customer',
         slotIndex,
         '#ff595e',
-        `×${qualityBonus.toFixed(1)}暴击!`,
+        `+${Math.round(qualityAdd * 100)}%暴击!`,
       );
     }
 
-    // === Combo Multiplier ===
     const comboStep =
-      glassLv >= 3 ? 0.07 : glassLv === 2 ? 0.052 : glassLv === 1 ? 0.04 : 0.02;
+      glassLv >= 3 ? 0.06 : glassLv === 2 ? 0.05 : glassLv === 1 ? 0.04 : 0.02;
     const comboCap =
-      glassLv >= 3 ? 0.77 : glassLv === 2 ? 0.57 : glassLv === 1 ? 0.44 : 0.22;
-    const baseComboBonus = 1 + Math.min(comboCap, (this.combo - 1) * comboStep);
+      glassLv >= 3 ? 0.6 : glassLv === 2 ? 0.5 : glassLv === 1 ? 0.4 : 0.22;
+    const baseComboAdd = Math.min(comboCap, Math.max(0, this.combo - 1) * comboStep);
     const surgePerCombo =
-      comboSurgeLv >= 3 ? 0.18 : comboSurgeLv === 2 ? 0.12 : comboSurgeLv === 1 ? 0.07 : 0;
-    const comboSurgeMult = surgePerCombo > 0 ? 1 + surgePerCombo * this.combo : 1.0;
-    const comboBonus = baseComboBonus * comboSurgeMult;
-
-    // === Active Chain Multipliers ===
-    const oilChainApplied = this.oilChainMult;
-
-    const hookedCount = customer.hookedStacks ?? 0;
-    const perHookedBonus =
-      (contagionLv >= 2 ? 0.45 : 0.3) * (kingFormulaLv >= 3 ? 2 : 1);
-    const hookedMult = hookedCount > 0 ? 1 + hookedCount * perHookedBonus : 1.0;
-
-    const smokeMult = this.smokeStacks > 0 ? 1 + this.smokeStacks * 0.18 : 1.0;
-    const freshMult = this.freshStacks > 0 ? 1 + this.freshStacks * 0.2 : 1.0;
-    const isIceFireMultiply =
-      icedLv >= 2 && this.smokeStacks > 0 && this.freshStacks > 0;
-    const iceFireMult = isIceFireMultiply
-      ? smokeMult * freshMult
-      : 1 + this.smokeStacks * 0.18 + this.freshStacks * 0.2;
+      comboSurgeLv >= 3 ? 0.12 : comboSurgeLv === 2 ? 0.09 : comboSurgeLv === 1 ? 0.06 : 0;
+    const surgeCap =
+      comboSurgeLv >= 3 ? 1.6 : comboSurgeLv === 2 ? 1.3 : comboSurgeLv === 1 ? 0.9 : 0;
+    const comboSurgeAdd =
+      surgePerCombo > 0 ? Math.min(surgeCap, surgePerCombo * this.combo) : 0;
+    const comboAdd = baseComboAdd + comboSurgeAdd;
 
     const neonLv = Math.max(0, Math.min(3, this.save.upgrades.neon_sign));
-    const neonSignBonus = NEON_TIP_BONUS[neonLv];
-    const isRainOrder =
-      customer.isRainCustomer ||
-      this.activeEvent?.id === 'night_rain' ||
-      this.activeContract === 'storm_flicker';
-    const rainTipMult = isRainOrder ? 1.35 : 1.0;
-    const feverBonus = this.feverTimer > 0 ? 1.35 : 1.0;
-    const helperAuraBonus = this.save.upgrades.helper_king >= 2 ? 1.05 : 1.0;
-    const ultMult = this.ultActiveTimer > 0 ? 2.0 : 1.0;
-    const wealthCharmMult = this.activeTacticals.includes('double_wealth_charm') ? 1.5 : 1.0;
-    const spiceCritMult = 1 + 0.15 * (this.priceBoosts.spice_crit_price ?? 0);
+    const neonAdd = NEON_TIP_BONUS[neonLv] - 1;
+    const feverAdd = this.feverTimer > 0 ? 0.35 : 0;
+    const helperAdd = this.save.upgrades.helper_king >= 2 ? 0.05 : 0;
+    const rainAdd =
+      rainGoldLv > 0 && this.isRainGoldActive()
+        ? rainGoldLv >= 3
+          ? 1.25
+          : rainGoldLv === 2
+            ? 0.85
+            : 0.45
+        : 0;
 
-    // Archetype / Curse / Legendary Payout Multipliers
-    let cardMult = 1.0;
+    let relicAdd = 0;
     if (glassLv > 0) {
-      cardMult *= glassLv >= 3 ? 2.8 : glassLv === 2 ? 2.1 : 1.65;
+      relicAdd += glassLv >= 3 ? 1.45 : glassLv === 2 ? 1.05 : 0.65;
     }
     if (infernoLv > 0 && friedOrBurgerTotal > 0) {
-      cardMult *= infernoLv >= 3 ? 3.0 : infernoLv === 2 ? 2.25 : 1.7;
+      relicAdd += infernoLv >= 3 ? 1.6 : infernoLv === 2 ? 1.15 : 0.7;
     }
     if (metrics.phoenixItems > 0) {
-      cardMult *= phoenixLv >= 3 ? 3.8 : phoenixLv === 2 ? 2.8 : 2.0;
+      relicAdd += phoenixLv >= 3 ? 1.8 : phoenixLv === 2 ? 1.4 : 1.0;
     }
-    if (this.contagionCustomerIds.has(customer.id) && hookedCount === 0) {
-      cardMult *= 1.3;
+    if (this.contagionCustomerIds.has(customer.id) && (customer.hookedStacks ?? 0) === 0) {
+      relicAdd += 0.3;
     }
-    if (greedLv >= 3 && this.save.money >= 200) {
-      cardMult *= 1 + Math.floor(this.save.money / 200) * 0.08;
+    if (greedLv >= 3 && this.save.money >= 250) {
+      relicAdd += Math.min(
+        ECONOMY_CAPS.maxGreedInterestBonus,
+        Math.floor(this.save.money / 250) * 0.06,
+      );
     }
     if (midasLv >= 3 && metrics.platedCountAtServe > 0) {
-      cardMult *= Math.pow(1.22, metrics.platedCountAtServe);
+      relicAdd += Math.min(0.8, 0.2 * metrics.platedCountAtServe);
     }
 
-    const baseReward = customer.baseReward;
-    const servicePayout =
-      baseReward *
-      qualityBonus *
-      oilChainApplied *
-      hookedMult *
-      iceFireMult *
-      comboBonus *
-      neonSignBonus *
-      feverBonus *
-      helperAuraBonus *
-      cardMult *
-      spiceCritMult *
-      ultMult *
-      wealthCharmMult;
+    const priceCritAdd = Math.min(
+      ECONOMY_CAPS.maxPriceBoostCritBonus,
+      0.15 * (this.priceBoosts.spice_crit_price ?? 0),
+    );
 
-    // Flat card bonuses
+    const coreMult = Math.max(
+      0.85,
+      Math.min(
+        ECONOMY_CAPS.maxCoreMult,
+        1 +
+          qualityAdd +
+          comboAdd +
+          neonAdd +
+          feverAdd +
+          helperAdd +
+          rainAdd +
+          relicAdd +
+          priceCritAdd,
+      ),
+    );
+
+    // Bucket 3: chainMult (oilChainMult + hookedAdd + iceFireAdd, hard-capped <= ECONOMY_CAPS.maxChainMult = 6.5)
+    const oilChainApplied = this.oilChainMult;
+
+    const hookedCount = Math.min(MAX_HOOKED_STACKS, customer.hookedStacks ?? 0);
+    const perHooked = (contagionLv >= 2 ? 0.32 : 0.25) * (kingFormulaLv >= 3 ? 1.5 : 1.0);
+    const hookedAdd = Math.min(2.4, hookedCount * perHooked);
+
+    const isIceFireSynergy = icedLv >= 2 && this.smokeStacks > 0 && this.freshStacks > 0;
+    const iceFireAdd = Math.min(
+      2.6,
+      this.smokeStacks * 0.16 + this.freshStacks * 0.18 + (isIceFireSynergy ? 0.45 : 0),
+    );
+
+    const chainMult = Math.min(
+      ECONOMY_CAPS.maxChainMult,
+      oilChainApplied + hookedAdd + iceFireAdd,
+    );
+
+    // Bucket 4: burstMult (ult 1.8x * wealthCharm 1.4x, hard-capped <= ECONOMY_CAPS.maxBurstMult = 2.6)
+    const ultMult = this.ultActiveTimer > 0 ? 1.8 : 1.0;
+    const wealthCharmMult = this.activeTacticals.includes('double_wealth_charm') ? 1.4 : 1.0;
+    const burstMult = Math.min(ECONOMY_CAPS.maxBurstMult, ultMult * wealthCharmMult);
+
+    // Combined Bounded Multiplier (hard-capped <= ECONOMY_CAPS.maxTotalMult = 24.0)
+    const totalMult = Math.min(ECONOMY_CAPS.maxTotalMult, coreMult * chainMult * burstMult);
+
+    // Flat card bonuses (additive, clamped sane)
     if (doubleDustLv > 0 && metrics.seasonedItems > 0) {
       const tipRate = doubleDustLv >= 2 ? 0.5 : 0.3;
       flatBonus += Math.round(baseReward * tipRate);
     }
 
-    if (rainGoldLv > 0 && this.isRainGoldActive()) {
-      const rainRate = rainGoldLv >= 3 ? 1.35 : rainGoldLv === 2 ? 0.85 : 0.45;
-      flatBonus += Math.round(baseReward * rainRate);
-    }
-
     if (plumSootheLv > 0 && metrics.hasPlumOrCumin) {
-      flatBonus += plumSootheLv >= 2 ? 15 : 8;
+      flatBonus += plumSootheLv >= 2 ? 18 : 10;
     }
 
     if (kingFormulaLv > 0) {
-      flatBonus += kingFormulaLv >= 3 ? 55 : kingFormulaLv === 2 ? 34 : 18;
+      flatBonus += kingFormulaLv >= 3 ? 65 : kingFormulaLv === 2 ? 40 : 22;
       this.healAllWaitingCustomers(4, customer.id);
     }
 
     if (tyrantLv > 0) {
-      flatBonus += tyrantLv >= 3 ? 65 : tyrantLv === 2 ? 38 : 20;
+      flatBonus += tyrantLv >= 3 ? 68 : tyrantLv === 2 ? 42 : 22;
     }
 
     if (comboSurgeLv > 0 && this.combo >= (comboSurgeLv >= 2 ? 3 : 5)) {
@@ -4040,7 +4813,7 @@ export class GameEngine {
     }
 
     if (midasLv > 0 && metrics.hadMidasTray) {
-      flatBonus += midasLv >= 2 ? 42 : 22;
+      flatBonus += midasLv >= 2 ? 45 : 24;
       this.patienceFreezeTimer = Math.max(this.patienceFreezeTimer, 2.5);
       if (midasLv >= 2) {
         for (const item of this.plating) {
@@ -4051,17 +4824,29 @@ export class GameEngine {
       }
     }
 
+    flatBonus = Math.min(1500, Math.max(0, flatBonus));
+
+    const isRainOrder =
+      customer.isRainCustomer ||
+      this.activeEvent?.id === 'night_rain' ||
+      this.activeContract === 'storm_flicker';
+    const rainTipMult = isRainOrder ? 1.35 : 1.0;
     const baseTip =
       Math.max(0, customer.tipMultiplier - 1.0) * baseReward * 0.16 +
       metrics.seasoningBonusFlat;
-    const rawPayout = servicePayout + baseTip * rainTipMult + flatBonus * wealthCharmMult;
 
-    let orderPayout = Math.round(rawPayout);
+    let orderPayout = Math.min(
+      ECONOMY_CAPS.maxSingleOrderPayout,
+      Math.round(baseReward * totalMult + baseTip * rainTipMult + flatBonus),
+    );
 
     // Picky customer served non-perfect item: halve bonus tip above baseReward & deny viral buff!
     if (metrics.failedRequirePerfect) {
       const tipAboveBase = Math.max(0, orderPayout - baseReward);
-      orderPayout = baseReward + Math.floor(tipAboveBase * 0.5);
+      orderPayout = Math.min(
+        ECONOMY_CAPS.maxSingleOrderPayout,
+        baseReward + Math.floor(tipAboveBase * 0.5),
+      );
     }
 
     // Flat event bonuses
@@ -4084,13 +4869,19 @@ export class GameEngine {
     let orderContractBonus = 0;
     const contractDef = this.activeContract ? NIGHT_CONTRACTS[this.activeContract] : null;
     if (contractDef && contractDef.tipBonus > 0) {
-      orderContractBonus += Math.round(baseReward * contractDef.tipBonus);
+      orderContractBonus += Math.min(250, Math.round(baseReward * contractDef.tipBonus));
     }
     if (this.activeContract === 'chili_fiesta' && metrics.hasDevilChili) {
-      orderContractBonus += 12;
+      orderContractBonus += 14;
     }
     if (this.activeContract === 'king_parade' && customer.items.length >= 2) {
-      orderContractBonus += 22;
+      orderContractBonus += 26;
+    }
+
+    // Enforce single-order grand ceiling <= ECONOMY_CAPS.maxSingleOrderPayout (¥8,888)
+    const extraBonuses = orderEventBonus + orderContractBonus;
+    if (orderPayout + extraBonuses > ECONOMY_CAPS.maxSingleOrderPayout) {
+      orderPayout = Math.max(0, ECONOMY_CAPS.maxSingleOrderPayout - extraBonuses);
     }
 
     const grossPart = Math.min(orderPayout, baseReward);
@@ -4149,33 +4940,22 @@ export class GameEngine {
       perfect: isPerfectOrder,
     });
 
-    // Balatro-style Multiplier Avalanche popup when combined mult >= 1.8 OR total >= 55!
-    const combinedMult = totalDisplayedReward / Math.max(1, baseReward);
-    if (combinedMult >= 1.8 || totalDisplayedReward >= 55) {
+    // Balatro-style Multiplier Avalanche popup when totalMult >= 1.8 OR total >= 55!
+    if (totalMult >= 1.8 || totalDisplayedReward >= 55) {
       const factors: number[] = [];
-      if (oilChainApplied > 1.01) factors.push(Number(oilChainApplied.toFixed(2)));
-      if (isIceFireMultiply) {
-        factors.push(Number(smokeMult.toFixed(2)), Number(freshMult.toFixed(2)));
-      } else if (iceFireMult > 1.01) {
-        factors.push(Number(iceFireMult.toFixed(2)));
-      }
-      if (hookedMult > 1.01) factors.push(Number(hookedMult.toFixed(2)));
-      if (qualityBonus > 1.05) factors.push(Number(qualityBonus.toFixed(2)));
-      if (ultMult > 1.01) factors.push(2.0);
-      if (wealthCharmMult > 1.01) factors.push(1.5);
-      if (cardMult > 1.05) factors.push(Number(cardMult.toFixed(2)));
-      if (spiceCritMult > 1.01) factors.push(Number(spiceCritMult.toFixed(2)));
-      if (comboBonus > 1.1) factors.push(Number(comboBonus.toFixed(2)));
+      if (coreMult > 1.05) factors.push(Number(coreMult.toFixed(2)));
+      if (chainMult > 1.05) factors.push(Number(chainMult.toFixed(2)));
+      if (burstMult > 1.05) factors.push(Number(burstMult.toFixed(2)));
 
       const displayFactors =
-        factors.length > 0 ? factors.slice(0, 4) : [Number(combinedMult.toFixed(2))];
+        factors.length > 0 ? factors.slice(0, 3) : [Number(totalMult.toFixed(2))];
       const tag =
         this.ultActiveTimer > 0
           ? '⚡ 黄金时刻暴击!'
           : oilChainApplied > 1
             ? '🔥 爆油乘区暴击!'
-            : isIceFireMultiply
-              ? '🎆 冰火相乘雪崩!'
+            : isIceFireSynergy
+              ? '🎆 冰火协同雪崩!'
               : hookedCount > 0
                 ? '🌶️ 香气上头暴击!'
                 : this.pigeonKingTier > 0
@@ -4191,6 +4971,15 @@ export class GameEngine {
         total: totalDisplayedReward,
         tag,
       });
+    }
+
+    // Single-Order Mega Burst triggers Cinematic Bullet Time (totalMult >= 5.0 || orderPayout >= 380)!
+    if (totalMult >= 5.0 || orderPayout >= 380) {
+      this.triggerBulletTime(
+        `⚡ 满堂爆金 · ×${totalMult.toFixed(1)}!`,
+        `+¥${totalDisplayedReward} 超级大爆!`,
+        '#ffe41e',
+      );
     }
 
     if (metrics.failedRequirePerfect) {
@@ -4241,9 +5030,9 @@ export class GameEngine {
       });
     }
 
-    // === flex_combo_surge Lv.3: Every 5th combo explodes +¥45 firework! ===
+    // === flex_combo_surge Lv.3: Every 5th combo explodes +¥50 firework! ===
     if (comboSurgeLv >= 3 && this.combo > 0 && this.combo % 5 === 0) {
-      this.shiftEventBonus += 45;
+      this.shiftEventBonus += 50;
       this.recomputeEarnings();
       this.emitFx({ type: 'firework_burst', xNorm: 0.5, yNorm: 0.24, color: '#ffe41e' });
       this.emitFx({ type: 'coin_shower', xNorm: 0.5, yNorm: 0.34, count: 14 });
@@ -4251,19 +5040,21 @@ export class GameEngine {
         type: 'floating_text',
         xNorm: 0.5,
         yNorm: 0.26,
-        text: `🎯 ${this.combo}连击礼花! +¥45`,
+        text: `🎯 ${this.combo}连击礼花! +¥50`,
         color: '#ffe41e',
         big: true,
       });
       this.emitChainLink('flex_combo_surge', 'customer', slotIndex, '#ffe41e', '连击礼花!');
     }
 
-    // === 🕊️ Golden Crown Pigeon King Coin Rain on EVERY serve! ===
+    // === 🕊️ Golden Crown Pigeon King Coin Rain on EVERY serve (hard-capped at ¥260)! ===
     if (this.pigeonKingTier > 0) {
       const bountyLv = this.getCardStacks('side_pigeon_bounty');
-      const rainBase = bountyLv >= 2 ? 28 : 25;
+      const rainBase = bountyLv >= 2 ? 32 : 25;
       const dualKingMult = this.getCardStacks('side_king_turbo') >= 3 ? 2 : 1;
-      const rain = (rainBase * this.pigeonKingTier + this.kingRainExtraBonus) * dualKingMult;
+      const rawRain =
+        (rainBase * Math.min(6, this.pigeonKingTier) + this.kingRainExtraBonus) * dualKingMult;
+      const rain = Math.min(ECONOMY_CAPS.maxPigeonRainBonus, rawRain);
       this.shiftEventBonus += rain;
       this.recomputeEarnings();
       this.pigeonLastActionText = `👑 鸽王金币雨 +¥${rain}!`;
@@ -4285,7 +5076,7 @@ export class GameEngine {
       this.emitChainLink('side_pigeon_bounty', 'customer', slotIndex, '#ffe41e', `金币雨+¥${rain}`);
     }
 
-    // === 🌶️ spice_plum_soothe: Heal + hookedStacks (+ DOUBLE at Lv.3!) ===
+    // === 🌶️ spice_plum_soothe: Heal + hookedStacks (+ DOUBLE at Lv.3, cap 8!) ===
     if (plumSootheLv > 0 && metrics.hasPlumOrCumin) {
       const healSec = plumSootheLv >= 2 ? 12 : 8;
       this.healAllWaitingCustomers(healSec, customer.id);
@@ -4295,10 +5086,13 @@ export class GameEngine {
       for (const other of this.customers) {
         if (!other || other.leaving || other.satisfied || other.id === customer.id) continue;
         if (plumSootheLv >= 3) {
-          other.hookedStacks = Math.min(12, Math.max(1, other.hookedStacks ?? 0) * 2);
+          other.hookedStacks = Math.min(
+            MAX_HOOKED_STACKS,
+            Math.max(1, other.hookedStacks ?? 0) * 2,
+          );
         } else {
           const add = plumSootheLv >= 2 ? 2 : 1;
-          other.hookedStacks = Math.min(12, (other.hookedStacks ?? 0) + add);
+          other.hookedStacks = Math.min(MAX_HOOKED_STACKS, (other.hookedStacks ?? 0) + add);
         }
         other.aromaFlashTimer = 1.2;
       }
@@ -4327,7 +5121,7 @@ export class GameEngine {
       this.triggerSpiceDevilFever(slotIndex, customer.id, spawnFlavor, devilFeverLv);
     }
 
-    // === 🎆 冰火套餐雪崩流: Fireworks Avalanche Detonation ===
+    // === 🎆 冰火套餐雪崩流: Fireworks Avalanche Detonation (capped <= ¥2,400!) ===
     let shouldFirework = false;
     let keepStacksRatio: number | undefined;
     if (expressLv > 0) {
@@ -4350,14 +5144,10 @@ export class GameEngine {
     }
 
     if (shouldFirework) {
-      const activeChainMult = Math.max(
-        1.2,
-        iceFireMult * oilChainApplied * hookedMult * (this.ultActiveTimer > 0 ? 2 : 1),
-      );
-      this.triggerFireworkAvalanche(slotIndex, baseReward, activeChainMult, keepStacksRatio);
+      this.triggerFireworkAvalanche(slotIndex, baseReward, chainMult, keepStacksRatio);
     }
 
-    // === Boss Night Progress & Signature Mechanics ===
+    // === Boss Night Progress, 50% Phase-2 Enrage & Signature Mechanics ===
     if (this.boss && !this.boss.defeated) {
       this.handleBossOrderCompleted(customer, slotIndex, metrics, isPerfectOrder);
     }
@@ -4397,7 +5187,7 @@ export class GameEngine {
           req.seasoning = flavor;
         }
       }
-      target.hookedStacks = Math.min(12, (target.hookedStacks ?? 0) + addStacks);
+      target.hookedStacks = Math.min(MAX_HOOKED_STACKS, (target.hookedStacks ?? 0) + addStacks);
       target.aromaFlashTimer = 1.4;
       if (contagionLv >= 2) {
         target.patience = Math.min(target.maxPatience, target.patience + 5);
@@ -4447,7 +5237,7 @@ export class GameEngine {
   ): void {
     this.devilChiliOrderCount += 1;
     if (devilFeverLv >= 2) {
-      this.shiftEventBonus += 14;
+      this.shiftEventBonus += 16;
       this.recomputeEarnings();
     }
     if (this.devilChiliOrderCount % 2 === 0) {
@@ -4515,26 +5305,22 @@ export class GameEngine {
       }
     }
 
-    // Otherwise spawn free seasoned nuggets onto plating tray!
-    if (this.plating.length < MAX_PLATING) {
-      this.plating.push({
-        id: this.nextPlatedId++,
-        food: 'nuggets',
-        quality: devilFeverLv >= 2 ? 'perfect' : 'good',
-        seasoning: flavor,
-        bonusFree: true,
-        popAnim: 1,
-      });
-      this.selectedPlatingIndex = this.plating.length - 1;
-      this.refreshPlatingMatchedFlags();
-      this.emitFx({
-        type: 'floating_text',
-        xNorm: platingXNorm(this.plating.length - 1),
-        yNorm: 0.64,
-        text: `免费${SEASONINGS[flavor].shortName}鸡块!`,
-        color: SEASONINGS[flavor].color,
-      });
-    }
+    // Otherwise spawn free seasoned nuggets onto plating tray (using Takeout Overflow if full!)
+    const platedIdx = this.pushPlatingItemWithOverflow({
+      id: this.nextPlatedId++,
+      food: 'nuggets',
+      quality: devilFeverLv >= 2 ? 'perfect' : 'good',
+      seasoning: flavor,
+      bonusFree: true,
+      popAnim: 1,
+    });
+    this.emitFx({
+      type: 'floating_text',
+      xNorm: platingXNorm(platedIdx),
+      yNorm: 0.64,
+      text: `免费${SEASONINGS[flavor].shortName}鸡块!`,
+      color: SEASONINGS[flavor].color,
+    });
   }
 
   private triggerFireworkAvalanche(
@@ -4544,15 +5330,26 @@ export class GameEngine {
     keepStacksRatio?: number,
   ): void {
     const expressLv = Math.max(1, this.getCardStacks('flex_express_bag'));
-    const comboFactor = Math.max(1.2, Number((1 + this.combo * 0.12).toFixed(2)));
-    const chainFactor = Math.max(1.2, Number(activeChainMult.toFixed(2)));
-    const lvFactor = 1 + (expressLv - 1) * 0.35;
-    const priceCritMult = 1 + 0.15 * (this.priceBoosts.spice_crit_price ?? 0);
-    const wealthMult = this.activeTacticals.includes('double_wealth_charm') ? 1.5 : 1.0;
+    const comboFactor = Math.min(3.0, Math.max(1.2, Number((1 + this.combo * 0.1).toFixed(2))));
+    const chainFactor = Math.min(
+      ECONOMY_CAPS.maxChainMult,
+      Math.max(1.2, Number(activeChainMult.toFixed(2))),
+    );
+    const lvFactor = 1 + (expressLv - 1) * 0.3;
+    const priceCritAdd = Math.min(
+      ECONOMY_CAPS.maxPriceBoostCritBonus,
+      0.15 * (this.priceBoosts.spice_crit_price ?? 0),
+    );
+    const wealthMult = this.activeTacticals.includes('double_wealth_charm') ? 1.4 : 1.0;
 
-    const baseFire = Math.max(18, Math.round(baseOrderReward * 0.55));
-    const fireworkBonus = Math.round(
-      baseFire * comboFactor * chainFactor * lvFactor * priceCritMult * wealthMult,
+    const baseFire = Math.min(260, Math.max(18, Math.round(baseOrderReward * 0.5)));
+    const combinedFactor = Math.min(
+      14.0,
+      comboFactor * chainFactor * lvFactor * wealthMult * (1 + priceCritAdd * 0.5),
+    );
+    const fireworkBonus = Math.min(
+      ECONOMY_CAPS.maxFireworkBonus,
+      Math.round(baseFire * combinedFactor),
     );
 
     this.shiftEventBonus += fireworkBonus;
@@ -4582,9 +5379,9 @@ export class GameEngine {
           : 'side_sausage_tycoon';
     this.emitChainLink(triggerCard, 'customer', slotIndex, '#ff4e88', `烟花+¥${fireworkBonus}!`);
 
-    // side_iced_combo Lv.3: +22% ult charge on fireworks!
+    // side_iced_combo Lv.3: +20% ult charge on fireworks!
     if (this.getCardStacks('side_iced_combo') >= 3) {
-      this.addUltCharge(22);
+      this.addUltCharge(20);
     }
 
     // Retain or cascade stacks
@@ -4595,7 +5392,7 @@ export class GameEngine {
 
     // flex_express_bag Lv.3: secondary free sausage+drink cheer adds +1 smoke & +1 fresh & heals +4s!
     if (this.getCardStacks('flex_express_bag') >= 3) {
-      const cap = this.getCardStacks('side_iced_combo') >= 3 ? 12 : 8;
+      const cap = this.getCardStacks('side_iced_combo') >= 3 ? 10 : 8;
       this.smokeStacks = Math.min(cap, this.smokeStacks + 1);
       this.freshStacks = Math.min(cap, this.freshStacks + 1);
       this.healAllWaitingCustomers(4);
@@ -4620,7 +5417,7 @@ export class GameEngine {
         if (this.boss.dormChain >= 3) {
           this.boss.dormChain = 0;
           this.boss.dormPartyFlash = 2.5;
-          this.boss.progress = Math.min(this.boss.target, this.boss.progress + 2.5);
+          this.boss.progress = Math.min(this.boss.target, this.boss.progress + 3.0);
           this.shiftEventBonus += 55;
           this.recomputeEarnings();
           this.healAllWaitingCustomers(8, customer.id);
@@ -4631,12 +5428,13 @@ export class GameEngine {
             type: 'floating_text',
             xNorm: 0.5,
             yNorm: 0.25,
-            text: '宿舍团建狂欢! +¥55 暴击进度!',
+            text: '宿舍团建狂欢! +¥55 进度+3!',
             color: '#38e2f2',
             big: true,
           });
         }
       }
+      this.checkBossPhase2Trigger();
       this.checkBossVictory();
       return;
     }
@@ -4654,7 +5452,8 @@ export class GameEngine {
         this.healAllWaitingCustomers(6, customer.id);
         this.shiftTipIncome += 28;
         this.recomputeEarnings();
-        this.boss.progress = Math.min(this.boss.target, this.boss.progress + 2.0);
+        const progGain = hasPerfect && hasDrink ? 2.5 : 2.0;
+        this.boss.progress = Math.min(this.boss.target, this.boss.progress + progGain);
         this.emitAudio({ type: 'heal_chime' });
         this.emitAudio({ type: 'boss_progress' });
         this.emitFx({ type: 'heal_wave', xNorm: customerXNorm(slotIndex), yNorm: 0.4 });
@@ -4667,9 +5466,11 @@ export class GameEngine {
           big: true,
         });
       } else {
-        this.boss.progress = Math.min(this.boss.target, this.boss.progress + 1.0);
+        const baseProg = customer.items.length >= 2 ? 1.5 : 1.0;
+        this.boss.progress = Math.min(this.boss.target, this.boss.progress + baseProg);
         this.emitAudio({ type: 'boss_progress' });
       }
+      this.checkBossPhase2Trigger();
       this.checkBossVictory();
       return;
     }
@@ -4678,7 +5479,40 @@ export class GameEngine {
       const prog = customer.items.length >= 2 ? 1.5 : 1.0;
       this.boss.progress = Math.min(this.boss.target, this.boss.progress + prog);
       this.emitAudio({ type: 'boss_progress' });
+      this.checkBossPhase2Trigger();
       this.checkBossVictory();
+    }
+  }
+
+  private checkBossPhase2Trigger(): void {
+    if (!this.boss || this.boss.defeated || this.boss.phase !== 1) return;
+    if (this.boss.progress >= Math.ceil(this.boss.target * 0.5)) {
+      this.enterBossPhase2();
+    }
+  }
+
+  private enterBossPhase2(): void {
+    if (!this.boss || this.boss.defeated || this.boss.phase === 2) return;
+    this.boss.phase = 2;
+    this.boss.phase2BannerTimer = 3.0;
+    this.shakeTimer = Math.max(this.shakeTimer, 0.35);
+    this.shakeIntensity = Math.max(this.shakeIntensity, 6);
+    this.emitAudio({ type: 'boss_phase2' });
+    this.triggerBulletTime(
+      '⚡ Boss 二阶段狂暴!',
+      this.boss.phase2Title,
+      BOSS_DEFINITIONS[this.boss.id].color,
+    );
+
+    if (this.boss.id === 'college_horde') {
+      this.boss.phase2Timer = 20.0;
+      this.nextSpawnTimer = Math.min(this.nextSpawnTimer, 0.25);
+    } else if (this.boss.id === 'overtime_workers') {
+      this.boss.phase2Timer = 16.0;
+    } else if (this.boss.id === 'rascal_frenzy') {
+      this.boss.phase2Timer = 25.0;
+      this.rascalSpawnTimer = 9.0;
+      this.spawnDualRascalWave();
     }
   }
 
@@ -4688,11 +5522,14 @@ export class GameEngine {
 
     this.boss.progress = this.boss.target;
     this.boss.defeated = true;
-    this.rascal.active = false;
+    this.boss.phase2Timer = 0;
+    this.rascals[0].active = false;
+    this.rascals[1].active = false;
     this.shiftEventBonus += 60;
     this.recomputeEarnings();
 
     this.emitAudio({ type: 'boss_clear' });
+    this.triggerBulletTime('🏆 Boss 击破!!', `${this.boss.name} 彻底败退!`, '#ffe41e');
     this.emitFx({ type: 'coin_shower', xNorm: 0.5, yNorm: 0.36, count: 24 });
     this.emitFx({
       type: 'floating_text',
@@ -4729,20 +5566,29 @@ export class GameEngine {
   }
 
   private recomputeEarnings(): void {
-    this.shiftEarnings = Math.max(
-      0,
+    const rawShift =
       this.shiftGrossIncome +
-        this.shiftTipIncome +
-        this.shiftEventBonus +
-        this.shiftContractBonus -
-        this.wastePenalty,
-    );
-    this.save.money = Math.max(0, this.moneyAtShiftStart + this.shiftEarnings);
+      this.shiftTipIncome +
+      this.shiftEventBonus +
+      this.shiftContractBonus -
+      this.wastePenalty;
+    this.shiftEarnings = Number.isFinite(rawShift)
+      ? Math.min(ECONOMY_CAPS.maxMoneyCap, Math.max(0, Math.round(rawShift)))
+      : ECONOMY_CAPS.maxMoneyCap;
+    const rawMoney = this.moneyAtShiftStart + this.shiftEarnings;
+    this.save.money = Number.isFinite(rawMoney)
+      ? Math.min(ECONOMY_CAPS.maxMoneyCap, Math.max(0, Math.round(rawMoney)))
+      : ECONOMY_CAPS.maxMoneyCap;
   }
 
   // ==================== Events, Pigeon Recruitment & Rascal ====================
 
   private planShiftEvents(): ScheduledEvent[] {
+    const hasAutomation =
+      this.save.upgrades.auto_fryer_arm >= 1 ||
+      this.save.upgrades.smart_conveyor >= 1 ||
+      this.save.upgrades.helper_king >= 2;
+
     if (this.activeContract === 'pigeon_revenge') {
       return [
         { triggerAtElapsed: this.shiftDuration * 0.22, eventId: 'pigeon_thief', fired: false },
@@ -4753,8 +5599,19 @@ export class GameEngine {
 
     if (this.activeContract === 'storm_flicker') {
       return [
-        { triggerAtElapsed: this.shiftDuration * 0.28, eventId: 'power_flicker', fired: false },
+        {
+          triggerAtElapsed: this.shiftDuration * 0.28,
+          eventId: hasAutomation ? 'circuit_overload' : 'power_flicker',
+          fired: false,
+        },
         { triggerAtElapsed: this.shiftDuration * 0.65, eventId: 'power_flicker', fired: false },
+      ];
+    }
+
+    if (this.activeContract === 'vlogger_night' && this.day >= 3) {
+      return [
+        { triggerAtElapsed: this.shiftDuration * 0.28, eventId: 'vlogger_spotlight', fired: false },
+        { triggerAtElapsed: this.shiftDuration * 0.62, eventId: 'inspection_audit', fired: false },
       ];
     }
 
@@ -4778,9 +5635,15 @@ export class GameEngine {
       second = this.pickRandom(pool.filter((e) => e !== first));
     } else if (this.mode === 'story' && this.day === 3) {
       first = 'night_rain';
-      second = 'delivery_rush';
+      second = this.heat >= 1 && this.rng() < 0.45 ? 'inspection_audit' : 'delivery_rush';
     } else if (this.boss !== null) {
       const pool: RandomEventId[] = ['pigeon_thief', 'night_rain', 'patrol_uncle'];
+      if (hasAutomation && this.day >= 5) {
+        pool.push('circuit_overload');
+      }
+      if (this.heat >= 1) {
+        pool.push('inspection_audit');
+      }
       first = this.pickRandom(pool);
       second = this.pickRandom(pool.filter((e) => e !== first));
     } else {
@@ -4792,6 +5655,15 @@ export class GameEngine {
         'power_flicker',
         'patrol_uncle',
       ];
+      if (this.day >= 3) {
+        all.push('inspection_audit');
+        if (this.heat >= 1) {
+          all.push('inspection_audit');
+        }
+      }
+      if (hasAutomation && this.day >= 5) {
+        all.push('circuit_overload', 'circuit_overload');
+      }
       first = this.pickRandom(all);
       second = this.pickRandom(all.filter((e) => e !== first));
     }
@@ -4924,6 +5796,51 @@ export class GameEngine {
         }
         break;
       }
+
+      case 'circuit_overload': {
+        this.circuitBreaker = {
+          active: true,
+          remaining: 8.0,
+          duration: 8.0,
+          clicksDone: 0,
+          clicksNeeded: 4,
+          flashTimer: 0.35,
+        };
+        this.powerDim = 0.62;
+        this.activeEvent = {
+          id: 'circuit_overload',
+          name: '⚡ 电路过载跳闸!',
+          subtitle: '自动化全部停摆! 狂点电闸或按 [V] 抢修 4 次 (+¥45)!',
+          remaining: 8.0,
+          duration: 8.0,
+          bannerTimer: 3.0,
+        };
+        this.shakeTimer = Math.max(this.shakeTimer, 0.25);
+        this.shakeIntensity = Math.max(this.shakeIntensity, 5);
+        this.emitAudio({ type: 'breaker_trip' });
+        break;
+      }
+
+      case 'inspection_audit': {
+        this.inspection = {
+          active: true,
+          remaining: 15.0,
+          duration: 15.0,
+          strikes: 0,
+          maxStrikes: 2,
+          fineTotal: 0,
+        };
+        this.activeEvent = {
+          id: 'inspection_audit',
+          name: '🕵️ 深夜食安突击考!',
+          subtitle: '15秒内零炸糊、零流失顾客 → 模范夜摊 +¥95 +10口碑!',
+          remaining: 15.0,
+          duration: 15.0,
+          bannerTimer: 3.2,
+        };
+        this.emitAudio({ type: 'inspection_start' });
+        break;
+      }
     }
   }
 
@@ -4937,10 +5854,10 @@ export class GameEngine {
     } else if (hasBountyCard) {
       bounty = 45;
     } else if (isRevengeContract) {
-      bounty = 38;
+      bounty = 42;
     }
     if (source === 'chaos_tamer') {
-      bounty = Math.max(bounty, chaosLv >= 2 ? 65 : 38);
+      bounty = Math.max(bounty, chaosLv >= 2 ? 72 : 42);
     }
     return bounty;
   }
@@ -5031,7 +5948,7 @@ export class GameEngine {
       this.recruitWorkerPigeon();
     }
 
-    // side_pigeon_bounty: +2 combo + free perfect nuggets on tray!
+    // side_pigeon_bounty: +2 combo + free perfect nuggets on tray (via Takeout Overflow if full!)
     if (bountyLv > 0) {
       this.combo += 2;
       if (this.combo > this.maxCombo) {
@@ -5039,22 +5956,18 @@ export class GameEngine {
       }
       if (this.combo >= 5) this.unlockAchievement('combo_5');
       if (this.combo >= 10) this.unlockAchievement('combo_10');
-      if (this.plating.length < MAX_PLATING) {
-        const autoS =
-          this.save.upgrades.auto_seasoner >= 2 || this.getCardStacks('spice_double_dust') >= 2
-            ? this.findAutoSeasoningFor('nuggets')
-            : null;
-        this.plating.push({
-          id: this.nextPlatedId++,
-          food: 'nuggets',
-          quality: 'perfect',
-          seasoning: autoS,
-          bonusFree: true,
-          popAnim: 1,
-        });
-        this.selectedPlatingIndex = this.plating.length - 1;
-        this.refreshPlatingMatchedFlags();
-      }
+      const autoS =
+        this.save.upgrades.auto_seasoner >= 2 || this.getCardStacks('spice_double_dust') >= 2
+          ? this.findAutoSeasoningFor('nuggets')
+          : null;
+      this.pushPlatingItemWithOverflow({
+        id: this.nextPlatedId++,
+        food: 'nuggets',
+        quality: 'perfect',
+        seasoning: autoS,
+        bonusFree: true,
+        popAnim: 1,
+      });
     }
 
     this.emitAudio({ type: 'pigeon_shoo' });
@@ -5094,8 +6007,9 @@ export class GameEngine {
         this.emitFx({ type: 'coin_shower', xNorm: 0.5, yNorm: 0.34, count: 16 });
       }
       if (this.boss && !this.boss.defeated) {
-        this.boss.progress = Math.min(this.boss.target, this.boss.progress + 1.2);
+        this.boss.progress = Math.min(this.boss.target, this.boss.progress + 1.5);
         this.emitAudio({ type: 'boss_progress' });
+        this.checkBossPhase2Trigger();
         this.checkBossVictory();
       }
     }
@@ -5109,7 +6023,7 @@ export class GameEngine {
       activeFryers.length > 0 && this.rng() < 0.5 ? this.pickRandom(activeFryers) : null;
 
     if (targetFryer) {
-      this.rascal = {
+      this.rascals[0] = {
         active: true,
         phase: 'incoming',
         targetStation: 'fryer',
@@ -5121,7 +6035,7 @@ export class GameEngine {
         taunt: '嘻嘻！我乱按油锅开关！',
       };
     } else {
-      this.rascal = {
+      this.rascals[0] = {
         active: true,
         phase: 'incoming',
         targetStation: 'flour',
@@ -5133,25 +6047,70 @@ export class GameEngine {
         taunt: '嘻嘻！我要拍你面粉盆！',
       };
     }
-    this.rascalExitTimer = 0;
+    this.rascals[1] = createInactiveRascal();
+    this.rascalExitTimers = [0, 0];
+    this.helperInterceptedThisWave = false;
     this.emitAudio({ type: 'rascal_swap' });
   }
 
-  private flickRascalInternal(source: 'player' | 'helper' | 'chaos_tamer'): void {
-    this.rascal.phase = 'flicked';
-    this.rascalExitTimer = 0;
+  private spawnDualRascalWave(): void {
+    const activeFryers = this.fryers.filter(
+      (f) => f.unlocked && f.food !== null && f.quality !== 'burnt',
+    );
+    const unlockedFryers = this.fryers.filter((f) => f.unlocked);
+    const targetFryer =
+      activeFryers.length > 0
+        ? this.pickRandom(activeFryers)
+        : unlockedFryers[0] ?? this.fryers[0];
+    const targetFryerId = targetFryer ? targetFryer.id : 0;
+
+    // Rascal 0 attacks Flour Bowl; Rascal 1 attacks Fryer (blocking auto_fryer_arm!)
+    this.rascals[0] = {
+      active: true,
+      phase: 'incoming',
+      targetStation: 'flour',
+      targetFryerIndex: -1,
+      timer: 0,
+      maxTime: RASCAL_MISCHIEF_TIME,
+      xNorm: 0.16,
+      yNorm: 0.72,
+      taunt: '嘻嘻！我拍翻你裹粉盆！',
+    };
+    this.rascals[1] = {
+      active: true,
+      phase: 'incoming',
+      targetStation: 'fryer',
+      targetFryerIndex: targetFryerId,
+      timer: 0,
+      maxTime: RASCAL_MISCHIEF_TIME,
+      xNorm: fryerXNorm(targetFryerId),
+      yNorm: 0.62,
+      taunt: '嘻嘻！锁死你机械臂油锅！',
+    };
+    this.rascalExitTimers = [0, 0];
+    this.helperInterceptedThisWave = false;
+    this.emitAudio({ type: 'rascal_swap' });
+  }
+
+  private flickRascalInternal(
+    index: 0 | 1,
+    source: 'player' | 'helper' | 'chaos_tamer',
+  ): void {
+    const r = this.rascals[index];
+    r.phase = 'flicked';
+    this.rascalExitTimers[index] = 0;
 
     const chaosLv = this.getCardStacks('side_chaos_tamer');
-    const reward = source === 'chaos_tamer' ? (chaosLv >= 2 ? 65 : 38) : 25;
+    const reward = source === 'chaos_tamer' ? (chaosLv >= 2 ? 72 : 42) : 25;
     this.shiftEventBonus += reward;
     this.recomputeEarnings();
 
     this.emitAudio({ type: 'rascal_flick' });
-    this.emitFx({ type: 'rascal_bonk', xNorm: this.rascal.xNorm, yNorm: this.rascal.yNorm });
+    this.emitFx({ type: 'rascal_bonk', xNorm: r.xNorm, yNorm: r.yNorm });
     this.emitFx({
       type: 'floating_text',
-      xNorm: this.rascal.xNorm,
-      yNorm: this.rascal.yNorm - 0.06,
+      xNorm: r.xNorm,
+      yNorm: r.yNorm - 0.06,
       text:
         source === 'chaos_tamer'
           ? `克星哨秒拦熊孩子! +¥${reward}`
@@ -5166,15 +6125,16 @@ export class GameEngine {
       this.helperAnimTimer = 2.0;
       this.helperSpeech = '鸡王护摊！熊孩子别捣乱！';
       this.emitFx({ type: 'helper_action', text: '鸡王拦截熊孩子!' });
-      this.triggerKingTurboDrop(this.rascal.xNorm, this.rascal.yNorm);
+      this.triggerKingTurboDrop(r.xNorm, r.yNorm);
     }
 
     if (this.boss) {
       this.boss.mischiefCleared += 1;
       if (!this.boss.defeated) {
-        const progGain = source === 'chaos_tamer' ? 2.7 : 1.5;
+        const progGain = source === 'chaos_tamer' ? 3.5 : 2.0;
         this.boss.progress = Math.min(this.boss.target, this.boss.progress + progGain);
         this.emitAudio({ type: 'boss_progress' });
+        this.checkBossPhase2Trigger();
         this.checkBossVictory();
       }
     }
@@ -5197,9 +6157,9 @@ export class GameEngine {
   private triggerKingTurboDrop(xNorm: number, yNorm: number): void {
     const turboLv = this.getCardStacks('side_king_turbo');
     if (turboLv <= 0) return;
-    this.shiftEventBonus += 24;
+    this.shiftEventBonus += 26;
     if (turboLv >= 2) {
-      this.kingRainExtraBonus += 12;
+      this.kingRainExtraBonus = Math.min(120, this.kingRainExtraBonus + 12);
     }
     this.recomputeEarnings();
     this.emitFx({ type: 'coin_shower', xNorm, yNorm, count: 6 });
@@ -5207,7 +6167,7 @@ export class GameEngine {
       type: 'floating_text',
       xNorm,
       yNorm: Math.max(0.2, yNorm - 0.08),
-      text: turboLv >= 2 ? '鸡王打工赏 +¥24 (雨+12)!' : '鸡王打工赏 +¥24!',
+      text: turboLv >= 2 ? '鸡王打工赏 +¥26 (雨+12)!' : '鸡王打工赏 +¥26!',
       color: '#ffe41e',
     });
     this.emitChainLink('side_king_turbo', 'pigeon', 0, '#ffe41e', '鸡王招鸽!');
@@ -5287,6 +6247,7 @@ export class GameEngine {
     ) {
       initialHooked += 1;
     }
+    initialHooked = Math.min(MAX_HOOKED_STACKS, initialHooked);
 
     const neonLv = Math.max(0, Math.min(3, this.save.upgrades.neon_sign));
     const heatDef = HEAT_LEVELS[this.heat] ?? HEAT_LEVELS[0];
@@ -5353,6 +6314,12 @@ export class GameEngine {
     if (isContagionOrder) {
       this.contagionCustomerIds.add(id);
     }
+
+    // v4 Instant Stock Re-Match on Customer Arrival!
+    if (this.save.upgrades.auto_seasoner >= 2 || this.getCardStacks('spice_double_dust') >= 2) {
+      this.autoSeasonPlatingForCustomers();
+    }
+    this.refreshPlatingMatchedFlags();
     return true;
   }
 
@@ -5555,7 +6522,12 @@ export class GameEngine {
 
     let multiChance = this.dayConfig.multiItemChance;
     if (archetypeId === 'boss_student') {
-      multiChance = Math.max(multiChance, 0.78);
+      const isBoss1Phase2 =
+        this.boss?.id === 'college_horde' &&
+        !this.boss.defeated &&
+        this.boss.phase === 2 &&
+        this.boss.phase2Timer > 0;
+      multiChance = isBoss1Phase2 ? 1.0 : Math.max(multiChance, 0.78);
     }
     if (this.getCardStacks('curse_spicy_tyrant') > 0) {
       multiChance = Math.min(0.95, multiChance + 0.35);
@@ -5685,8 +6657,14 @@ export class GameEngine {
     this.phase = 'draft';
     this.activeEvent = null;
     this.powerDim = 0;
+    this.oilHeat = 0;
+    this.oilLockTimer = 0;
+    this.circuitBreaker = createInactiveCircuitBreaker();
+    this.inspection = createInactiveInspection();
+    this.bulletTime = createInactiveBulletTime();
     this.pigeon.active = false;
-    this.rascal.active = false;
+    this.rascals[0].active = false;
+    this.rascals[1].active = false;
     this.syncActiveRunSave('draft');
     saveGame(this.save);
   }
@@ -5740,6 +6718,7 @@ export class GameEngine {
     const totalRareBoost = talentLuck + greedLuck + contractLuck;
 
     const overdriveLegendMult = this.activeContract === 'boss_overdrive' ? 2.0 : 1.0;
+    const deckFull = this.getUsedCardSlots() >= MAX_CORE_CARD_SLOTS;
 
     const weights = pool.map((card) => {
       let base: number;
@@ -5757,10 +6736,10 @@ export class GameEngine {
           base = baseByAct.legendary * (1 + totalRareBoost * 2.4) * overdriveLegendMult;
           break;
       }
-      // Slightly favor star-ups for owned Lv.1/Lv.2 cards so Lv.3 Gold Evolutions shine!
+      // Favor star-ups for owned Lv.1/Lv.2 cards so Lv.3 Gold Evolutions shine inside the 6-slot deck!
       const ownedLv = this.cards[card.id] ?? 0;
       if (ownedLv > 0 && ownedLv < card.maxStacks) {
-        base *= favorStarUps ? 1.55 : 1.3;
+        base *= deckFull ? 2.2 : favorStarUps ? 1.55 : 1.3;
       }
       return base;
     });
@@ -5799,9 +6778,9 @@ export class GameEngine {
         break;
       case 'curse_greed_bell': {
         const cashGrant = newLevel >= 3 ? 260 : newLevel === 2 ? 160 : 110;
-        this.save.money += cashGrant;
+        this.save.money = Math.min(ECONOMY_CAPS.maxMoneyCap, this.save.money + cashGrant);
         this.moneyAtShiftStart = this.save.money;
-        this.runTotalEarned += cashGrant;
+        this.runTotalEarned = Math.min(ECONOMY_CAPS.maxMoneyCap, this.runTotalEarned + cashGrant);
         if (newLevel >= 2 && this.shopMarket) {
           this.shopMarket.rerollCost = Math.max(15, Math.floor(this.shopMarket.rerollCost / 2));
         }
@@ -5974,6 +6953,7 @@ export class GameEngine {
     food: FriedFoodKind,
     opts: { consumeFlour: boolean; initialProgress: number; silent: boolean },
   ): void {
+    if (this.oilLockTimer > 0) return;
     const foodDef = FOODS[food];
     if (opts.consumeFlour) {
       this.flourStock = Math.max(0, this.flourStock - 1);
@@ -6004,68 +6984,92 @@ export class GameEngine {
       .sort((a, b) => a.patience - b.patience);
   }
 
-  private pickNeededFriedForCustomers(): FriedFoodKind | null {
+  private pickConveyorDeficitFood(): FriedFoodKind | null {
     const waiting = this.getWaitingCustomersSortedByUrgency();
     if (waiting.length === 0) return null;
 
-    const inFlight: Record<FriedFoodKind, number> = {
-      cutlet: 0,
-      drumstick: 0,
-      nuggets: 0,
-    };
+    const canDrumNug = this.save.upgrades.unlock_drumstick_nuggets >= 1;
+    const hasBurgerEmp = this.getCardStacks('side_burger_empire') > 0;
+    const demand: Record<FriedFoodKind, number> = { cutlet: 0, drumstick: 0, nuggets: 0 };
+    const supply: Record<FriedFoodKind, number> = { cutlet: 0, drumstick: 0, nuggets: 0 };
     let platedBurgers = 0;
 
-    for (const f of this.fryers) {
-      if (f.unlocked && f.food && f.quality !== 'burnt') {
-        inFlight[f.food] += 1;
-      }
-    }
     for (const p of this.plating) {
       if (p.food === 'burger') {
         platedBurgers += 1;
       } else {
-        inFlight[p.food] += 1;
+        supply[p.food] += 1;
+      }
+    }
+    for (const f of this.fryers) {
+      if (f.unlocked && f.food !== null && f.quality !== 'burnt') {
+        supply[f.food] += 1;
       }
     }
 
-    const canDrumstickNuggets = this.save.upgrades.unlock_drumstick_nuggets >= 1;
-    const hasBurgerEmpire = this.getCardStacks('side_burger_empire') > 0;
+    let remainingBurgerDemand = 0;
+    const priorityOrder: FriedFoodKind[] = [];
 
     for (const c of waiting) {
       for (const req of c.items) {
         if (req.fulfilled) continue;
-        if (req.food === 'cutlet' || req.food === 'drumstick' || req.food === 'nuggets') {
-          const unlocked = req.food === 'cutlet' || canDrumstickNuggets;
-          if (!unlocked) continue;
-          if (inFlight[req.food] > 0) {
-            inFlight[req.food] -= 1;
-            continue;
-          }
-          return req.food;
-        }
-        if (req.food === 'burger') {
-          if (platedBurgers > 0) {
-            platedBurgers -= 1;
-            continue;
-          }
-          if (inFlight.cutlet > 0) {
-            inFlight.cutlet -= 1;
-            continue;
-          }
-          if (inFlight.drumstick > 0) {
-            inFlight.drumstick -= 1;
-            continue;
-          }
-          if (hasBurgerEmpire && inFlight.nuggets > 0) {
-            inFlight.nuggets -= 1;
-            continue;
-          }
-          return canDrumstickNuggets ? 'drumstick' : 'cutlet';
+        if (req.food === 'cutlet') {
+          demand.cutlet += 1;
+          if (!priorityOrder.includes('cutlet')) priorityOrder.push('cutlet');
+        } else if (req.food === 'drumstick' && canDrumNug) {
+          demand.drumstick += 1;
+          if (!priorityOrder.includes('drumstick')) priorityOrder.push('drumstick');
+        } else if (req.food === 'nuggets' && canDrumNug) {
+          demand.nuggets += 1;
+          if (!priorityOrder.includes('nuggets')) priorityOrder.push('nuggets');
+        } else if (req.food === 'burger') {
+          remainingBurgerDemand += 1;
         }
       }
     }
 
+    // Cancel burger demand with plated burgers, then surplus fried bases, then request deficit cutlet/drumstick
+    remainingBurgerDemand = Math.max(0, remainingBurgerDemand - platedBurgers);
+    if (remainingBurgerDemand > 0) {
+      const cutletSurplus = Math.max(0, supply.cutlet - demand.cutlet);
+      const usedCutlet = Math.min(remainingBurgerDemand, cutletSurplus);
+      demand.cutlet += usedCutlet;
+      remainingBurgerDemand -= usedCutlet;
+    }
+    if (remainingBurgerDemand > 0 && canDrumNug) {
+      const drumSurplus = Math.max(0, supply.drumstick - demand.drumstick);
+      const usedDrum = Math.min(remainingBurgerDemand, drumSurplus);
+      demand.drumstick += usedDrum;
+      remainingBurgerDemand -= usedDrum;
+    }
+    if (remainingBurgerDemand > 0 && hasBurgerEmp) {
+      const nugSurplus = Math.max(0, supply.nuggets - demand.nuggets);
+      const usedNug = Math.min(remainingBurgerDemand, nugSurplus);
+      demand.nuggets += usedNug;
+      remainingBurgerDemand -= usedNug;
+    }
+    if (remainingBurgerDemand > 0) {
+      const burgerBase: FriedFoodKind = canDrumNug ? 'drumstick' : 'cutlet';
+      demand[burgerBase] += remainingBurgerDemand;
+      if (!priorityOrder.includes(burgerBase)) priorityOrder.push(burgerBase);
+    }
+
+    for (const kind of priorityOrder) {
+      if (demand[kind] - supply[kind] > 0) {
+        return kind;
+      }
+    }
+    for (const kind of ['cutlet', 'drumstick', 'nuggets'] as const) {
+      if (kind !== 'cutlet' && !canDrumNug) continue;
+      if (demand[kind] - supply[kind] > 0) {
+        return kind;
+      }
+    }
     return null;
+  }
+
+  private pickNeededFriedForCustomers(): FriedFoodKind | null {
+    return this.pickConveyorDeficitFood();
   }
 
   private autoSeasonPlatingForCustomers(): boolean {
@@ -6259,14 +7263,29 @@ export class GameEngine {
   private computeTutorialHint(): string {
     if (this.phase !== 'playing') return '';
 
-    if (this.ultCharge >= 100 && this.ultActiveTimer <= 0) {
-      return '⚡ 鸡王黄金时刻已就绪！按 [X] 或点顶部大招引爆 2× 全自动！';
+    if (this.circuitBreaker.active) {
+      return `⚡ 电路跳闸停摆！连点电闸或狂按 [V] 抢修 (${this.circuitBreaker.clicksDone}/${this.circuitBreaker.clicksNeeded})!`;
     }
 
-    if (
-      this.rascal.active &&
-      (this.rascal.phase === 'incoming' || this.rascal.phase === 'mischief')
-    ) {
+    if (this.oilLockTimer > 0) {
+      return '🔥 油温爆表锁锅！立即按 [C] 或点「换油」降火解封 +¥18!';
+    }
+
+    if (this.oilHeat >= 75) {
+      return '⚠️ 油温进入红区（焦糊×2）！按 [C] 换油降火领护锅奖 +¥18!';
+    }
+
+    if (this.ultCharge >= 100 && this.ultActiveTimer <= 0) {
+      return '⚡ 鸡王黄金时刻已就绪！按 [X] 或点顶部大招引爆 ×1.8 全自动！';
+    }
+
+    const activeRascalCount = this.rascals.filter(
+      (r) => r.active && (r.phase === 'incoming' || r.phase === 'mischief'),
+    ).length;
+    if (activeRascalCount >= 2) {
+      return '⚠️ 双倍熊孩子左右夹击！连点或双按 [Space] 弹飞他们!';
+    }
+    if (activeRascalCount === 1) {
       return '⚠️ 快点捣蛋熊孩子弹走它! [Space] 赏金 +¥25';
     }
 
@@ -6365,7 +7384,7 @@ export class GameEngine {
         if (contractDef.starEmblemBonus > 0) {
           this.runContractEmblems += contractDef.starEmblemBonus;
         }
-        if (contractDef.healHeartOnClear && this.hearts < this.maxHearts) {
+        if (contractDef.healHeartOnClear && this.hearts > 0 && this.hearts < this.maxHearts) {
           this.hearts = Math.min(this.maxHearts, this.hearts + 1);
           heartDelta = 1;
         }
@@ -6417,12 +7436,12 @@ export class GameEngine {
     // End-of-shift achievements
     if (this.maxCombo >= 5) this.unlockAchievement('combo_5');
     if (this.maxCombo >= 10) this.unlockAchievement('combo_10');
-    if (netProfit >= 320) this.unlockAchievement('rich_stall');
+    if (netProfit >= 800) this.unlockAchievement('rich_stall');
 
-    // Run-level stats
+    // Run-level stats (clamped to maxMoneyCap)
     this.runMaxCombo = Math.max(this.runMaxCombo, this.maxCombo);
     this.runTotalServed += this.serveCount;
-    this.runTotalEarned += netProfit;
+    this.runTotalEarned = Math.min(ECONOMY_CAPS.maxMoneyCap, this.runTotalEarned + netProfit);
 
     // Night 12 Boss Victory completes the 12-night campaign!
     const storyCompleted =
@@ -6449,7 +7468,7 @@ export class GameEngine {
       }
     } else {
       if (netProfit > this.save.endlessBestScore) {
-        this.save.endlessBestScore = netProfit;
+        this.save.endlessBestScore = Math.min(ECONOMY_CAPS.maxMoneyCap, netProfit);
       }
       if (this.maxCombo > this.save.endlessBestCombo) {
         this.save.endlessBestCombo = this.maxCombo;
@@ -6478,6 +7497,7 @@ export class GameEngine {
       perfectPulls: this.perfectCount,
       maxCombo: this.maxCombo,
       chainTriggers: this.chainTriggerCount,
+      takeoutClears: this.takeoutCount,
       reputationDelta: this.shiftRepDelta,
       rank,
       diaryLine: this.pickDiaryLine(rank, storyCompleted, bossId, bossDefeated, runFailed),
@@ -6493,8 +7513,14 @@ export class GameEngine {
     this.phase = 'settlement';
     this.activeEvent = null;
     this.powerDim = 0;
+    this.oilHeat = 0;
+    this.oilLockTimer = 0;
+    this.circuitBreaker = createInactiveCircuitBreaker();
+    this.inspection = createInactiveInspection();
+    this.bulletTime = createInactiveBulletTime();
     this.pigeon.active = false;
-    this.rascal.active = false;
+    this.rascals[0].active = false;
+    this.rascals[1].active = false;
     this.emitAudio({ type: 'night_end', rank });
 
     if (this.runActive && !runFailed) {
@@ -6578,8 +7604,14 @@ export class GameEngine {
     this.phase = 'run_over';
     this.activeEvent = null;
     this.powerDim = 0;
+    this.oilHeat = 0;
+    this.oilLockTimer = 0;
+    this.circuitBreaker = createInactiveCircuitBreaker();
+    this.inspection = createInactiveInspection();
+    this.bulletTime = createInactiveBulletTime();
     this.pigeon.active = false;
-    this.rascal.active = false;
+    this.rascals[0].active = false;
+    this.rascals[1].active = false;
 
     saveGame(this.save);
     return this.getRunOverSummary()!;

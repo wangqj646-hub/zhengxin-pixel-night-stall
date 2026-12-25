@@ -1,7 +1,7 @@
 /**
- * Core shared types for 《正新鸡排：像素深夜摊》 v3.0
- * Light-Controls + Late-Game Automation + 4 Perpetual-Motion Chain Archetypes
- * + Rogue Grand Market + Golden Time Ultimate + 12-Night Three-Act & 3 Bosses.
+ * Core shared types for 《正新鸡排：像素深夜摊》 v4.0
+ * Bounded Economy + 6-Slot Balatro Deck + Oil Overheat + Hardcore Active Events
+ * + Dense Queue & 2-Phase Enraged Bosses + Bullet-Time Mega Burst + Zero-Deadlock Plating.
  */
 
 export type FriedFoodKind = 'cutlet' | 'drumstick' | 'nuggets';
@@ -40,13 +40,11 @@ export interface FryerSlot {
   id: number;
   unlocked: boolean;
   food: FriedFoodKind | null;
-  /** 0..1+ progress through cooking curve */
   progress: number;
   elapsed: number;
   duration: number;
   quality: FryerQuality;
   dropAnim: number;
-  /** Brief flash timer when hit by oil-splash chain */
   chainFlash?: number;
 }
 
@@ -55,9 +53,7 @@ export interface PlatedItem {
   food: FriedFoodKind | 'burger';
   quality: 'good' | 'perfect' | 'overcooked';
   seasoning: SeasoningKind | null;
-  /** True when reborn via Legendary "不死老油魂" */
   phoenixCrisp?: boolean;
-  /** True when spawned free by aroma contagion or pigeon worker */
   bonusFree?: boolean;
   popAnim: number;
   matched?: boolean;
@@ -103,7 +99,7 @@ export type CustomerMood = 'happy' | 'waiting' | 'impatient' | 'ecstatic' | 'ang
 
 export interface CustomerEntity {
   id: number;
-  slotIndex: number; // 0, 1, 2
+  slotIndex: number;
   archetype: CustomerArchetypeId;
   name: string;
   title: string;
@@ -111,15 +107,10 @@ export interface CustomerEntity {
   isHiddenCombo: boolean;
   isRainCustomer: boolean;
   isBossUnit?: boolean;
-  /** Aroma contagion hooked stacks ("上头层数") on this customer */
   hookedStacks?: number;
-  /** Brief visual flash when assimilated by spice aroma wave */
   aromaFlashTimer?: number;
-  /** Boss 3 rascal mid-wait flavor swap countdown */
   swapTimer?: number;
-  /** Visual flash after flavor swap */
   swapFlashTimer?: number;
-  /** Visual flash after grudge zap or heal */
   grudgeFlashTimer?: number;
   healFlashTimer?: number;
   items: OrderRequirement[];
@@ -143,7 +134,9 @@ export type RandomEventId =
   | 'delivery_rush'
   | 'vlogger_spotlight'
   | 'power_flicker'
-  | 'patrol_uncle';
+  | 'patrol_uncle'
+  | 'circuit_overload'
+  | 'inspection_audit';
 
 export interface ActiveEventState {
   id: RandomEventId;
@@ -152,6 +145,40 @@ export interface ActiveEventState {
   remaining: number;
   duration: number;
   bannerTimer: number;
+}
+
+/** ⚡ Hardcore Event 1: Circuit Overload Blackout (must manually repair breaker 4 taps!) */
+export interface CircuitBreakerState {
+  active: boolean;
+  remaining: number;
+  duration: number;
+  clicksDone: number;
+  clicksNeeded: number;
+  flashTimer: number;
+}
+
+/** 🕵️ Hardcore Event 2: Midnight Food-Safety & Reputation Inspection (15s zero-mistake test!) */
+export interface InspectionAuditState {
+  active: boolean;
+  remaining: number;
+  duration: number;
+  strikes: number;
+  maxStrikes: number;
+  fineTotal: number;
+}
+
+/** 🎬 Cinematic Bullet-Time Slow-Motion State (0.45s real-time with 6s cooldown) */
+export interface BulletTimeState {
+  active: boolean;
+  timer: number;
+  duration: number;
+  timeScale: number; // dips to 0.2 then snaps back to 1.0
+  zoom: number; // 1.0 -> 1.055 -> 1.0
+  shockwaveProgress: number; // 0..1 expanding golden shockwave
+  bannerTitle: string;
+  bannerSub: string;
+  color: string;
+  cooldown: number;
 }
 
 export interface PigeonState {
@@ -164,17 +191,16 @@ export interface PigeonState {
   targetPlatedId: number | null;
 }
 
-/** Recruited Worker Pigeon squad circling above stall (evolves at 3 into Golden Crown Pigeon King!) */
 export interface PigeonSquadState {
-  workers: number; // 0..3
-  kingEvolved: boolean; // true once >= 3 workers merge into 金冠鸽王
-  kingTier: number; // 1+ (further recruits empower king!)
-  workProgress: number; // 0..1 cycle toward next snack/tip drop
+  workers: number;
+  kingEvolved: boolean;
+  kingTier: number;
+  workProgress: number;
   lastActionText: string;
   actionFlashTimer: number;
 }
 
-/** Boss 3 Rascal Kid mischief target popping onto flour bowl or fryer */
+/** Boss 3 Rascal Kid mischief target (supports up to 2 simultaneous in Phase 2!) */
 export interface RascalMischiefState {
   active: boolean;
   phase: 'incoming' | 'mischief' | 'flicked' | 'struck';
@@ -197,6 +223,8 @@ export interface BossDefinition {
   subtitle: string;
   tagline: string;
   mechanicHint: string;
+  phase2Title: string;
+  phase2Hint: string;
   baseTarget: number;
   unlocksCardId: RogueCardId;
   color: string;
@@ -211,6 +239,13 @@ export interface BossState {
   empoweredTier: number;
   progress: number;
   target: number;
+  /** 1 = normal phase, 2 = 50% HP Enraged Phase 2! */
+  phase: 1 | 2;
+  phase2Title: string;
+  phase2Hint: string;
+  phase2BannerTimer: number;
+  /** Active Phase-2 pressure timer (Boss 1: 20s surge, Boss 2: 16s auto-serve disable, Boss 3: 25s dual rascal!) */
+  phase2Timer: number;
   defeated: boolean;
   introTimer: number;
   dormChain: number;
@@ -221,7 +256,6 @@ export interface BossState {
   flavorSwaps: number;
 }
 
-/** Rogue-like Card Archetypes & Rarity */
 export type RogueArchetype = 'blaze' | 'spice' | 'side' | 'curse' | 'flex';
 
 export type CardRarity = 'common' | 'rare' | 'legendary' | 'cursed';
@@ -256,18 +290,14 @@ export interface RogueCardDef {
   id: RogueCardId;
   name: string;
   archetype: RogueArchetype;
-  /** Chain role badge: 核心件 / 触发器 / 乘区雪崩 / 诅咒遗物 */
   chainRole: 'core' | 'trigger' | 'multiplier' | 'cursed';
   rarity: CardRarity;
   icon: string;
   shortTag: string;
   desc: string;
-  /** Lv.1, Lv.2, Lv.3 (Gold evolution) descriptions */
   levelDescs: [string, string, string];
-  /** Shop gold price for buying from Rogue Grand Market */
   shopPrice: number;
   riskNote?: string;
-  /** Supports Lv.1 -> Lv.2 -> Lv.3 Gold Card evolution! */
   maxStacks: number;
   bossUnlock?: BossId;
 }
@@ -280,7 +310,6 @@ export interface DraftState {
   pickedCardId: RogueCardId | null;
 }
 
-/** One-night tactical consumables in Rogue Grand Market */
 export type TacticalItemId =
   | 'anti_burn_gel'
   | 'temp_delivery_pass'
@@ -296,7 +325,6 @@ export interface TacticalItemDef {
   desc: string;
 }
 
-/** Infinite-scaling signature price / crit boosts in Rogue Grand Market */
 export type PriceBoostId =
   | 'cutlet_price'
   | 'fry_sides_price'
@@ -328,7 +356,6 @@ export interface ShopMarketState {
   boughtTacticals: TacticalItemId[];
 }
 
-/** Next-Night Challenge Contracts (2-pick before next night) */
 export type NightContractId =
   | 'calm_lantern'
   | 'storm_flicker'
@@ -403,6 +430,8 @@ export interface HeatDefinition {
   desc: string;
   patienceMult: number;
   quotaMult: number;
+  bossTargetMult: number;
+  heatRateMult: number;
   spawnSpeedMult: number;
   emblemBonusMult: number;
 }
@@ -493,6 +522,17 @@ export type AudioCue =
   | { type: 'crit_burst' }
   | { type: 'chain_trigger'; step: number }
   | { type: 'oil_chain_pop'; chainCount: number }
+  | { type: 'oil_cool' }
+  | { type: 'oil_overheat' }
+  | { type: 'breaker_trip' }
+  | { type: 'breaker_click'; restored: boolean }
+  | { type: 'inspection_start' }
+  | { type: 'inspection_pass' }
+  | { type: 'inspection_fail' }
+  | { type: 'boss_phase2' }
+  | { type: 'bullet_time_boom' }
+  | { type: 'takeout_fly' }
+  | { type: 'card_sell' }
   | { type: 'aroma_wave' }
   | { type: 'pigeon_recruit'; evolvedKing?: boolean }
   | { type: 'firework_avalanche'; intensity: number }
@@ -529,6 +569,8 @@ export type VisualEffectEvent =
   | { type: 'flour_puff'; xNorm: number; yNorm: number }
   | { type: 'oil_splash'; fryerIndex: number }
   | { type: 'oil_chain_arc'; fromFryer: number; toFryer: number; mult: number }
+  | { type: 'oil_cool_mist' }
+  | { type: 'takeout_overflow'; platingIndex: number; payout: number; foodName: string }
   | { type: 'crisp_burst'; fryerIndex: number; perfect: boolean }
   | { type: 'season_dust'; platingIndex: number; color: string }
   | { type: 'aroma_wave'; fromSlot: number; toSlot: number; color: string; flavorLabel: string }
@@ -586,6 +628,7 @@ export interface ShiftSummary {
   perfectPulls: number;
   maxCombo: number;
   chainTriggers: number;
+  takeoutClears: number;
   reputationDelta: number;
   rank: ShiftRank;
   diaryLine: string;
@@ -618,7 +661,6 @@ export interface RunOverSummary {
   cardsCollected: Array<{ id: RogueCardId; stacks: number }>;
 }
 
-/** Persistent in-run state */
 export interface ActiveRunSave {
   active: boolean;
   mode: GameMode;
@@ -647,7 +689,6 @@ export interface ActiveRunSave {
   contractOffer: ContractOfferState | null;
 }
 
-/** Permanent cross-run Meta progression */
 export interface MetaData {
   starEmblems: number;
   totalEmblemsEarned: number;
@@ -687,6 +728,8 @@ export interface BuildSummary {
   heat: HeatLevel;
   activeContract: NightContractId | null;
   cards: Array<{ id: RogueCardId; stacks: number }>;
+  usedCardSlots: number;
+  maxCardSlots: number;
   totalCards: number;
   archetypeCounts: Record<RogueArchetype, number>;
   dominantArchetype: RogueArchetype | null;
@@ -697,15 +740,13 @@ export interface BuildSummary {
   pigeonKingTier: number;
 }
 
-/** Live chain & multiplier indicators rendered cleanly on HUD / Build Trigger Bar */
 export interface ChainRuntimeState {
-  oilChainMult: number; // 1.0 -> 1.5 -> 2.2 -> 3.5 -> 4.5
+  oilChainMult: number;
   oilChainTimer: number;
-  smokeStacks: number; // 烟火层数 (sausage/burger)
-  freshStacks: number; // 解腻层数 (iced drinks)
-  totalHookedOnField: number; // 在场总上头层数
+  smokeStacks: number;
+  freshStacks: number;
+  totalHookedOnField: number;
   chainTriggerCount: number;
-  /** Up to 6 featured build cards displayed in the live Build Trigger Bar */
   barCards: Array<{
     id: RogueCardId;
     level: number;
@@ -733,20 +774,27 @@ export interface HudSnapshot {
   combo: number;
   maxCombo: number;
   feverTimer: number;
-  /** 「鸡王黄金时刻」 Ultimate charge (0..100) and active timer (0..6s) */
   ultCharge: number;
   ultActiveTimer: number;
-  /** Live chain multipliers & Build Trigger Bar cards */
+  /** 🔥 Oil Overheat Risk Gauge (0..100; >=75 danger, 100 triggers black-smoke lockout!) */
+  oilHeat: number;
+  oilLockTimer: number;
+  /** ⚡ Hardcore Event 1: Circuit Overload Blackout */
+  circuitBreaker: CircuitBreakerState;
+  /** 🕵️ Hardcore Event 2: Midnight Food-Safety Inspection Audit */
+  inspection: InspectionAuditState;
+  /** 🎬 Cinematic Bullet-Time Slow-Motion State */
+  bulletTime: BulletTimeState;
+  /** 6-slot Balatro card deck counter */
+  usedCardSlots: number;
+  maxCardSlots: number;
+  /** Auto-clear takeout counter this shift */
+  takeoutCount: number;
   chain: ChainRuntimeState;
-  /** Recruited worker pigeon squad & Golden Crown Pigeon King */
   pigeonSquad: PigeonSquadState;
-  /** Active one-night tactical consumables */
   activeTacticals: TacticalItemId[];
-  /** Infinite signature price boost levels */
   priceBoosts: Record<PriceBoostId, number>;
-  /** Current shop market shelf when in shop phase */
   shopMarket: ShopMarketState | null;
-  /** Visual animation timers for automation god-gear */
   autoArmAnimTimer: number;
   autoArmTargetFryer: number;
   conveyorAnimPhase: number;
@@ -757,7 +805,9 @@ export interface HudSnapshot {
   activeEvent: ActiveEventState | null;
   activeContract: NightContractId | null;
   boss: BossState | null;
+  /** Legacy primary rascal alias (= rascals[0]) + full dual-rascal array for Boss 3 Phase 2! */
   rascal: RascalMischiefState;
+  rascals: [RascalMischiefState, RascalMischiefState];
   draft: DraftState | null;
   contractOffer: ContractOfferState | null;
   cards: Partial<Record<RogueCardId, number>>;
@@ -789,6 +839,8 @@ export type HitboxAction =
   | { type: 'smart_space' }
   | { type: 'refill_flour' }
   | { type: 'pull_fryer'; index: number }
+  | { type: 'cool_oil' }
+  | { type: 'repair_breaker' }
   | { type: 'select_plated'; index: number }
   | { type: 'trash_plated'; index: number }
   | { type: 'season'; seasoning: SeasoningKind }
@@ -797,7 +849,7 @@ export type HitboxAction =
   | { type: 'pour_drink'; kind: 'plum_juice' | 'lemon_tea' }
   | { type: 'serve_customer'; slotIndex: number }
   | { type: 'shoo_pigeon' }
-  | { type: 'flick_rascal' }
+  | { type: 'flick_rascal'; index?: number }
   | { type: 'activate_ult' }
   | { type: 'toggle_mute' }
   | { type: 'toggle_pause' }

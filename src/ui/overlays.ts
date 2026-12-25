@@ -4,6 +4,7 @@ import {
   FOODS,
   HEAT_LEVELS,
   HIDDEN_COMBOS,
+  MAX_CORE_CARD_SLOTS,
   META_TALENTS,
   NIGHT_CONTRACTS,
   PRICE_BOOSTS,
@@ -15,6 +16,7 @@ import {
   TACTICAL_MAP,
   UPGRADES,
   UPGRADE_MAP,
+  getCardSellRefund,
   getDayConfig,
 } from '../config/gameData';
 import type {
@@ -58,17 +60,21 @@ export interface OverlayCallbacks {
   onCashOutRun: () => void;
 
   // Draft 3-pick
-  onPickDraftCard: (cardId: RogueCardId) => boolean;
+  onPickDraftCard: (cardId: RogueCardId, replaceCardId?: RogueCardId) => boolean;
   onRerollDraft: () => { ok: boolean; reason?: string };
   onSkipDraft: () => void;
 
-  // Shop (Rogue Grand Market)
-  onBuyShopCard: (index: number) => {
+  // Shop (Rogue Grand Market) & 6-Slot Balatro Deck Management
+  onBuyShopCard: (
+    index: number,
+    replaceCardId?: RogueCardId,
+  ) => {
     ok: boolean;
     cardId?: RogueCardId;
     newLevel?: number;
     reason?: string;
   };
+  onSellCard: (cardId: RogueCardId) => { ok: boolean; refund?: number; reason?: string };
   onRerollShopMarket: () => { ok: boolean; reason?: string };
   onBuyTacticalItem: (id: TacticalItemId) => { ok: boolean; reason?: string };
   onBuyPriceBoost: (id: PriceBoostId) => { ok: boolean; newLevel?: number; reason?: string };
@@ -164,9 +170,54 @@ function renderStarBadgeHtml(level: number): string {
   return '<span class="star-badge star-1">★ Lv.1</span>';
 }
 
+function renderStarCompact(level: number): string {
+  if (level >= 3) return '★★★';
+  if (level === 2) return '★★';
+  return '★';
+}
+
+function getEquippedCardList(
+  cards: Partial<Record<RogueCardId, number>> | undefined,
+): Array<{ id: RogueCardId; stacks: number }> {
+  if (!cards) return [];
+  return (Object.entries(cards) as Array<[RogueCardId, number | undefined]>)
+    .filter((entry): entry is [RogueCardId, number] => Boolean(entry[1] && entry[1] > 0 && ROGUE_CARD_MAP[entry[0]]))
+    .map(([id, stacks]) => ({ id, stacks }));
+}
+
+function getDeckSlotStats(
+  source: Pick<HudSnapshot, 'usedCardSlots' | 'maxCardSlots' | 'cards'> | Pick<BuildSummary, 'usedCardSlots' | 'maxCardSlots' | 'cards'>,
+): { used: number; max: number; isFull: boolean } {
+  const fallbackUsed = Array.isArray(source.cards)
+    ? source.cards.length
+    : getEquippedCardList(source.cards).length;
+  const used = typeof source.usedCardSlots === 'number' ? source.usedCardSlots : fallbackUsed;
+  const max =
+    typeof source.maxCardSlots === 'number' && source.maxCardSlots > 0
+      ? source.maxCardSlots
+      : MAX_CORE_CARD_SLOTS;
+  return { used, max, isFull: used >= max };
+}
+
+function renderSlotHeaderBadgeHtml(used: number, max: number, testId: string): string {
+  const isFull = used >= max;
+  const stateCls = isFull ? 'slot-full' : used >= max - 1 ? 'slot-near' : '';
+  return `<span class="px-tag slot-badge ${stateCls}" data-testid="${testId}">🃏 卡槽 ${used} / ${max}${isFull ? ' 已满' : ''}</span>`;
+}
+
+function canSellInPhase(phase: GamePhase | undefined): boolean {
+  return (
+    phase === 'draft' ||
+    phase === 'shop' ||
+    phase === 'paused' ||
+    phase === 'playing' ||
+    phase === 'contract'
+  );
+}
+
 function formatPriceBoostCumulative(id: PriceBoostId, level: number): string {
   if (level <= 0) {
-    return '尚未提价 · 无限叠加无上限';
+    return id === 'spice_crit_price' ? '尚未增幅 · 最高叠加至 +150%' : '尚未提价 · 无限叠加无上限';
   }
   switch (id) {
     case 'cutlet_price':
@@ -177,8 +228,10 @@ function formatPriceBoostCumulative(id: PriceBoostId, level: number): string {
       return `已累计：招牌鸡腿堡单价 +¥${level * 8}`;
     case 'sides_drinks_price':
       return `已累计：烤肠 / 冰饮单价 +¥${level * 4}`;
-    case 'spice_crit_price':
-      return `已累计：全流派连锁/暴击总倍率 +${level * 15}%`;
+    case 'spice_crit_price': {
+      const capped = Math.min(150, level * 15);
+      return `已累计：全流派连锁/暴击总倍率 +${capped}%${capped >= 150 ? '（已达封顶）' : ''}`;
+    }
   }
 }
 
@@ -193,7 +246,7 @@ function formatPriceBoostCompact(id: PriceBoostId, level: number): string {
     case 'sides_drinks_price':
       return `+¥${level * 4}`;
     case 'spice_crit_price':
-      return `+${level * 15}%`;
+      return `+${Math.min(150, level * 15)}%`;
   }
 }
 
@@ -479,6 +532,10 @@ export class UIOverlays {
       const tactSig = (build.activeTacticals ?? []).join(',');
       return [
         'build',
+        snapshot.phase,
+        snapshot.money,
+        build.usedCardSlots,
+        build.maxCardSlots,
         build.starterId,
         build.heat,
         build.activeContract ?? '',
@@ -525,6 +582,8 @@ export class UIOverlays {
           snapshot.serveCount,
           snapshot.maxCombo,
           snapshot.totalCardCount,
+          snapshot.usedCardSlots,
+          snapshot.maxCardSlots,
         ].join('|');
       case 'settlement':
         return [
@@ -537,6 +596,7 @@ export class UIOverlays {
           summary?.quotaMet ? '1' : '0',
           summary?.heartsRemaining ?? 0,
           summary?.heartDelta ?? 0,
+          summary?.takeoutClears ?? 0,
           summary?.bossId ?? '',
           summary?.bossDefeated ? '1' : '0',
           summary?.unlockedLegendaryCard ?? '',
@@ -554,6 +614,8 @@ export class UIOverlays {
           'draft',
           snapshot.day,
           snapshot.money,
+          snapshot.usedCardSlots,
+          snapshot.maxCardSlots,
           snapshot.totalCardCount,
           snapshot.draft?.options.join(',') ?? '',
           snapshot.draft?.freeRerollsLeft ?? 0,
@@ -584,6 +646,8 @@ export class UIOverlays {
           snapshot.day,
           snapshot.money,
           save.money,
+          snapshot.usedCardSlots,
+          snapshot.maxCardSlots,
           snapshot.hearts,
           snapshot.maxHearts,
           save.reputation,
@@ -603,6 +667,9 @@ export class UIOverlays {
         return [
           'contract',
           snapshot.money,
+          snapshot.usedCardSlots,
+          snapshot.maxCardSlots,
+          snapshot.totalCardCount,
           snapshot.hearts,
           snapshot.maxHearts,
           snapshot.contractOffer?.nextDay ?? 0,
@@ -640,7 +707,7 @@ export class UIOverlays {
       return;
     }
     if (this.buildOpen) {
-      this.renderBuildModal();
+      this.renderBuildModal(snapshot);
       return;
     }
 
@@ -685,7 +752,7 @@ export class UIOverlays {
     const statusLine =
       meta.runsCompleted > 0 || meta.defeatedBossesEver.length > 0
         ? `累计封神 ${meta.runsCompleted} 次 · 击破 Boss ${meta.defeatedBossesEver.length}/3 · 最高热度 热度 ${meta.highestHeatCleared}`
-        : '极简操作 × 四大连锁永动机！Q智能下锅、Space一键爽出餐、X鸡王黄金时刻，升满三星金卡横扫三大Boss！';
+        : '6槽牌组构筑 × 四大连锁永动机！Q下锅、Space一键爽出餐、X黄金时刻、C换油降火、V抢修电闸，横扫二阶段狂暴Boss！';
 
     const starterChipsHtml = STARTERS.map((starter) => {
       const unlocked = meta.unlockedStarters.includes(starter.id);
@@ -732,7 +799,7 @@ export class UIOverlays {
               ${getChickenKingEmblemSvg()}
               <div class="title-badge-row">
                 <span class="px-tag hot">12夜三幕肉鸽</span>
-                <span class="px-tag gold">三大群像Boss</span>
+                <span class="px-tag gold">6槽构筑 · 二阶段Boss</span>
                 <span class="px-tag">极简爽玩 · 自动化神装</span>
                 <span class="px-tag emblem" data-testid="title-star-emblems">⭐ ${meta.starEmblems} 鸡王星徽</span>
               </div>
@@ -775,8 +842,16 @@ export class UIOverlays {
                 <div class="guide-step-desc">6秒全自动金脆×暴富狂欢</div>
               </div>
               <div class="guide-step">
-                <div class="guide-step-num">Tab 查Build升星</div>
-                <div class="guide-step-desc">大市场升Lv.3金卡破Boss</div>
+                <div class="guide-step-num">C 换油降火</div>
+                <div class="guide-step-desc">油温高热一键换油防冒烟</div>
+              </div>
+              <div class="guide-step">
+                <div class="guide-step-num">V 抢修电闸</div>
+                <div class="guide-step-desc">电路跳闸连按速修复电</div>
+              </div>
+              <div class="guide-step">
+                <div class="guide-step-num">Tab 查Build卖卡</div>
+                <div class="guide-step-desc">6槽调卡升Lv.3金卡破Boss</div>
               </div>
             </div>
           </div>
@@ -1376,6 +1451,16 @@ export class UIOverlays {
                 <span class="stat-label">接待 / 流失</span>
                 <span class="stat-val">${summary.customersServed} / ${summary.customersLost}</span>
               </div>
+              ${
+                (summary.takeoutClears ?? 0) > 0
+                  ? `
+                <div class="stat-box" data-testid="settlement-takeout-clears">
+                  <span class="stat-label">🛵 顺风外卖清仓</span>
+                  <span class="stat-val good">${summary.takeoutClears} 份</span>
+                </div>
+              `
+                  : ''
+              }
               <div class="stat-box">
                 <span class="stat-label">本局总资金</span>
                 <span class="stat-val" data-testid="settlement-total-money">¥${save.money}</span>
@@ -1444,12 +1529,90 @@ export class UIOverlays {
     });
   }
 
+  private buildDeckSlotStripHtml(
+    equippedCards: Array<{ id: RogueCardId; stacks: number }>,
+    usedSlots: number,
+    maxSlots: number,
+    context: 'draft' | 'shop',
+  ): string {
+    const isFull = usedSlots >= maxSlots;
+    const emptyCount = Math.max(0, maxSlots - equippedCards.length);
+
+    const cardChipsHtml = equippedCards
+      .map(({ id, stacks }) => {
+        const card = ROGUE_CARD_MAP[id];
+        const refund = getCardSellRefund(id, stacks);
+        return `
+          <button
+            type="button"
+            id="btn-sell-card-${id}"
+            data-testid="btn-sell-card-${id}"
+            class="deck-slot-chip card-${card.rarity} ${stacks >= 3 ? 'is-gold' : ''}"
+            title="点击出售「${escapeHtml(card.name)}」返还 ¥${refund} 并腾出 1 个卡槽"
+          >
+            <div class="deck-slot-chip-top">
+              <span class="deck-slot-chip-name">${escapeHtml(card.icon)} ${escapeHtml(card.name)}</span>
+              <span class="deck-slot-chip-star">${renderStarCompact(stacks)}</span>
+            </div>
+            <span class="deck-slot-sell-pill">出售 +¥${refund}</span>
+          </button>
+        `;
+      })
+      .join('');
+
+    const emptySlotsHtml = Array.from({ length: emptyCount }, () =>
+      '<div class="deck-slot-empty" aria-hidden="true">空卡槽</div>',
+    ).join('');
+
+    const hintText = isFull
+      ? context === 'draft'
+        ? `⚠️ 卡槽已满 (${usedSlots}/${maxSlots})！点击下方已装备卡出售腾位（返 60% 金币），或直接挑选已持有卡片升星（不占槽位）！`
+        : `⚠️ 卡槽已满 (${usedSlots}/${maxSlots})！点击下方已装备卡出售腾位（返 60% 金币），已持有卡片升星不占槽位！`
+      : '点击任意已装备卡片即可出售返还 60% 金币并腾出 1 个卡槽，随时精炼你的 6 槽核心流派！';
+
+    return `
+      <div
+        class="deck-slot-tray ${isFull ? 'is-full-warning' : ''}"
+        data-testid="deck-slot-tray"
+      >
+        <div class="deck-slot-tray-head">
+          <span class="deck-slot-tray-title">🃏 已装备卡槽（点卡出售腾位返 60% 金币）</span>
+          <span class="px-tag slot-badge ${isFull ? 'slot-full' : ''}">卡槽 ${usedSlots} / ${maxSlots}</span>
+        </div>
+        <div class="deck-slot-tray-hint">${escapeHtml(hintText)}</div>
+        <div class="deck-slot-grid">
+          ${cardChipsHtml}
+          ${emptySlotsHtml}
+        </div>
+      </div>
+    `;
+  }
+
+  private bindDeckSellButtons(cards: Array<{ id: RogueCardId; stacks: number }>): void {
+    for (const { id, stacks } of cards) {
+      this.bindClick(`btn-sell-card-${id}`, () => {
+        const card = ROGUE_CARD_MAP[id];
+        const expectedRefund = getCardSellRefund(id, stacks);
+        const res = this.callbacks.onSellCard(id);
+        if (res.ok) {
+          const refund = res.refund ?? expectedRefund;
+          this.showToast(`💰 出售「${card.name}」返还 +¥${refund}，腾出 1 个卡槽！`);
+          this.forceRender();
+        } else {
+          this.showToast(res.reason ?? '当前无法出售该卡片！');
+        }
+      });
+    }
+  }
+
   private renderDraftModal(snapshot: HudSnapshot): void {
     const draft = snapshot.draft;
     const options = draft?.options ?? [];
     const freeLeft = draft?.freeRerollsLeft ?? 0;
     const rerollCost = draft?.rerollCost ?? 30;
     const canReroll = freeLeft > 0 || snapshot.money >= rerollCost;
+    const { used: usedSlots, max: maxSlots, isFull: isDeckFull } = getDeckSlotStats(snapshot);
+    const equippedCards = getEquippedCardList(snapshot.cards);
 
     const cardsHtml =
       options.length > 0
@@ -1460,8 +1623,16 @@ export class UIOverlays {
               const nextLv = Math.min(card.maxStacks, owned + 1);
               const isStarUp = owned === 1 && nextLv === 2;
               const isGoldEvo = owned >= 2 && nextLv >= 3;
+              const canUpgradeOwned = owned > 0 && owned < card.maxStacks;
+              const isSlotBlocked = isDeckFull && owned === 0;
               const role = CHAIN_ROLE_INFO[card.chainRole];
-              const evoClass = isGoldEvo ? 'is-gold-evo' : isStarUp ? 'is-star-up' : '';
+              const evoClass = isSlotBlocked
+                ? 'is-slot-blocked'
+                : isGoldEvo
+                  ? 'is-gold-evo'
+                  : isStarUp
+                    ? 'is-star-up'
+                    : '';
               const nextDesc = getCardLevelDesc(card, nextLv);
 
               const starProgHtml = isGoldEvo
@@ -1470,11 +1641,18 @@ export class UIOverlays {
                   ? '<span class="star-prog-badge star-up">⬆ 升星 Lv.1 → Lv.2</span>'
                   : '<span class="star-prog-badge new-card">✦ 新卡 Lv.1</span>';
 
-              const ctaLabel = isGoldEvo
-                ? '★ 升满 Lv.3 金卡质变 →'
-                : isStarUp
-                  ? '⬆ 升星至 ★★ Lv.2 →'
-                  : '点击收入构筑 →';
+              const freeSlotBadgeHtml =
+                isDeckFull && canUpgradeOwned
+                  ? '<span class="slot-free-upgrade-badge" data-testid="draft-free-upgrade-badge">★ 升星不占槽位!</span>'
+                  : '';
+
+              const ctaLabel = isSlotBlocked
+                ? `🔒 卡槽已满 (${usedSlots}/${maxSlots}) · 先卖旧卡腾位`
+                : isGoldEvo
+                  ? '★ 升满 Lv.3 金卡质变 →'
+                  : isStarUp
+                    ? '⬆ 升星至 ★★ Lv.2 →'
+                    : '点击收入构筑 →';
 
               return `
                 <button
@@ -1482,13 +1660,17 @@ export class UIOverlays {
                   id="btn-pick-card-${idx}"
                   data-testid="btn-pick-card-${idx}"
                   class="draft-card card-${card.rarity} ${evoClass}"
+                  ${isSlotBlocked ? 'disabled' : ''}
                 >
                   <div style="display:flex;flex-direction:column;gap:8px;">
                     <div class="draft-card-head">
                       <span class="rarity-badge ${card.rarity}">${escapeHtml(RARITY_LABELS[card.rarity])}</span>
                       <span class="chain-role-badge ${role.cls}">${escapeHtml(role.label)}</span>
                     </div>
-                    ${starProgHtml}
+                    <div class="draft-star-row">
+                      ${starProgHtml}
+                      ${freeSlotBadgeHtml}
+                    </div>
                     <div class="draft-card-hero">
                       <div class="draft-card-icon" aria-hidden="true">${escapeHtml(card.icon)}</div>
                       <div style="min-width:0;flex:1;">
@@ -1503,7 +1685,7 @@ export class UIOverlays {
                         : ''
                     }
                   </div>
-                  <div class="draft-card-cta">
+                  <div class="draft-card-cta ${isSlotBlocked ? 'slot-blocked' : ''}">
                     ${escapeHtml(ctaLabel)}
                   </div>
                 </button>
@@ -1516,6 +1698,10 @@ export class UIOverlays {
           </div>
         `;
 
+    const deckStripHtml = isDeckFull
+      ? this.buildDeckSlotStripHtml(equippedCards, usedSlots, maxSlots, 'draft')
+      : '';
+
     this.root.innerHTML = `
       <div class="px-backdrop" data-testid="overlay-draft">
         <section class="px-panel xl" role="dialog" aria-label="深夜肉鸽强化 3选1">
@@ -1523,7 +1709,7 @@ export class UIOverlays {
             <h2 class="px-panel-title">🎴 深夜肉鸽强化 · 3 选 1</h2>
             <div class="px-header-right">
               <span class="px-tag gold" data-testid="draft-money">¥${snapshot.money}</span>
-              <span class="px-tag">卡组 ${snapshot.totalCardCount}</span>
+              ${renderSlotHeaderBadgeHtml(usedSlots, maxSlots, 'draft-card-slots')}
               <button
                 type="button"
                 id="btn-draft-view-build"
@@ -1537,8 +1723,9 @@ export class UIOverlays {
 
           <div class="px-panel-body">
             <p style="font-size:12px;color:var(--zx-cream);">
-              挑选 1 张流派强化收入构筑！重复拿取同一张卡可升星至 <strong style="color:var(--zx-yellow);">★★★ Lv.3 金卡质变</strong>，引爆连锁永动机！
+              挑选 1 张流派强化收入构筑（上限 <strong style="color:var(--zx-cyan);">${maxSlots} 个核心卡槽</strong>）！重复拿取同一张卡升星至 <strong style="color:var(--zx-yellow);">★★★ Lv.3 金卡质变</strong> 不占额外槽位！
             </p>
+            ${deckStripHtml}
             <div class="draft-grid">
               ${cardsHtml}
             </div>
@@ -1567,6 +1754,10 @@ export class UIOverlays {
       </div>
     `;
 
+    if (isDeckFull) {
+      this.bindDeckSellButtons(equippedCards);
+    }
+
     options.forEach((cardId, idx) => {
       this.bindClick(`btn-pick-card-${idx}`, () => {
         const card = ROGUE_CARD_MAP[cardId];
@@ -1581,6 +1772,8 @@ export class UIOverlays {
           } else {
             this.showToast(`🎴 已获得「${card.name}」！进入深夜肉鸽大市场`);
           }
+        } else {
+          this.showToast(`⚠️ 卡槽已满 (${usedSlots}/${maxSlots})！请先出售一张旧卡腾位！`);
         }
       });
     });
@@ -1609,6 +1802,8 @@ export class UIOverlays {
 
   private renderShopModal(snapshot: HudSnapshot, save: SaveData): void {
     const liveMoney = snapshot.money;
+    const { used: usedSlots, max: maxSlots } = getDeckSlotStats(snapshot);
+    const equippedCards = getEquippedCardList(snapshot.cards);
     const activeTacticals = snapshot.activeTacticals ?? [];
     const boughtTacticals = snapshot.shopMarket?.boughtTacticals ?? [];
     const preparedCount = new Set([...activeTacticals, ...boughtTacticals]).size;
@@ -1616,6 +1811,8 @@ export class UIOverlays {
       (sum, p) => sum + (snapshot.priceBoosts?.[p.id] ?? 0),
       0,
     );
+
+    const buildSummary = this.shopTab === 'build' ? this.callbacks.getBuildSummary() : null;
 
     let bodyHtml = '';
     switch (this.shopTab) {
@@ -1632,7 +1829,7 @@ export class UIOverlays {
         bodyHtml = this.buildShopUpgradesHtml(snapshot, save, liveMoney);
         break;
       case 'build':
-        bodyHtml = this.buildInspectorHtml(this.callbacks.getBuildSummary());
+        bodyHtml = this.buildInspectorHtml(buildSummary ?? this.callbacks.getBuildSummary(), true);
         break;
     }
 
@@ -1643,6 +1840,7 @@ export class UIOverlays {
             <h2 class="px-panel-title">🏪 深夜肉鸽大市场</h2>
             <div class="px-header-right">
               <span class="px-tag gold" data-testid="shop-money">¥${liveMoney}</span>
+              ${renderSlotHeaderBadgeHtml(usedSlots, maxSlots, 'shop-card-slots')}
               <span class="px-tag hot" data-testid="shop-hearts">${formatHearts(snapshot.hearts, snapshot.maxHearts)}</span>
               <span class="px-tag" data-testid="shop-day">第 ${snapshot.day} 夜休整 · ★${save.reputation}</span>
             </div>
@@ -1698,7 +1896,7 @@ export class UIOverlays {
                 aria-selected="${this.shopTab === 'build'}"
                 class="px-tab ${this.shopTab === 'build' ? 'active' : ''}"
               >
-                🃏 当前 Build (${snapshot.totalCardCount})
+                🃏 当前 Build (${usedSlots}/${maxSlots})
               </button>
             </div>
 
@@ -1763,6 +1961,10 @@ export class UIOverlays {
     });
 
     if (this.shopTab === 'cards') {
+      if (equippedCards.length > 0) {
+        this.bindDeckSellButtons(equippedCards);
+      }
+
       this.bindClick('btn-shop-reroll', () => {
         const res = this.callbacks.onRerollShopMarket();
         if (res.ok) {
@@ -1789,7 +1991,7 @@ export class UIOverlays {
             }
             this.forceRender();
           } else {
-            this.showToast(res.reason ?? '资金不足，多炸两锅再来吧！');
+            this.showToast(res.reason ?? '资金不足或卡槽已满！');
           }
         });
       });
@@ -1834,6 +2036,9 @@ export class UIOverlays {
           }
         });
       }
+    } else if (this.shopTab === 'build') {
+      const currentBuild = buildSummary ?? this.callbacks.getBuildSummary();
+      this.bindDeckSellButtons(currentBuild.cards);
     }
   }
 
@@ -1842,6 +2047,13 @@ export class UIOverlays {
     const offers = market?.cardOffers ?? [];
     const rerollCost = market?.rerollCost ?? 45;
     const canReroll = Boolean(market) && liveMoney >= rerollCost;
+    const { used: usedSlots, max: maxSlots, isFull: isDeckFull } = getDeckSlotStats(snapshot);
+    const equippedCards = getEquippedCardList(snapshot.cards);
+
+    const deckStripHtml =
+      usedSlots > 0
+        ? this.buildDeckSlotStripHtml(equippedCards, usedSlots, maxSlots, 'shop')
+        : '';
 
     const shelfHtml =
       offers.length > 0
@@ -1853,17 +2065,22 @@ export class UIOverlays {
               const nextLv = Math.min(card.maxStacks, owned + 1);
               const isStarUp = !offer.sold && owned === 1 && nextLv === 2;
               const isGoldEvo = !offer.sold && owned >= 2 && nextLv >= 3 && !isMaxedOwned;
+              const canUpgradeOwned = !offer.sold && owned > 0 && !isMaxedOwned;
+              const isSlotBlocked = !offer.sold && !isMaxedOwned && isDeckFull && owned === 0;
               const role = CHAIN_ROLE_INFO[card.chainRole];
-              const canAfford = !offer.sold && !isMaxedOwned && liveMoney >= offer.price;
+              const canAfford =
+                !offer.sold && !isMaxedOwned && !isSlotBlocked && liveMoney >= offer.price;
               const displayDesc = getCardLevelDesc(card, offer.sold ? Math.max(1, owned) : nextLv);
 
               const cardStateClass = offer.sold
                 ? 'is-sold'
-                : isGoldEvo
-                  ? 'is-gold-evo'
-                  : isStarUp
-                    ? 'is-star-up'
-                    : '';
+                : isSlotBlocked
+                  ? 'is-slot-blocked'
+                  : isGoldEvo
+                    ? 'is-gold-evo'
+                    : isStarUp
+                      ? 'is-star-up'
+                      : '';
 
               const starProgHtml = offer.sold
                 ? '<span class="star-prog-badge sold">✓ 已售罄</span>'
@@ -1875,25 +2092,35 @@ export class UIOverlays {
                       ? '<span class="star-prog-badge star-up">⬆ 升星 Lv.1 → Lv.2</span>'
                       : '<span class="star-prog-badge new-card">新卡 Lv.1</span>';
 
-              const btnClass = offer.sold || isMaxedOwned
-                ? 'px-btn success sm'
-                : isGoldEvo && canAfford
-                  ? 'px-btn gold-evo-btn sm'
-                  : isStarUp && canAfford
-                    ? 'px-btn sm'
-                    : canAfford
-                      ? 'px-btn primary sm'
-                      : 'px-btn secondary sm';
+              const freeSlotBadgeHtml =
+                isDeckFull && canUpgradeOwned
+                  ? '<span class="slot-free-upgrade-badge" data-testid="shop-free-upgrade-badge">★ 升星不占槽位!</span>'
+                  : '';
+
+              const btnClass =
+                offer.sold || isMaxedOwned
+                  ? 'px-btn success sm'
+                  : isSlotBlocked
+                    ? 'px-btn slot-blocked-btn sm'
+                    : isGoldEvo && canAfford
+                      ? 'px-btn gold-evo-btn sm'
+                      : isStarUp && canAfford
+                        ? 'px-btn sm'
+                        : canAfford
+                          ? 'px-btn primary sm'
+                          : 'px-btn secondary sm';
 
               const btnText = offer.sold
                 ? '已售罄'
                 : isMaxedOwned
                   ? '★★★ 已满星'
-                  : isGoldEvo
-                    ? `★ 升星 ¥${offer.price}`
-                    : isStarUp
-                      ? `⬆ 升星 ¥${offer.price}`
-                      : `购买 ¥${offer.price}`;
+                  : isSlotBlocked
+                    ? `🔒 卡槽已满 (${usedSlots}/${maxSlots}) · 先卖旧卡腾位`
+                    : isGoldEvo
+                      ? `★ 升星 ¥${offer.price}`
+                      : isStarUp
+                        ? `⬆ 升星 ¥${offer.price}`
+                        : `购买 ¥${offer.price}`;
 
               return `
                 <article class="market-card card-${card.rarity} ${cardStateClass}">
@@ -1905,6 +2132,7 @@ export class UIOverlays {
                       </div>
                       ${starProgHtml}
                     </div>
+                    ${freeSlotBadgeHtml ? `<div class="draft-star-row">${freeSlotBadgeHtml}</div>` : ''}
                     <div class="draft-card-hero">
                       <div class="draft-card-icon" aria-hidden="true">${escapeHtml(card.icon)}</div>
                       <div style="min-width:0;flex:1;">
@@ -1924,7 +2152,7 @@ export class UIOverlays {
                     id="btn-shop-card-${idx}"
                     data-testid="btn-shop-card-${idx}"
                     class="${btnClass}"
-                    ${offer.sold || isMaxedOwned || !canAfford ? 'disabled' : ''}
+                    ${offer.sold || isMaxedOwned || isSlotBlocked || !canAfford ? 'disabled' : ''}
                   >
                     ${escapeHtml(btnText)}
                   </button>
@@ -1944,7 +2172,7 @@ export class UIOverlays {
           <div>
             <div class="market-shelf-title">🎴 深夜肉鸽强化卡货架（每夜精选 4 张）</div>
             <div class="market-shelf-sub">
-              买重已持有卡片自动升星，Lv.3 触发 <strong style="color:var(--zx-yellow);">★★★ 金卡质变</strong>！
+              核心上限 ${maxSlots} 卡槽 · 买重已持有卡片自动升星至 <strong style="color:var(--zx-yellow);">★★★ 金卡质变</strong>（不占新槽）！
             </div>
           </div>
           <button
@@ -1957,6 +2185,7 @@ export class UIOverlays {
             🔄 刷新货架 (¥${rerollCost})
           </button>
         </div>
+        ${deckStripHtml}
         <div class="market-card-grid">
           ${shelfHtml}
         </div>
@@ -2153,6 +2382,7 @@ export class UIOverlays {
       return;
     }
 
+    const { used: usedSlots, max: maxSlots } = getDeckSlotStats(snapshot);
     const bossDef = offer.isBossNight && offer.bossId ? BOSS_DEFINITIONS[offer.bossId] : null;
     const bossBannerHtml = bossDef
       ? `
@@ -2163,6 +2393,11 @@ export class UIOverlays {
           <div class="contract-boss-tagline">${escapeHtml(bossDef.subtitle)} — ${escapeHtml(bossDef.tagline)}</div>
           <div class="contract-boss-hint">
             <strong style="color:var(--zx-yellow);">💡 破局提示：</strong>${escapeHtml(bossDef.mechanicHint)}
+          </div>
+          <div class="contract-boss-phase2" data-testid="contract-boss-phase2">
+            <strong style="color:#ff94a8;">🔥 Boss 50% 血量触发二阶段狂暴!</strong>
+            <span class="contract-boss-phase2-title">${escapeHtml(bossDef.phase2Title)}</span>
+            <span>${escapeHtml(bossDef.phase2Hint)}</span>
           </div>
         </div>
       `
@@ -2218,6 +2453,7 @@ export class UIOverlays {
             <h2 class="px-panel-title">📜 第 ${offer.nextDay} 夜街区契约 · 2 选 1</h2>
             <div class="px-header-right">
               <span class="px-tag gold">¥${snapshot.money}</span>
+              ${renderSlotHeaderBadgeHtml(usedSlots, maxSlots, 'contract-card-slots')}
               <span class="px-tag hot">${formatHearts(snapshot.hearts, snapshot.maxHearts)}</span>
             </div>
           </header>
@@ -2244,7 +2480,7 @@ export class UIOverlays {
               data-testid="btn-contract-view-build"
               class="px-btn secondary sm"
             >
-              🃏 查看当前 Build (${snapshot.totalCardCount})
+              🃏 查看/管理 Build (${usedSlots}/${maxSlots})
             </button>
           </footer>
         </section>
@@ -2272,30 +2508,38 @@ export class UIOverlays {
     });
   }
 
-  private renderBuildModal(): void {
+  private renderBuildModal(snapshot: HudSnapshot): void {
     const build = this.callbacks.getBuildSummary();
+    const { used: usedSlots, max: maxSlots } = getDeckSlotStats(build);
+    const allowSell = canSellInPhase(snapshot.phase);
 
     this.root.innerHTML = `
       <div class="px-backdrop" data-testid="overlay-build">
         <section class="px-panel xl" role="dialog" aria-label="当前流派 Build 面板">
           <header class="px-panel-header">
             <h2 class="px-panel-title">🃏 当前流派 Build 面板</h2>
-            <button
-              type="button"
-              id="btn-close-build"
-              data-testid="btn-close-build"
-              class="px-btn secondary sm"
-            >
-              ✕ 关闭
-            </button>
+            <div class="px-header-right">
+              <span class="px-tag gold" data-testid="build-money">¥${snapshot.money}</span>
+              ${renderSlotHeaderBadgeHtml(usedSlots, maxSlots, 'build-card-slots')}
+              <button
+                type="button"
+                id="btn-close-build"
+                data-testid="btn-close-build"
+                class="px-btn secondary sm"
+              >
+                ✕ 关闭
+              </button>
+            </div>
           </header>
 
           <div class="px-panel-body">
-            ${this.buildInspectorHtml(build)}
+            ${this.buildInspectorHtml(build, allowSell)}
           </div>
 
           <footer class="px-panel-footer">
-            <span style="font-size:11px;color:var(--text-muted);">快捷键 Tab / I 可随时开关 Build 面板</span>
+            <span style="font-size:11px;color:var(--text-muted);">
+              快捷键 Tab / I 可随时开关 Build 面板 · 核心上限 ${maxSlots} 卡槽，可随时出售卡片返 60% 金币腾位
+            </span>
             <button
               type="button"
               id="btn-build-done"
@@ -2317,13 +2561,18 @@ export class UIOverlays {
       this.callbacks.onUiClick();
       this.closeBuild(true);
     });
+
+    if (allowSell) {
+      this.bindDeckSellButtons(build.cards);
+    }
   }
 
-  private buildInspectorHtml(build: BuildSummary): string {
+  private buildInspectorHtml(build: BuildSummary, allowSell = false): string {
     const starter = STARTER_MAP[build.starterId];
     const heatDef = HEAT_LEVELS[build.heat] ?? HEAT_LEVELS[0];
     const contract = build.activeContract ? NIGHT_CONTRACTS[build.activeContract] : null;
     const domInfo = build.dominantArchetype ? ARCHETYPE_INFO[build.dominantArchetype] : null;
+    const { used: usedSlots, max: maxSlots, isFull: isDeckFull } = getDeckSlotStats(build);
 
     const pigeonWorkers = build.pigeonWorkers ?? 0;
     const pigeonKingTier = build.pigeonKingTier ?? 0;
@@ -2386,6 +2635,7 @@ export class UIOverlays {
                 const role = CHAIN_ROLE_INFO[card.chainRole];
                 const activeDesc = getCardLevelDesc(card, stacks);
                 const isGold = stacks >= 3;
+                const refund = getCardSellRefund(id, stacks);
                 return `
                   <article class="build-card-item card-${card.rarity} ${isGold ? 'is-gold-card' : ''}">
                     <div class="shop-card-top">
@@ -2397,6 +2647,23 @@ export class UIOverlays {
                     </div>
                     <p class="shop-card-desc">${escapeHtml(activeDesc)}</p>
                     ${card.riskNote ? `<div class="risk-box">⚠️ ${escapeHtml(card.riskNote)}</div>` : ''}
+                    ${
+                      allowSell
+                        ? `
+                          <div class="build-card-footer">
+                            <span class="build-card-refund-hint">返 60% 金币并腾出 1 槽</span>
+                            <button
+                              type="button"
+                              id="btn-sell-card-${id}"
+                              data-testid="btn-sell-card-${id}"
+                              class="px-btn sell-card-btn sm"
+                            >
+                              💰 出售 +¥${refund}
+                            </button>
+                          </div>
+                        `
+                        : ''
+                    }
                   </article>
                 `;
               })
@@ -2469,7 +2736,8 @@ export class UIOverlays {
 
         <div>
           <div class="section-subhead">
-            <span>🎴 已收集流派卡 & 诅咒遗物 (${build.totalCards} 张)</span>
+            <span>🎴 已装备卡槽（点卡出售腾位返 60% 金币）· ${usedSlots} / ${maxSlots}</span>
+            <span class="px-tag slot-badge ${isDeckFull ? 'slot-full' : ''}">卡槽 ${usedSlots} / ${maxSlots} · 共 ${build.totalCards} 星</span>
           </div>
           ${cardsHtml}
         </div>
@@ -2668,6 +2936,7 @@ export class UIOverlays {
   private renderPauseModal(snapshot: HudSnapshot): void {
     const modeLabel = snapshot.mode === 'endless' ? `无尽第 ${snapshot.day} 夜` : `第 ${snapshot.day} 夜`;
     const heatLabel = snapshot.heat > 0 ? ` · 热度 ${snapshot.heat}` : '';
+    const { used: usedSlots, max: maxSlots } = getDeckSlotStats(snapshot);
 
     this.root.innerHTML = `
       <div class="px-backdrop" data-testid="overlay-pause">
@@ -2691,8 +2960,8 @@ export class UIOverlays {
                 <span class="stat-val">${snapshot.serveCount} 位 · x${snapshot.maxCombo}</span>
               </div>
               <div class="stat-box">
-                <span class="stat-label">已收集肉鸽卡</span>
-                <span class="stat-val">${snapshot.totalCardCount} 张</span>
+                <span class="stat-label">核心卡槽</span>
+                <span class="stat-val">${usedSlots} / ${maxSlots} (共 ${snapshot.totalCardCount} 星)</span>
               </div>
             </div>
 
@@ -2711,7 +2980,7 @@ export class UIOverlays {
                 data-testid="btn-pause-build"
                 class="px-btn"
               >
-                🃏 查看当前 Build (${snapshot.totalCardCount})
+                🃏 查看/管理 Build (${usedSlots}/${maxSlots})
               </button>
               <button
                 type="button"
@@ -2740,11 +3009,13 @@ export class UIOverlays {
             </div>
 
             <div class="diary-box" aria-label="键盘快捷键速查">
-              <strong style="color:var(--zx-yellow);">⌨ 极简爽玩快捷键：</strong><br />
+              <strong style="color:var(--zx-yellow);">⌨ 极简爽玩 & 应急快捷键：</strong><br />
               <strong style="color:var(--zx-cyan);">Q</strong> 智能按需下锅 ·
-              <strong style="color:var(--zx-yellow);">Space</strong> 终极一键爽键（弹熊孩子/收编鸽子/收全锅/飞袋出餐）·
-              <strong style="color:var(--zx-amber);">X</strong> 鸡王黄金时刻大招 ·
-              <strong style="color:var(--zx-green);">Tab / I</strong> 查看Build<br />
+              <strong style="color:var(--zx-yellow);">Space</strong> 终极一键爽键（弹熊孩子/收鸽/收全锅/飞袋）·
+              <strong style="color:var(--zx-amber);">X</strong> 鸡王黄金时刻 ·
+              <strong style="color:#66e8ff;">C</strong> 换油降火 ·
+              <strong style="color:#ff86a4;">V</strong> 抢修电闸 ·
+              <strong style="color:var(--zx-green);">Tab / I</strong> 查看/卖卡 Build<br />
               <span style="color:var(--text-muted);font-size:11px;">
                 旧快捷键全保留：W/E 鸡腿鸡块 · A/S/D 起锅 · J/K/L/U 撒料 · B 汉堡 · R 烤肠 · T/Y 冰饮 · 1/2/3 出餐 · F 补粉 · M 静音 · P/Esc 暂停
               </span>

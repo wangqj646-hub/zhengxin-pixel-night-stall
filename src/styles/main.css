@@ -512,21 +512,21 @@ body {
   grid-column: 1 / -1;
 }
 
-/* Quick 4-Step Guide Strip */
+/* Quick 6-Step Guide Strip */
 .guide-grid {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 6px;
 }
 
 .guide-step {
   background: var(--bg-card);
   border: 2px solid var(--border-pixel);
-  padding: 6px 5px;
+  padding: 5px 6px;
   text-align: center;
   display: flex;
   flex-direction: column;
-  gap: 3px;
+  gap: 2px;
   min-width: 0;
 }
 
@@ -567,13 +567,17 @@ body {
   transition: transform 90ms ease, filter 90ms ease, box-shadow 110ms ease;
 }
 
-.draft-card:hover {
+.draft-card:hover:not(:disabled) {
   transform: translateY(-4px);
   filter: brightness(1.08);
 }
 
-.draft-card:active {
+.draft-card:active:not(:disabled) {
   transform: translateY(1px);
+}
+
+.draft-card:disabled {
+  cursor: not-allowed;
 }
 
 .card-common {
@@ -750,6 +754,25 @@ body {
   font-size: 12px;
   color: var(--zx-cream);
   line-height: 1.45;
+}
+
+.contract-boss-phase2 {
+  background: rgba(58, 7, 18, 0.85);
+  border: 1.5px solid #ff5c7c;
+  border-left: 4px solid #ff3d5c;
+  padding: 6px 9px;
+  font-size: 11px;
+  color: #ffe2e8;
+  line-height: 1.45;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 5px;
+}
+
+.contract-boss-phase2-title {
+  color: var(--zx-yellow);
+  font-weight: 900;
 }
 
 .contract-grid {
@@ -1593,6 +1616,263 @@ body {
   text-overflow: ellipsis;
 }
 
+/* v4.0 Balatro-Style 6-Slot Core Deck Management */
+.px-tag.slot-badge {
+  border-color: var(--zx-cyan);
+  background: #102744;
+  color: #daf8ff;
+}
+
+.px-tag.slot-badge.slot-near {
+  border-color: var(--zx-amber);
+  background: #3a260a;
+  color: var(--zx-yellow);
+}
+
+.px-tag.slot-badge.slot-full {
+  border-color: var(--zx-yellow);
+  background: linear-gradient(90deg, #7c3800 0%, #c96200 50%, #7c3800 100%);
+  color: #fffde0;
+  box-shadow: 0 0 12px rgba(255, 194, 42, 0.65);
+  animation: slotFullGlow 1.35s ease-in-out infinite;
+}
+
+@keyframes slotFullGlow {
+  0%,
+  100% {
+    box-shadow: 0 0 8px rgba(255, 194, 42, 0.45);
+    filter: brightness(1);
+  }
+  50% {
+    box-shadow: 0 0 16px rgba(255, 228, 30, 0.85);
+    filter: brightness(1.12);
+  }
+}
+
+.deck-slot-tray {
+  background: linear-gradient(180deg, #101936 0%, #0b1126 100%);
+  border: 2px solid var(--border-pixel);
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.deck-slot-tray.is-full-warning {
+  border-color: var(--zx-amber);
+  background: linear-gradient(180deg, #2c1b0c 0%, #161530 100%);
+  box-shadow:
+    inset 0 0 0 1px rgba(255, 228, 30, 0.35),
+    0 0 16px rgba(255, 170, 43, 0.35);
+}
+
+.deck-slot-tray-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.deck-slot-tray-title {
+  font-size: 12px;
+  font-weight: 900;
+  color: var(--zx-yellow);
+}
+
+.deck-slot-tray-hint {
+  font-size: 11px;
+  color: var(--text-muted);
+  line-height: 1.35;
+}
+
+.deck-slot-tray.is-full-warning .deck-slot-tray-hint {
+  color: #ffe7a8;
+  font-weight: 800;
+}
+
+.deck-slot-grid {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.deck-slot-chip {
+  appearance: none;
+  font-family: var(--font-pixel);
+  text-align: left;
+  padding: 6px 6px;
+  border: 2px solid var(--border-pixel);
+  background: var(--bg-card);
+  color: var(--text-main);
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 5px;
+  min-width: 0;
+  box-shadow: 0 3px 0 #070a18;
+  transition: transform 70ms ease, filter 80ms ease, border-color 90ms ease;
+}
+
+.deck-slot-chip:hover {
+  transform: translateY(-2px);
+  filter: brightness(1.1);
+  border-color: var(--zx-yellow);
+}
+
+.deck-slot-chip:active {
+  transform: translateY(1px);
+}
+
+.deck-slot-chip.is-gold {
+  border-color: #fff066;
+  box-shadow: 0 0 8px rgba(255, 228, 30, 0.38), 0 3px 0 #070a18;
+}
+
+.deck-slot-chip-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 3px;
+  min-width: 0;
+}
+
+.deck-slot-chip-name {
+  font-size: 11px;
+  font-weight: 900;
+  color: var(--zx-yellow);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+
+.deck-slot-chip-star {
+  font-size: 9px;
+  color: #ffd952;
+  flex-shrink: 0;
+  letter-spacing: -1px;
+}
+
+.deck-slot-sell-pill {
+  display: block;
+  text-align: center;
+  padding: 2px 4px;
+  font-size: 10px;
+  font-weight: 900;
+  background: rgba(94, 24, 18, 0.9);
+  border: 1px solid var(--zx-amber);
+  color: #ffe899;
+  white-space: nowrap;
+}
+
+.deck-slot-chip:hover .deck-slot-sell-pill {
+  background: var(--zx-red);
+  border-color: var(--zx-yellow);
+  color: var(--zx-yellow);
+}
+
+.deck-slot-empty {
+  border: 2px dashed #293866;
+  background: rgba(9, 14, 32, 0.55);
+  color: #546696;
+  font-size: 10px;
+  font-weight: 800;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 48px;
+  padding: 4px;
+  text-align: center;
+}
+
+.draft-star-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.slot-free-upgrade-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 3px 7px;
+  font-size: 11px;
+  font-weight: 900;
+  background: linear-gradient(90deg, #135c34 0%, #24a159 50%, #135c34 100%);
+  border: 1.5px solid var(--zx-yellow);
+  color: #fffde0;
+  text-shadow: 1px 1px 0 #092c18;
+  box-shadow: 0 0 10px rgba(75, 227, 125, 0.45);
+  white-space: nowrap;
+}
+
+.draft-card.is-slot-blocked,
+.market-card.is-slot-blocked {
+  opacity: 0.72;
+  border-style: dashed;
+  filter: saturate(0.75);
+}
+
+.draft-card-cta.slot-blocked {
+  background: rgba(66, 32, 12, 0.85);
+  border-color: var(--zx-amber);
+  color: #ffd58a;
+  font-size: 11px;
+}
+
+.px-btn.slot-blocked-btn {
+  background: #3d2415;
+  color: #ffd58a;
+  border-color: #8c5319;
+  box-shadow: inset -2px -2px 0 #261409;
+  opacity: 0.85;
+  font-size: 11px;
+}
+
+.build-card-footer {
+  margin-top: auto;
+  padding-top: 6px;
+  border-top: 1px dashed rgba(158, 176, 214, 0.28);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.build-card-refund-hint {
+  font-size: 10px;
+  color: var(--text-muted);
+}
+
+.px-btn.sell-card-btn {
+  background: #5c2414;
+  color: #ffe89e;
+  border-color: #240c06;
+  box-shadow:
+    inset -2px -2px 0 #381208,
+    inset 1px 1px 0 #994626,
+    0 2px 0 #170704;
+  min-height: 30px;
+  padding: 4px 10px;
+  font-size: 11px;
+}
+
+.px-btn.sell-card-btn:hover:not(:disabled) {
+  background: #b53a14;
+  color: var(--zx-yellow);
+}
+
+/* Responsive: Tablet & Narrow Desktop */
+@media (max-width: 780px) {
+  .deck-slot-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
 /* Responsive: Mobile Portrait (390x844) & narrow viewports */
 @media (max-width: 680px) {
   .draft-grid {
@@ -1628,6 +1908,9 @@ body {
 }
 
 @media (max-width: 540px) {
+  .deck-slot-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
   .starter-picker-row {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
@@ -1691,6 +1974,20 @@ body {
   .market-card {
     padding: 7px 8px;
     gap: 5px;
+  }
+  .deck-slot-tray {
+    padding: 5px 7px;
+    gap: 4px;
+  }
+  .deck-slot-tray-hint {
+    font-size: 10px;
+  }
+  .deck-slot-chip {
+    padding: 4px 5px;
+    gap: 3px;
+  }
+  .deck-slot-empty {
+    min-height: 36px;
   }
   .title-hero {
     gap: 3px;
@@ -1757,6 +2054,10 @@ body {
   .contract-boss-banner {
     padding: 7px 10px;
     gap: 3px;
+  }
+  .contract-boss-phase2 {
+    padding: 4px 7px;
+    font-size: 10px;
   }
   .contract-card {
     padding: 8px;

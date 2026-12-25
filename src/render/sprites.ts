@@ -1393,13 +1393,15 @@ export function drawRascalMischiefSprite(
   targetStation: RascalMischiefState['targetStation'],
   time: number,
   scale = 2,
+  variant: 0 | 1 = 0,
 ): void {
   const s = Math.max(1, Math.floor(scale));
   const isFlicked = phase === 'flicked';
+  const isTwin = variant === 1;
   const hop = isFlicked
     ? -Math.round((time * 24) % 10)
-    : -Math.round(Math.abs(Math.sin(time * 13)) * 3.5);
-  const wiggle = isFlicked ? Math.round(Math.sin(time * 28) * 2) : Math.round(Math.sin(time * 9) * 1);
+    : -Math.round(Math.abs(Math.sin(time * (isTwin ? 14.5 : 13) + (isTwin ? 1.4 : 0))) * 3.5);
+  const wiggle = isFlicked ? Math.round(Math.sin(time * 28) * 2) : Math.round(Math.sin(time * 9 + variant) * 1);
 
   const ix = Math.floor(cx - 10 * s) + wiggle * s;
   const iy = Math.floor(cy - 11 * s) + hop * s;
@@ -1411,22 +1413,22 @@ export function drawRascalMischiefSprite(
   }
 
   // Kicking sneakers
-  const kick = Math.floor(time * 14) % 2;
+  const kick = Math.floor(time * 14 + variant) % 2;
   ctx.fillStyle = '#111524';
   ctx.fillRect(ix + 5 * s, iy + (18 + (kick === 0 ? 0 : 1)) * s, 4 * s, 3 * s);
   ctx.fillRect(ix + 11 * s, iy + (18 + (kick === 1 ? 0 : 1)) * s, 4 * s, 3 * s);
-  ctx.fillStyle = PALETTE.zxWhite;
+  ctx.fillStyle = isTwin ? PALETTE.neonCyan : PALETTE.zxWhite;
   ctx.fillRect(ix + 6 * s, iy + (19 + (kick === 0 ? 0 : 1)) * s, 2 * s, 1 * s);
   ctx.fillRect(ix + 12 * s, iy + (19 + (kick === 1 ? 0 : 1)) * s, 2 * s, 1 * s);
 
-  // Striped yellow-magenta mischief shirt + blue overalls
+  // Striped mischief shirt + overalls (variant 0: pink/yellow; variant 1: orange/purple twin!)
   ctx.fillStyle = '#111524';
   ctx.fillRect(ix + 4 * s, iy + 12 * s, 12 * s, 7 * s);
-  ctx.fillStyle = PALETTE.bossRascalPink;
+  ctx.fillStyle = isTwin ? PALETTE.phoenixOrange : PALETTE.bossRascalPink;
   ctx.fillRect(ix + 5 * s, iy + 13 * s, 10 * s, 5 * s);
-  ctx.fillStyle = PALETTE.zxYellow;
+  ctx.fillStyle = isTwin ? PALETTE.neonGreen : PALETTE.zxYellow;
   ctx.fillRect(ix + 5 * s, iy + 15 * s, 10 * s, 1 * s);
-  ctx.fillStyle = '#295EC7';
+  ctx.fillStyle = isTwin ? '#4D2B8C' : '#295EC7';
   ctx.fillRect(ix + 6 * s, iy + 13 * s, 2 * s, 5 * s);
   ctx.fillRect(ix + 12 * s, iy + 13 * s, 2 * s, 5 * s);
 
@@ -1439,18 +1441,24 @@ export function drawRascalMischiefSprite(
   ctx.fillRect(ix + 5 * s, iy + 8 * s, 2 * s, 2 * s);
   ctx.fillRect(ix + 13 * s, iy + 8 * s, 2 * s, 2 * s);
 
-  // Backwards bright red baseball cap!
+  // Backwards baseball cap (variant 0: bright red; variant 1: electric cyan-purple twin!)
   ctx.fillStyle = '#111524';
   ctx.fillRect(ix + 3 * s, iy, 14 * s, 5 * s);
-  ctx.fillStyle = PALETTE.zxRed;
+  ctx.fillStyle = isTwin ? '#0D8DB8' : PALETTE.zxRed;
   ctx.fillRect(ix + 4 * s, iy + 1 * s, 12 * s, 3 * s);
-  ctx.fillStyle = PALETTE.zxWhite;
+  ctx.fillStyle = isTwin ? PALETTE.zxYellow : PALETTE.zxWhite;
   ctx.fillRect(ix + 7 * s, iy + 1 * s, 4 * s, 2 * s);
-  // Rear cap brim sticking right
+  // Rear cap brim sticking right (or left for twin!)
   ctx.fillStyle = '#111524';
-  ctx.fillRect(ix + 15 * s, iy + 2 * s, 5 * s, 3 * s);
-  ctx.fillStyle = PALETTE.zxRedLight;
-  ctx.fillRect(ix + 15 * s, iy + 3 * s, 4 * s, 1 * s);
+  if (isTwin) {
+    ctx.fillRect(ix, iy + 2 * s, 5 * s, 3 * s);
+    ctx.fillStyle = PALETTE.neonCyan;
+    ctx.fillRect(ix + 1 * s, iy + 3 * s, 4 * s, 1 * s);
+  } else {
+    ctx.fillRect(ix + 15 * s, iy + 2 * s, 5 * s, 3 * s);
+    ctx.fillStyle = PALETTE.zxRedLight;
+    ctx.fillRect(ix + 15 * s, iy + 3 * s, 4 * s, 1 * s);
+  }
   // Spiky brown hair bangs
   ctx.fillStyle = '#3B2314';
   ctx.fillRect(ix + 5 * s, iy + 4 * s, 2 * s, 2 * s);
@@ -2085,4 +2093,256 @@ export function drawConveyorBeltSprite(
     ctx.fillRect(rx + 1, midY, 1, 1);
   }
 }
+
+// ============================================================================
+// 9. v4.0 OIL COOL ICON, CIRCUIT BREAKER PANEL, ELECTRIC SPARKS,
+//    BOSS 2 GRUDGE AURA & TAKEOUT OVERFLOW SCOOTER BAG
+// ============================================================================
+
+/**
+ * Crisp pixel ice-cube / cool oil droplet icon for the `cool_oil` button.
+ */
+export function drawOilCoolIcon(
+  ctx: CanvasRenderingContext2D,
+  cx: number,
+  cy: number,
+  urgent: boolean,
+  time: number,
+): void {
+  const ix = Math.floor(cx - 5);
+  const iy = Math.floor(cy - 5);
+  const pulse = urgent && Math.floor(time * 10) % 2 === 0;
+
+  // Outer ice crystal border
+  ctx.fillStyle = '#072233';
+  ctx.fillRect(ix + 1, iy, 8, 10);
+  ctx.fillRect(ix, iy + 1, 10, 8);
+
+  // Translucent cyan ice cube body
+  ctx.fillStyle = pulse ? PALETTE.zxWhite : PALETTE.oilCoolCyan;
+  ctx.fillRect(ix + 1, iy + 1, 8, 8);
+  ctx.fillStyle = PALETTE.iceLight;
+  ctx.fillRect(ix + 2, iy + 2, 4, 3);
+  ctx.fillStyle = '#1896BA';
+  ctx.fillRect(ix + 5, iy + 5, 3, 3);
+
+  // Specular glint
+  ctx.fillStyle = PALETTE.zxWhite;
+  ctx.fillRect(ix + 2, iy + 2, 2, 1);
+  if (urgent) {
+    ctx.fillStyle = pulse ? PALETTE.zxYellow : PALETTE.zxWhite;
+    ctx.fillRect(ix + 7, iy + 1, 2, 2);
+  }
+}
+
+/**
+ * Industrial pixel Electric Breaker Panel with caution stripes, flip lever,
+ * crackling sparks, and segmented progress pips (`circuitBreaker.active`).
+ * Layer 1 pure pixel art — ZERO text!
+ */
+export function drawCircuitBreakerPanelSprite(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  clicksDone: number,
+  clicksNeeded: number,
+  time: number,
+  flashTimer: number,
+): void {
+  const ix = Math.floor(x);
+  const iy = Math.floor(y);
+  const iw = Math.floor(w);
+  const ih = Math.floor(h);
+  const pulse = Math.floor(time * 12) % 2 === 0;
+  const flash = flashTimer > 0;
+
+  // Pulsing outer electric danger glow
+  ctx.fillStyle = rgba(
+    flash ? PALETTE.zxWhite : pulse ? PALETTE.breakerHazardYellow : PALETTE.breakerSparkCyan,
+    flash ? 0.45 : 0.24,
+  );
+  ctx.fillRect(ix - 3, iy - 3, iw + 6, ih + 6);
+
+  // Heavy steel enclosure
+  ctx.fillStyle = '#070A17';
+  ctx.fillRect(ix, iy, iw, ih);
+  ctx.fillStyle = flash
+    ? PALETTE.zxWhite
+    : pulse
+      ? PALETTE.breakerHazardYellow
+      : PALETTE.breakerDangerRed;
+  ctx.fillRect(ix + 1, iy, iw - 2, 2);
+  ctx.fillRect(ix + 1, iy + ih - 2, iw - 2, 2);
+  ctx.fillRect(ix, iy + 1, 2, ih - 2);
+  ctx.fillRect(ix + iw - 2, iy + 1, 2, ih - 2);
+
+  // Panel interior
+  ctx.fillStyle = PALETTE.breakerPanelBg;
+  ctx.fillRect(ix + 2, iy + 2, iw - 4, ih - 4);
+
+  // Top & bottom hazard yellow/black stripes
+  const stripeW = 8;
+  const shift = Math.floor(time * 24) % (stripeW * 2);
+  for (let sx = ix + 3; sx < ix + iw - 3; sx += stripeW) {
+    const idx = Math.floor((sx + shift) / stripeW);
+    ctx.fillStyle = idx % 2 === 0 ? PALETTE.breakerHazardYellow : '#1B1D26';
+    const segW = Math.min(stripeW, ix + iw - 3 - sx);
+    ctx.fillRect(sx, iy + 2, segW, 3);
+    ctx.fillRect(sx, iy + ih - 5, segW, 3);
+  }
+
+  // Left chunky mechanical breaker switch housing & flip lever
+  const lx = ix + 7;
+  const ly = iy + 8;
+  const lw = 18;
+  const lh = ih - 16;
+  ctx.fillStyle = '#0A0E1B';
+  ctx.fillRect(lx, ly, lw, lh);
+  ctx.fillStyle = PALETTE.steelMid;
+  ctx.fillRect(lx + 1, ly + 1, lw - 2, lh - 2);
+  ctx.fillStyle = '#0D1322';
+  ctx.fillRect(lx + 4, ly + 3, lw - 8, lh - 6);
+
+  // Lever moves upward smoothly as clicksDone progresses from 0 -> clicksNeeded!
+  const frac = clicksNeeded > 0 ? Math.max(0, Math.min(1, clicksDone / clicksNeeded)) : 0;
+  const knobH = 8;
+  const travel = Math.max(2, lh - 6 - knobH);
+  const knobY = Math.round(ly + 3 + travel * (1 - frac));
+  ctx.fillStyle = frac >= 0.75 ? PALETTE.neonGreen : PALETTE.breakerDangerRed;
+  ctx.fillRect(lx + 2, knobY, lw - 4, knobH);
+  ctx.fillStyle = PALETTE.zxWhite;
+  ctx.fillRect(lx + 3, knobY + 1, lw - 6, 2);
+
+  // Targeting animated corner brackets around the panel
+  const bracketCol = pulse ? PALETTE.breakerHazardYellow : PALETTE.breakerSparkCyan;
+  ctx.fillStyle = bracketCol;
+  ctx.fillRect(ix - 2, iy - 2, 12, 2);
+  ctx.fillRect(ix - 2, iy - 2, 2, 12);
+  ctx.fillRect(ix + iw - 10, iy - 2, 12, 2);
+  ctx.fillRect(ix + iw, iy - 2, 2, 12);
+  ctx.fillRect(ix - 2, iy + ih, 12, 2);
+  ctx.fillRect(ix - 2, iy + ih - 10, 2, 12);
+  ctx.fillRect(ix + iw - 10, iy + ih, 12, 2);
+  ctx.fillRect(ix + iw, iy + ih - 10, 2, 12);
+
+  // Crackling pixel lightning arcs around breaker corners!
+  drawElectricSparks(ctx, ix - 4, iy - 4, iw + 8, ih + 8, time, 7);
+}
+
+/**
+ * Crackling cyan-yellow pixel electric arcs drawn over frozen automation gear
+ * or the tripped circuit breaker panel.
+ */
+export function drawElectricSparks(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  time: number,
+  seed = 1,
+): void {
+  const tick = Math.floor(time * 16 + seed * 3);
+  const boltCount = 3;
+  for (let b = 0; b < boltCount; b++) {
+    const hash = (tick * 17 + b * 31 + seed * 13) % 100;
+    const bx = Math.floor(x + ((hash * 7) % Math.max(8, Math.floor(w - 8))));
+    const by = Math.floor(y + ((hash * 11) % Math.max(6, Math.floor(h - 6))));
+    const col = (tick + b) % 2 === 0 ? PALETTE.breakerSparkCyan : PALETTE.breakerHazardYellow;
+    ctx.fillStyle = col;
+    // Jagged 3-segment zigzag pixel bolt
+    ctx.fillRect(bx, by, 4, 1);
+    ctx.fillRect(bx + 2, by + 1, 3, 1);
+    ctx.fillRect(bx + 1, by + 2, 4, 1);
+    ctx.fillStyle = PALETTE.zxWhite;
+    ctx.fillRect(bx + 2, by + 1, 1, 1);
+  }
+}
+
+/**
+ * Crackling purple-crimson dark static aura orbiting Chicken King Helper
+ * during Boss 2 Phase 2 auto-serve paralysis!
+ */
+export function drawPurpleGrudgeAura(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  time: number,
+): void {
+  const ix = Math.floor(x);
+  const iy = Math.floor(y);
+  const iw = Math.floor(w);
+  const ih = Math.floor(h);
+  const pulse = 0.5 + 0.5 * Math.sin(time * 12);
+
+  ctx.fillStyle = rgba(PALETTE.bossOvertimePurple, 0.22 + pulse * 0.14);
+  ctx.fillRect(ix - 2, iy - 2, iw + 4, ih + 4);
+
+  // Orbiting purple-red static blocks
+  const tick = Math.floor(time * 14);
+  for (let i = 0; i < 6; i++) {
+    const ang = time * 4.2 + (i * Math.PI * 2) / 6;
+    const sx = Math.floor(ix + iw * 0.5 + Math.cos(ang) * (iw * 0.52));
+    const sy = Math.floor(iy + ih * 0.5 + Math.sin(ang) * (ih * 0.48));
+    ctx.fillStyle = (tick + i) % 2 === 0 ? PALETTE.bossOvertimePurple : PALETTE.enrageCrimson;
+    ctx.fillRect(sx - 1, sy - 1, 3, 2);
+    if (i % 2 === 0) {
+      ctx.fillStyle = PALETTE.zxWhite;
+      ctx.fillRect(sx, sy, 1, 1);
+    }
+  }
+}
+
+/**
+ * Cute mini flying pixel takeout delivery bag with flapping speed-wings
+ * & scooter wind streaks for `takeout_overflow` (顺风外卖单)!
+ */
+export function drawTakeoutScooterBag(
+  ctx: CanvasRenderingContext2D,
+  cx: number,
+  cy: number,
+  time: number,
+): void {
+  const ix = Math.floor(cx);
+  const iy = Math.floor(cy);
+  const wingUp = Math.floor(time * 18) % 2 === 0;
+
+  // Cyan-gold scooter speed wind streaks trailing to the left
+  ctx.fillStyle = rgba(PALETTE.neonCyan, 0.85);
+  ctx.fillRect(ix - 15, iy - 3, 7, 1);
+  ctx.fillRect(ix - 18, iy + 1, 10, 2);
+  ctx.fillStyle = rgba(PALETTE.zxYellow, 0.8);
+  ctx.fillRect(ix - 13, iy + 5, 6, 1);
+
+  // Flapping little white speed-wing on top-left of bag
+  ctx.fillStyle = PALETTE.zxWhite;
+  if (wingUp) {
+    ctx.fillRect(ix - 9, iy - 8, 5, 2);
+    ctx.fillRect(ix - 6, iy - 6, 4, 2);
+  } else {
+    ctx.fillRect(ix - 9, iy - 2, 5, 2);
+    ctx.fillRect(ix - 6, iy - 4, 4, 2);
+  }
+
+  // Mini 正新 takeout kraft bag (10x12)
+  ctx.fillStyle = '#5E3812';
+  ctx.fillRect(ix - 5, iy - 6, 10, 12);
+  ctx.fillStyle = '#F2C97D';
+  ctx.fillRect(ix - 4, iy - 5, 8, 10);
+  // Signature red-yellow stripe
+  ctx.fillStyle = PALETTE.zxRed;
+  ctx.fillRect(ix - 4, iy - 4, 8, 2);
+  ctx.fillStyle = PALETTE.zxYellow;
+  ctx.fillRect(ix - 4, iy - 2, 8, 1);
+  // Glowing cyan takeout seal dot
+  ctx.fillStyle = PALETTE.neonCyan;
+  ctx.fillRect(ix - 2, iy + 1, 4, 3);
+  ctx.fillStyle = PALETTE.zxWhite;
+  ctx.fillRect(ix - 1, iy + 2, 2, 1);
+}
+
 

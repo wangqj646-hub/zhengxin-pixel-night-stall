@@ -59,7 +59,7 @@ interface GameDebugBridge {
   proceedFromSettlement: () => void;
   continueIntoEndless: () => void;
   cashOutRun: () => RunOverSummary;
-  pickDraftCard: (cardId: RogueCardId) => boolean;
+  pickDraftCard: (cardId: RogueCardId, replaceCardId?: RogueCardId) => boolean;
   rerollDraft: () => { ok: boolean; reason?: string };
   skipDraft: () => void;
   proceedFromShop: () => void;
@@ -71,7 +71,7 @@ interface GameDebugBridge {
   unlockStarter: (starterId: StarterId) => { ok: boolean; reason?: string };
   buyMetaTalent: (talentId: MetaTalentId) => { ok: boolean; reason?: string };
   setHeat: (heat: HeatLevel) => void;
-  flickRascal: () => boolean;
+  flickRascal: (index?: number) => boolean;
   forceTriggerRascal: () => void;
   forceJumpToNight: (day: number, contractId?: NightContractId) => void;
   forceOpenDraft: () => void;
@@ -86,7 +86,10 @@ interface GameDebugBridge {
   giveCard: (cardId: RogueCardId, level?: number) => void;
   setUltFull: () => void;
   activateUltimate: () => boolean;
-  buyShopCard: (index: number) => {
+  buyShopCard: (
+    index: number,
+    replaceCardId?: RogueCardId,
+  ) => {
     ok: boolean;
     cardId?: RogueCardId;
     newLevel?: number;
@@ -98,6 +101,17 @@ interface GameDebugBridge {
   smartSpace: () => boolean;
   smartPrep: () => boolean;
   recruitPigeon: () => void;
+
+  // v4 6-Slot Balatro Deck, Oil Overheat, Circuit Breaker, Bullet-Time, Boss Phase-2 & Takeout Overflow Hooks
+  getUsedCardSlots: () => number;
+  canAcquireCard: (cardId: RogueCardId) => boolean;
+  sellCard: (cardId: RogueCardId) => { ok: boolean; refund?: number; reason?: string };
+  coolOil: () => boolean;
+  repairBreaker: () => boolean;
+  setOilHeat: (heat: number) => void;
+  forceBulletTime: (title?: string, sub?: string) => void;
+  forceBossPhase2: () => void;
+  fillPlatingOverflow: () => void;
 }
 
 declare global {
@@ -274,9 +288,9 @@ function bootstrap(): void {
       engine.cashOutRun();
       syncNow(true);
     },
-    onPickDraftCard: (cardId: RogueCardId) => {
+    onPickDraftCard: (cardId: RogueCardId, replaceCardId?: RogueCardId) => {
       sound.unlock();
-      const ok = engine.pickDraftCard(cardId);
+      const ok = engine.pickDraftCard(cardId, replaceCardId);
       syncNow(true);
       return ok;
     },
@@ -291,10 +305,16 @@ function bootstrap(): void {
       engine.skipDraft();
       syncNow(true);
     },
-    onBuyShopCard: (index: number) => {
+    onBuyShopCard: (index: number, replaceCardId?: RogueCardId) => {
       sound.unlock();
-      const result = engine.buyShopCard(index);
+      const result = engine.buyShopCard(index, replaceCardId);
       syncNow();
+      return result;
+    },
+    onSellCard: (cardId: RogueCardId) => {
+      sound.unlock();
+      const result = engine.sellCard(cardId);
+      syncNow(true);
       return result;
     },
     onRerollShopMarket: () => {
@@ -500,6 +520,16 @@ function bootstrap(): void {
         flushEffectsAndAudio();
         return handled;
       }
+      case 'cool_oil': {
+        const handled = engine.coolOil();
+        flushEffectsAndAudio();
+        return handled;
+      }
+      case 'repair_breaker': {
+        const handled = engine.repairBreaker();
+        flushEffectsAndAudio();
+        return handled;
+      }
       default: {
         const handled = engine.handleAction(action);
         flushEffectsAndAudio();
@@ -693,6 +723,12 @@ function bootstrap(): void {
       case 'KeyX':
         dispatchHitboxAction({ type: 'activate_ult' });
         break;
+      case 'KeyC':
+        dispatchHitboxAction({ type: 'cool_oil' });
+        break;
+      case 'KeyV':
+        dispatchHitboxAction({ type: 'repair_breaker' });
+        break;
       case 'Digit1':
         dispatchHitboxAction({ type: 'serve_customer', slotIndex: 0 });
         break;
@@ -817,8 +853,8 @@ function bootstrap(): void {
       syncNow(true);
       return summary;
     },
-    pickDraftCard: (cardId: RogueCardId) => {
-      const ok = engine.pickDraftCard(cardId);
+    pickDraftCard: (cardId: RogueCardId, replaceCardId?: RogueCardId) => {
+      const ok = engine.pickDraftCard(cardId, replaceCardId);
       syncNow(true);
       return ok;
     },
@@ -870,8 +906,8 @@ function bootstrap(): void {
       engine.setHeat(heat);
       syncNow();
     },
-    flickRascal: () => {
-      const ok = engine.flickRascal();
+    flickRascal: (index?: number) => {
+      const ok = engine.flickRascal(index);
       syncNow(true);
       return ok;
     },
@@ -924,8 +960,8 @@ function bootstrap(): void {
       syncNow(true);
       return ok;
     },
-    buyShopCard: (index: number) => {
-      const res = engine.buyShopCard(index);
+    buyShopCard: (index: number, replaceCardId?: RogueCardId) => {
+      const res = engine.buyShopCard(index, replaceCardId);
       syncNow(true);
       return res;
     },
@@ -958,6 +994,41 @@ function bootstrap(): void {
       engine.forceRecruitPigeon();
       syncNow(true);
     },
+
+    // v4 6-Slot Balatro Deck, Oil Overheat, Circuit Breaker, Bullet-Time, Boss Phase-2 & Takeout Overflow Hooks
+    getUsedCardSlots: () => engine.getUsedCardSlots(),
+    canAcquireCard: (cardId: RogueCardId) => engine.canAcquireCard(cardId),
+    sellCard: (cardId: RogueCardId) => {
+      const res = engine.sellCard(cardId);
+      syncNow(true);
+      return res;
+    },
+    coolOil: () => {
+      const ok = engine.coolOil();
+      syncNow(true);
+      return ok;
+    },
+    repairBreaker: () => {
+      const ok = engine.repairBreaker();
+      syncNow(true);
+      return ok;
+    },
+    setOilHeat: (heat: number) => {
+      engine.setDebugOilHeat(heat);
+      syncNow(true);
+    },
+    forceBulletTime: (title?: string, sub?: string) => {
+      engine.forceTriggerBulletTime(title, sub);
+      syncNow(true);
+    },
+    forceBossPhase2: () => {
+      engine.forceTriggerBossPhase2();
+      syncNow(true);
+    },
+    fillPlatingOverflow: () => {
+      engine.forceFillPlatingOverflow();
+      syncNow(true);
+    },
   };
 
   // Main animation loop
@@ -985,6 +1056,7 @@ function bootstrap(): void {
       rush: isPlaying && isRush,
       boss: isBossActive,
       ultActive: isPlaying && snapshot.ultActiveTimer > 0,
+      bulletTime: isPlaying && snapshot.bulletTime.active,
       rainIntensity: snapshot.rainIntensity,
       activeFryers: isPlaying ? engine.getActiveFryingCount() : 0,
     });

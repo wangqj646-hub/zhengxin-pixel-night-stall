@@ -2,8 +2,12 @@ import { afterEach, describe, expect, it } from 'vitest';
 import {
   BOSS_DEFINITIONS,
   createDefaultPriceBoosts,
+  ECONOMY_CAPS,
   FOODS,
+  getCardSellRefund,
   getDayConfig,
+  HEAT_LEVELS,
+  MAX_CORE_CARD_SLOTS,
   META_TALENT_MAP,
   ROGUE_CARD_MAP,
   STARTER_MAP,
@@ -42,7 +46,7 @@ function createSeededRng(seed: number): () => number {
   };
 }
 
-/** Helper to create an engine pre-loaded with specific v3 build options for targeted tests */
+/** Helper to create an engine pre-loaded with specific v4 build options for targeted tests */
 function createEngineWithBuild(
   opts: {
     cards?: Partial<Record<RogueCardId, number>>;
@@ -110,7 +114,7 @@ function createEngineWithBuild(
   return new GameEngine(save, opts.rng ?? createSeededRng(opts.seed ?? 4242));
 }
 
-/** Simulates a player playing one complete shift using v3 controls */
+/** Simulates a player playing one complete shift using v4 controls */
 function simulateShiftBot(
   engine: GameEngine,
   options: {
@@ -147,23 +151,37 @@ function simulateShiftBot(
     const singleActionMode = actionDelay > 0;
     let acted = false;
 
+    // v4 Active Intervention 1: Repair tripped Circuit Breaker!
+    if (snap.circuitBreaker.active) {
+      if (engine.repairBreaker()) {
+        acted = true;
+      }
+    }
+
+    // v4 Active Intervention 2: Cool overheated / locked oil!
+    if ((!singleActionMode || !acted) && (snap.oilLockTimer > 0 || snap.oilHeat >= 85)) {
+      if (engine.coolOil()) {
+        acted = true;
+      }
+    }
+
     // Activate Golden Time Ultimate whenever ready!
-    if (snap.ultCharge >= 100 && snap.ultActiveTimer <= 0) {
+    if ((!singleActionMode || !acted) && snap.ultCharge >= 100 && snap.ultActiveTimer <= 0) {
       if (engine.activateUltimate()) {
         acted = true;
       }
     }
 
-    // 0. Flick rascal mischief if active
-    if (
-      (!singleActionMode || !acted) &&
-      flickRascals &&
-      snap.rascal.active &&
-      (snap.rascal.phase === 'incoming' || snap.rascal.phase === 'mischief') &&
-      snap.rascal.timer >= 0.6
-    ) {
-      if (engine.flickRascal()) {
-        acted = true;
+    // 0. Flick active rascal(s) mischief (supports dual Phase-2 rascals!)
+    if ((!singleActionMode || !acted) && flickRascals) {
+      for (let rIdx = 0; rIdx < 2; rIdx++) {
+        const r = snap.rascals[rIdx];
+        if (r.active && (r.phase === 'incoming' || r.phase === 'mischief') && r.timer >= 0.5) {
+          if (engine.flickRascal(rIdx)) {
+            acted = true;
+            if (singleActionMode) break;
+          }
+        }
       }
     }
 
@@ -403,7 +421,7 @@ describe('1. Save System v3 & v1/v2 -> v3 migration', () => {
 
     const initial = createInitialSave();
     expect(initial.version).toBe(CURRENT_SAVE_VERSION);
-    expect(initial.version).toBe(3);
+    expect(initial.version).toBe(4);
     expect(initial.upgrades.auto_fryer_arm).toBe(0);
     expect(initial.upgrades.smart_conveyor).toBe(0);
     expect(initial.meta).toEqual(meta);
@@ -414,7 +432,7 @@ describe('1. Save System v3 & v1/v2 -> v3 migration', () => {
     expect(resetSave()).toEqual(initial);
   });
 
-  it('2. migrates legacy v1 saves cleanly to v3 with welcome Star Emblems capped at 60', () => {
+  it('2. migrates legacy v1 saves cleanly to v4 with welcome Star Emblems capped at 60', () => {
     const store = installMockStorage();
 
     store.set(
@@ -433,7 +451,7 @@ describe('1. Save System v3 & v1/v2 -> v3 migration', () => {
     );
 
     const migrated5 = loadSave();
-    expect(migrated5.version).toBe(3);
+    expect(migrated5.version).toBe(4);
     expect(migrated5.meta.starEmblems).toBe(32);
     expect(migrated5.upgrades.dual_fryer).toBe(1);
     expect(migrated5.upgrades.auto_fryer_arm).toBe(0);
@@ -446,7 +464,7 @@ describe('1. Save System v3 & v1/v2 -> v3 migration', () => {
     expect(loadSave().meta.starEmblems).toBe(60);
   });
 
-  it('3. migrates legacy v2 saves cleanly to v3, populating priceBoosts, activeTacticals, pigeonSquad & shopMarket', () => {
+  it('3. migrates legacy v2 saves cleanly to v4, populating priceBoosts, activeTacticals, pigeonSquad & shopMarket', () => {
     const store = installMockStorage();
     store.set(
       SAVE_STORAGE_KEY,
@@ -492,7 +510,7 @@ describe('1. Save System v3 & v1/v2 -> v3 migration', () => {
     );
 
     const migrated = loadSave();
-    expect(migrated.version).toBe(3);
+    expect(migrated.version).toBe(4);
     expect(migrated.activeRun).not.toBeNull();
     expect(migrated.activeRun!.priceBoosts).toEqual(createDefaultPriceBoosts());
     expect(migrated.activeRun!.activeTacticals).toEqual([]);
@@ -880,11 +898,11 @@ describe('2. Core Stations, Baseline Auto-Pack & v3 Light Controls', () => {
     expect(engE.getSnapshot().powerDim).toBeGreaterThan(0.25);
   });
 
-  it('13. enforces shop upgrade caps (including v3 automation god-gear), pause, tutorial hints, and resetAllProgress', () => {
+  it('13. enforces shop upgrade caps (including v4 automation god-gear), pause, tutorial hints, and resetAllProgress', () => {
     const engine = new GameEngine(createInitialSave(), createSeededRng(777));
-    expect(engine.getUpgradeCost('dual_fryer')).toBe(85);
-    expect(engine.getUpgradeCost('auto_fryer_arm')).toBe(280);
-    expect(engine.getUpgradeCost('smart_conveyor')).toBe(340);
+    expect(engine.getUpgradeCost('dual_fryer')).toBe(90);
+    expect(engine.getUpgradeCost('auto_fryer_arm')).toBe(320);
+    expect(engine.getUpgradeCost('smart_conveyor')).toBe(380);
 
     engine.openShop();
     engine.addDebugMoney(3000);
@@ -1007,7 +1025,7 @@ describe('3. 🔥 Blaze Perpetual-Motion Oil Chain & Lv.1/2/3 Gold Evolutions', 
     expect(snap3.fryers.some((f) => f.food !== null)).toBe(true); // auto-dropped into an empty fryer!
   });
 
-  it('16. blaze_chain_explosion Lv.1 stacks 1.5 -> 2.2 -> 3.5; Lv.2 hits 4.5 + ¥55 coin shower on 3rd chain & emits multiplier_avalanche', () => {
+  it('16. blaze_chain_explosion Lv.1 stacks 1.5 -> 2.2 -> 3.2; Lv.2 hits 3.8 + ¥65 coin shower on 3rd chain & emits multiplier_avalanche', () => {
     const eng1 = createEngineWithBuild({ cards: { blaze_chain_explosion: 1 }, seed: 2010 });
     eng1.startShift({ day: 1 });
     fryAndPullPerfect(eng1, 'cutlet', 0);
@@ -1015,7 +1033,7 @@ describe('3. 🔥 Blaze Perpetual-Motion Oil Chain & Lv.1/2/3 Gold Evolutions', 
     fryAndPullPerfect(eng1, 'cutlet', 0);
     expect(eng1.getSnapshot().chain.oilChainMult).toBe(2.2);
     fryAndPullPerfect(eng1, 'cutlet', 0);
-    expect(eng1.getSnapshot().chain.oilChainMult).toBe(3.5);
+    expect(eng1.getSnapshot().chain.oilChainMult).toBe(3.2);
 
     const eng2 = createEngineWithBuild({ cards: { blaze_chain_explosion: 2 }, seed: 2011 });
     eng2.startShift({ day: 1 });
@@ -1023,8 +1041,8 @@ describe('3. 🔥 Blaze Perpetual-Motion Oil Chain & Lv.1/2/3 Gold Evolutions', 
     fryAndPullPerfect(eng2, 'cutlet', 0);
     fryAndPullPerfect(eng2, 'cutlet', 0);
     fryAndPullPerfect(eng2, 'cutlet', 0);
-    expect(eng2.getSnapshot().chain.oilChainMult).toBe(4.5);
-    expect(eng2.getSnapshot().shiftEarnings).toBe(55); // +¥55 coin shower!
+    expect(eng2.getSnapshot().chain.oilChainMult).toBe(3.8);
+    expect(eng2.getSnapshot().shiftEarnings).toBe(65); // +¥65 coin shower!
 
     eng2.applySeasoning(cust.items[0].seasoning!);
     eng2.drainVisualEffects();
@@ -1033,7 +1051,7 @@ describe('3. 🔥 Blaze Perpetual-Motion Oil Chain & Lv.1/2/3 Gold Evolutions', 
     expect(eng2.drainVisualEffects().some((f) => f.type === 'multiplier_avalanche')).toBe(true);
   });
 
-  it('17. blaze_chain_explosion Lv.3 Gold keeps oilChainMult alive for 7s across serves AND auto-pops perfect fryers', () => {
+  it('17. blaze_chain_explosion Lv.3 Gold keeps oilChainMult alive for 6s across serves AND auto-pops perfect fryers', () => {
     const engine = createEngineWithBuild({
       cards: { blaze_chain_explosion: 3 },
       upgrades: { dual_fryer: 1 },
@@ -1044,7 +1062,7 @@ describe('3. 🔥 Blaze Perpetual-Motion Oil Chain & Lv.1/2/3 Gold Evolutions', 
 
     fryAndPullPerfect(engine, 'cutlet', 0);
     expect(engine.getSnapshot().chain.oilChainMult).toBe(1.5);
-    expect(engine.getSnapshot().chain.oilChainTimer).toBeGreaterThan(6.5);
+    expect(engine.getSnapshot().chain.oilChainTimer).toBeGreaterThan(5.5);
 
     // Serve customer -> oilChainMult does NOT reset at Lv.3!
     engine.applySeasoning(cust.items[0].seasoning!);
@@ -1479,19 +1497,19 @@ describe('5. 🕊️ Worker Pigeon Squad -> Golden Crown Pigeon King Archetype',
     expect(eng3.getSnapshot().shiftEarnings).toBeGreaterThanOrEqual(100); // order + ¥60 swoop + ¥28 rain!
   });
 
-  it('31. side_king_turbo Lv.1/2/3 auto-recruits pigeons (+¥24), speeds workers +40%/+70%, empowers rain +¥12, & Lv.3 prevents combo break on timeout', () => {
+  it('31. side_king_turbo Lv.1/2/3 auto-recruits pigeons (+¥26), speeds workers +40%/+70%, empowers rain +¥12, & Lv.3 prevents combo break on timeout', () => {
     const engine = createEngineWithBuild({
       cards: { side_king_turbo: 3 },
       seed: 2206,
     });
     engine.startShift({ day: 1 });
 
-    // Virtual helper auto-recruits pigeon within 0.55s and drops +¥24!
+    // Virtual helper auto-recruits pigeon within 0.55s and drops +¥26!
     engine.forceTriggerEvent('pigeon_thief');
     engine.update(0.65);
     expect(engine.getSnapshot().pigeon.phase).toBe('shooed');
     expect(engine.getSnapshot().pigeonSquad.workers).toBe(1);
-    expect(engine.getSnapshot().shiftEarnings).toBe(15 + 24);
+    expect(engine.getSnapshot().shiftEarnings).toBe(15 + 26);
 
     // Serve 1 customer to build combo = 1, then let next customer time out -> combo preserved at Lv.3!
     const c1 = advanceUntilCustomers(engine, 1).customers.find((c) => c !== null)!;
@@ -1856,7 +1874,7 @@ describe('7. Automation God-Gear, Golden Time Ultimate & Rogue Grand Market', ()
     expect(highPigeonTexts).toHaveLength(0);
   });
 
-  it('42. Golden Time Ultimate: charges to 100%, activates 6s 2.5x zero-burn auto-serve & 2x payout multiplier', () => {
+  it('42. Golden Time Ultimate: charges to 100%, activates 6s 2.5x zero-burn auto-serve & 1.8x payout multiplier', () => {
     // Compare normal serve vs Ultimate serve payout
     const normal = createEngineWithBuild({ seed: 2405 });
     const ultEng = createEngineWithBuild({ seed: 2405 });
@@ -1887,7 +1905,7 @@ describe('7. Automation God-Gear, Golden Time Ultimate & Rogue Grand Market', ()
     zeroBurnEng.setDebugUltFull();
     zeroBurnEng.activateUltimate();
     zeroBurnEng.prepFried('cutlet');
-    // At 2.5x speed, 3.5s would normally burn cutlet (>1.0), but Ult locks cleanly at 0.70!
+    // At 2.5x speed, 3.5s would normally burn cutlet (>1.0), but Ult locks/auto-pulls cleanly!
     zeroBurnEng.update(3.5);
     const f = zeroBurnEng.getSnapshot().fryers[0];
     if (f.food !== null) {
@@ -1895,7 +1913,7 @@ describe('7. Automation God-Gear, Golden Time Ultimate & Rogue Grand Market', ()
       expect(f.quality).toBe('perfect');
     }
 
-    // Test 2x payout & full auto-pull/season/serve during Ult!
+    // Test 1.8x payout & full auto-pull/season/serve during Ult!
     const cN = advanceUntilCustomers(normal, 1).customers.find((c) => c !== null)!;
     fryAndPullPerfect(normal, 'cutlet', 0);
     normal.applySeasoning(cN.items[0].seasoning!);
@@ -1907,7 +1925,7 @@ describe('7. Automation God-Gear, Golden Time Ultimate & Rogue Grand Market', ()
     ultEng.update(2.6);
     expect(ultEng.getSnapshot().serveCount).toBeGreaterThanOrEqual(1);
     expect(ultEng.getSnapshot().shiftEarnings).toBeGreaterThan(
-      normal.getSnapshot().shiftEarnings * 1.8,
+      normal.getSnapshot().shiftEarnings * 1.6,
     );
     expect(cU).toBeDefined();
   });
@@ -2181,7 +2199,7 @@ describe('8. Starters, Meta, Contracts, 3 Bosses, 12-Night Campaign & Endless 13
     expect(eng.getSnapshot().shopMarket!.cardOffers).toHaveLength(4);
   });
 
-  it('50. Next-Night 2-Pick Contracts apply calm_lantern heal, storm_flicker rain, pigeon_revenge ¥38 + reroll, and boss_overdrive', () => {
+  it('50. Next-Night 2-Pick Contracts apply calm_lantern heal, storm_flicker rain, pigeon_revenge ¥42 + reroll, and boss_overdrive', () => {
     const engCalm = createEngineWithBuild({ hearts: 2, maxHearts: 3, activeContract: 'calm_lantern' });
     engCalm.startShift({ day: 1 });
     simulateShiftBot(engCalm, { perfectAccuracy: 0.7 });
@@ -2194,17 +2212,17 @@ describe('8. Starters, Meta, Contracts, 3 Bosses, 12-Night Campaign & Endless 13
     engPig.forceTriggerEvent('pigeon_thief');
     engPig.update(0.4);
     expect(engPig.shooPigeon()).toBe(true);
-    expect(engPig.getSnapshot().shiftEarnings).toBe(38);
+    expect(engPig.getSnapshot().shiftEarnings).toBe(42);
     engPig.forceOpenDraft();
     expect(engPig.getSnapshot().draft!.freeRerollsLeft).toBe(1);
 
     const engOver = createEngineWithBuild({ day: 4, activeContract: 'boss_overdrive' });
     engOver.startShift({ day: 4 });
     expect(engOver.getSnapshot().boss!.target).toBe(
-      Math.ceil(BOSS_DEFINITIONS.college_horde.baseTarget * 1.2),
+      Math.round(BOSS_DEFINITIONS.college_horde.baseTarget * 1.22),
     );
     engOver.forceClearBoss();
-    expect(engOver.forceFinishShift().contractBonus).toBeGreaterThanOrEqual(120);
+    expect(engOver.forceFinishShift().contractBonus).toBeGreaterThanOrEqual(180);
   });
 
   it('51. Boss 1 (Night 4): Dorm Party Chain after 3 students gives +¥55 & progress; clear unlocks blaze_phoenix_oil', () => {
@@ -2253,7 +2271,7 @@ describe('8. Starters, Meta, Contracts, 3 Bosses, 12-Night Campaign & Endless 13
     expect(engine.getSaveData().achievements).toContain('boss1_clear');
   });
 
-  it('52. Boss 2 (Night 8): burnt Grudge Contagion, Perfect/Drink heals Grudge + +2 progress; clear unlocks spice_king_formula', () => {
+  it('52. Boss 2 (Night 8): burnt Grudge Contagion, Perfect/Drink heals Grudge + +2..2.5 progress; clear unlocks spice_king_formula', () => {
     const engine = createEngineWithBuild({
       day: 8,
       upgrades: { dual_fryer: 1, unlock_drinks: 1 },
@@ -2281,7 +2299,7 @@ describe('8. Starters, Meta, Contracts, 3 Bosses, 12-Night Campaign & Endless 13
     const progBefore = engine.getSnapshot().boss!.progress;
     expect(engine.serveCustomer(active.slotIndex)).toBe(true);
     expect(engine.getSnapshot().boss!.grudge).toBe(0);
-    expect(engine.getSnapshot().boss!.progress).toBe(progBefore + 2);
+    expect(engine.getSnapshot().boss!.progress).toBeGreaterThanOrEqual(progBefore + 2);
 
     engine.forceClearBoss();
     const sum = engine.forceFinishShift();
@@ -2289,7 +2307,7 @@ describe('8. Starters, Meta, Contracts, 3 Bosses, 12-Night Campaign & Endless 13
     expect(engine.getSaveData().achievements).toContain('boss2_clear');
   });
 
-  it('53. Boss 3 (Night 12): flavor swap (+5s), mischief flick (+¥25, +1.5 progress), flour spill, and >=50% survival unlocks side_chaos_tamer', () => {
+  it('53. Boss 3 (Night 12): flavor swap (+5s), mischief flick (+¥25, +2 progress), flour spill, and >=50% survival unlocks side_chaos_tamer', () => {
     const engine = createEngineWithBuild({ day: 12, seed: 5003 });
     engine.startShift({ day: 12 });
     const rCust = advanceUntilCustomers(engine, 1).customers.find(
@@ -2313,9 +2331,11 @@ describe('8. Starters, Meta, Contracts, 3 Bosses, 12-Night Campaign & Endless 13
     expect(engine.flickRascal()).toBe(true);
     expect(engine.getSnapshot().boss!.mischiefCleared).toBe(1);
 
+    // Boss 3 target is 40 -> 50% survival threshold is 20 (10 rascal flicks * +2 progress = 20!)
     const engineSurv = createEngineWithBuild({ day: 12, seed: 5004 });
     engineSurv.startShift({ day: 12 });
-    for (let k = 0; k < 4; k++) {
+    expect(engineSurv.getSnapshot().boss!.target).toBe(40);
+    for (let k = 0; k < 10; k++) {
       engineSurv.forceTriggerRascal();
       engineSurv.flickRascal();
       engineSurv.update(0.8);
@@ -2348,7 +2368,7 @@ describe('8. Starters, Meta, Contracts, 3 Bosses, 12-Night Campaign & Endless 13
     expect(runOver.totalEmblemsEarned).toBeGreaterThanOrEqual(45);
   });
 
-  it('55. Day 1 balance check + Complete 12-Night Three-Act Campaign through Market/Bosses -> Endless Night 13..16 Boss EX', () => {
+  it('55. Day 1 balance check + Complete 12-Night Three-Act Campaign through 6-Slot Deck/Market/Bosses -> Endless Night 13..16 Boss EX', () => {
     // Day 1 10-seed average player check
     for (let seed = 1; seed <= 10; seed++) {
       const eng = new GameEngine(createInitialSave(), createSeededRng(seed * 137));
@@ -2361,7 +2381,7 @@ describe('8. Starters, Meta, Contracts, 3 Bosses, 12-Night Campaign & Endless 13
       expect(summary.quotaMet).toBe(true);
     }
 
-    // Full 12-night campaign + Rogue Grand Market purchases + Endless 13..16!
+    // Full 12-night campaign + 6-Slot Balatro Deck + Rogue Grand Market purchases + Endless 13..16!
     const engine = new GameEngine(createInitialSave(), createSeededRng(2026));
     const buyPriority: UpgradeId[] = [
       'dual_fryer',
@@ -2395,6 +2415,9 @@ describe('8. Starters, Meta, Contracts, 3 Bosses, 12-Night Campaign & Endless 13
       });
       expect(summary.customersServed).toBeGreaterThan(0);
       expect(summary.runFailed).toBe(false);
+      // Verify bounded economy on every night of the full campaign!
+      expect(Number.isFinite(summary.netProfit)).toBe(true);
+      expect(engine.getSaveData().money).toBeLessThanOrEqual(ECONOMY_CAPS.maxMoneyCap);
 
       if (night === 12) {
         expect(summary.bossId).toBe('rascal_frenzy');
@@ -2406,9 +2429,16 @@ describe('8. Starters, Meta, Contracts, 3 Bosses, 12-Night Campaign & Endless 13
 
       engine.proceedFromSettlement();
       const draftOpts = engine.getSnapshot().draft!.options;
+      // Respect v4 6-slot Balatro deck: prefer acquirable non-curse card (star-up if 6/6 full), else skipDraft!
+      const acquirable = draftOpts.filter((id) => engine.canAcquireCard(id));
       const safePick =
-        draftOpts.find((id) => ROGUE_CARD_MAP[id].archetype !== 'curse') ?? draftOpts[0];
-      expect(engine.pickDraftCard(safePick)).toBe(true);
+        acquirable.find((id) => ROGUE_CARD_MAP[id].archetype !== 'curse') ?? acquirable[0];
+      if (safePick) {
+        expect(engine.pickDraftCard(safePick)).toBe(true);
+      } else {
+        engine.skipDraft();
+      }
+      expect(engine.getUsedCardSlots()).toBeLessThanOrEqual(MAX_CORE_CARD_SLOTS);
 
       // Spend gold in the Rogue Grand Market!
       const market = engine.getSnapshot().shopMarket!;
@@ -2416,6 +2446,7 @@ describe('8. Starters, Meta, Contracts, 3 Bosses, 12-Night Campaign & Endless 13
         const offer = market.cardOffers[i];
         if (
           !offer.sold &&
+          engine.canAcquireCard(offer.cardId) &&
           ROGUE_CARD_MAP[offer.cardId].archetype !== 'curse' &&
           engine.getSaveData().money >= offer.price + 120
         ) {
@@ -2477,3 +2508,920 @@ describe('8. Starters, Meta, Contracts, 3 Bosses, 12-Night Campaign & Endless 13
     expect(runWithSeed(12345)).toEqual(runWithSeed(12345));
   });
 });
+
+// =========================================================================
+// 9. v4.0 SAVE MIGRATION (e+116 SELF-HEAL) & 4-BUCKET BOUNDED ECONOMY
+// =========================================================================
+
+describe('9. v4.0 Anti-Overflow Save Migration & 4-Bucket Bounded Economy', () => {
+  const originalLocalStorage = globalThis.localStorage;
+
+  function installMockStorage(): Map<string, string> {
+    const store = new Map<string, string>();
+    const mockStorage: Storage = {
+      get length() {
+        return store.size;
+      },
+      clear: () => store.clear(),
+      getItem: (key: string) => store.get(key) ?? null,
+      key: (i: number) => Array.from(store.keys())[i] ?? null,
+      removeItem: (key: string) => {
+        store.delete(key);
+      },
+      setItem: (key: string, val: string) => {
+        store.set(key, val);
+      },
+    };
+    Object.defineProperty(globalThis, 'localStorage', {
+      value: mockStorage,
+      configurable: true,
+      writable: true,
+    });
+    return store;
+  }
+
+  afterEach(() => {
+    Object.defineProperty(globalThis, 'localStorage', {
+      value: originalLocalStorage,
+      configurable: true,
+      writable: true,
+    });
+  });
+
+  it('57. v3 -> v4 migration self-heals corrupted e+116 / Infinity / over-cap saves and trims >6 cards to top 6 highest-level cards', () => {
+    const store = installMockStorage();
+    store.set(
+      SAVE_STORAGE_KEY,
+      JSON.stringify({
+        version: 3,
+        money: 1.42e116,
+        endlessBestScore: 25_000_000,
+        day: 10,
+        highestDay: 10,
+        activeRun: {
+          active: true,
+          mode: 'story',
+          starterId: 'classic_flame',
+          heat: 1,
+          day: 10,
+          money: 9.99e80,
+          reputation: 120,
+          hearts: 3,
+          maxHearts: 3,
+          upgrades: { dual_fryer: 2 },
+          // 8 cards from legacy v3 save -> must be trimmed to top 6 highest-level cards!
+          cards: {
+            blaze_overclock: 1,
+            blaze_chain_explosion: 3,
+            spice_contagion: 3,
+            spice_devil_fever: 2,
+            side_pigeon_bounty: 3,
+            side_sausage_tycoon: 2,
+            side_iced_combo: 1,
+            flex_express_bag: 2,
+          },
+          runTotalEarned: 3.14e116,
+          pendingStep: 'shop',
+        },
+      }),
+    );
+
+    const healed = loadSave();
+    expect(healed.version).toBe(4);
+    expect(Number.isFinite(healed.money)).toBe(true);
+    expect(String(healed.money).includes('e')).toBe(false);
+    expect(healed.money).toBeLessThanOrEqual(ECONOMY_CAPS.maxMoneyCap);
+    // Finite over-cap value (25_000_000) clamps cleanly to ECONOMY_CAPS.maxMoneyCap!
+    expect(healed.endlessBestScore).toBe(ECONOMY_CAPS.maxMoneyCap);
+
+    expect(healed.activeRun).not.toBeNull();
+    expect(healed.activeRun!.money).toBe(0); // scientific-notation e+80 rejected cleanly
+    expect(healed.activeRun!.runTotalEarned).toBe(0); // scientific-notation e+116 rejected cleanly
+    const keptCards = Object.keys(healed.activeRun!.cards);
+    expect(keptCards).toHaveLength(MAX_CORE_CARD_SLOTS);
+    // All Lv.3 and Lv.2 cards kept; Lv.1 cards dropped!
+    expect(healed.activeRun!.cards.blaze_chain_explosion).toBe(3);
+    expect(healed.activeRun!.cards.spice_contagion).toBe(3);
+    expect(healed.activeRun!.cards.side_pigeon_bounty).toBe(3);
+    expect(healed.activeRun!.cards.spice_devil_fever).toBe(2);
+    expect(healed.activeRun!.cards.side_sausage_tycoon).toBe(2);
+    expect(healed.activeRun!.cards.flex_express_bag).toBe(2);
+    expect(healed.activeRun!.cards.blaze_overclock).toBeUndefined();
+    expect(healed.activeRun!.cards.side_iced_combo).toBeUndefined();
+  });
+
+  it('58. 极端满配 Build 连续出餐 50 单绝不出现数值溢出/科学计数法 (<= ¥8,888/单 & money <= ¥9,999,999)', () => {
+    const engine = createEngineWithBuild({
+      day: 12,
+      money: 500000,
+      cards: {
+        curse_greed_bell: 3,
+        blaze_razor_edge: 3,
+        curse_inferno_vat: 3,
+        blaze_phoenix_oil: 3,
+        flex_midas_tray: 3,
+        flex_combo_surge: 3,
+      },
+      upgrades: {
+        dual_fryer: 2,
+        neon_sign: 3,
+        helper_king: 2,
+        auto_seasoner: 2,
+      },
+      priceBoosts: {
+        cutlet_price: 10,
+        spice_crit_price: 10,
+      },
+      activeTacticals: ['double_wealth_charm'],
+      seed: 9901,
+    });
+
+    // Run on a non-boss high-value shift (or reset shift time if needed) to serve 50 consecutive orders!
+    engine.startShift({ day: 11, mode: 'story' });
+    let served = 0;
+
+    while (served < 50) {
+      // Keep Golden Time Ultimate active & oil cooled so all 50 serves hit absolute peak multipliers!
+      if (engine.getSnapshot().ultActiveTimer <= 1.0) {
+        engine.setDebugUltFull();
+        engine.activateUltimate();
+      }
+      if (engine.getSnapshot().oilHeat >= 60 || engine.getSnapshot().oilLockTimer > 0) {
+        engine.coolOil();
+      }
+
+      // If shift ended early (time ran out), restart shift retaining money & maxed build to complete 50 serves
+      if (engine.getSnapshot().phase !== 'playing') {
+        engine.startShift({ day: 11, mode: 'story' });
+        engine.setDebugUltFull();
+        engine.activateUltimate();
+      }
+
+      const snap = advanceUntilCustomers(engine, 1);
+      const target = snap.customers.find((c) => c !== null && !c.leaving && !c.satisfied);
+      if (!target) {
+        engine.startShift({ day: 11, mode: 'story' });
+        continue;
+      }
+
+      // Prep every needed fried item for this customer + keep extra items on tray for Midas Lv.3!
+      for (const req of target.items) {
+        if (req.fulfilled) continue;
+        if (req.food === 'cutlet' || req.food === 'drumstick' || req.food === 'nuggets') {
+          if (engine.getSnapshot().oilLockTimer > 0) engine.coolOil();
+          engine.prepFried(req.food);
+          const win = engine.getFryWindow();
+          for (let step = 0; step < 120; step++) {
+            const f = engine.getSnapshot().fryers[0];
+            if (!f || f.food === null) break;
+            if (f.progress >= win.perfectStart) {
+              engine.pullFryer(0);
+              break;
+            }
+            engine.update(0.05);
+          }
+          if (req.seasoning) {
+            engine.applySeasoning(req.seasoning);
+          }
+        }
+      }
+
+      const earningsBefore = engine.getSnapshot().shiftEarnings;
+      const beforeServeCount = engine.getSnapshot().serveCount;
+      engine.serveCustomer(target.slotIndex);
+      const afterSnap = engine.getSnapshot();
+
+      if (afterSnap.serveCount > beforeServeCount) {
+        served += 1;
+        const delta = afterSnap.shiftEarnings - earningsBefore;
+        expect(Number.isFinite(delta)).toBe(true);
+        // Single serve (plus at most +¥50 Lv.3 combo firework) NEVER explodes!
+        expect(delta).toBeLessThanOrEqual(ECONOMY_CAPS.maxSingleOrderPayout + 50);
+        expect(Number.isFinite(afterSnap.money)).toBe(true);
+        expect(String(afterSnap.money).toLowerCase().includes('e')).toBe(false);
+        expect(afterSnap.money).toBeLessThanOrEqual(ECONOMY_CAPS.maxMoneyCap);
+      } else {
+        engine.update(0.2);
+      }
+    }
+
+    expect(served).toBe(50);
+    const finalMoney = engine.getSnapshot().money;
+    expect(Number.isFinite(finalMoney)).toBe(true);
+    expect(String(finalMoney).toLowerCase().includes('e')).toBe(false);
+    expect(finalMoney).toBeLessThanOrEqual(ECONOMY_CAPS.maxMoneyCap);
+  });
+
+  it('59. enforces hard caps on greed interest (+0.60), spice_crit_price (+1.50), firework bonus (<= ¥2400), pigeon rain (<= ¥260), and hookedStacks (<= 8)', () => {
+    // 1. Greed Bell Lv.3 at ¥2,500 vs ¥5,000,000 must give IDENTICAL payout (capped at +0.60!)
+    const gLow = createEngineWithBuild({
+      money: 2500, // floor(2500/250)*0.06 = 0.60 (exact cap!)
+      cards: { curse_greed_bell: 3 },
+      seed: 9902,
+    });
+    const gHigh = createEngineWithBuild({
+      money: 5000000, // would explode without cap!
+      cards: { curse_greed_bell: 3 },
+      seed: 9902,
+    });
+    gLow.startShift({ day: 1 });
+    gHigh.startShift({ day: 1 });
+    const c1 = advanceUntilCustomers(gLow, 1).customers.find((c) => c !== null)!;
+    const c2 = advanceUntilCustomers(gHigh, 1).customers.find((c) => c !== null)!;
+    fryAndPullPerfect(gLow, 'cutlet', 0);
+    gLow.applySeasoning(c1.items[0].seasoning!);
+    gLow.serveCustomer(c1.slotIndex);
+    fryAndPullPerfect(gHigh, 'cutlet', 0);
+    gHigh.applySeasoning(c2.items[0].seasoning!);
+    gHigh.serveCustomer(c2.slotIndex);
+    expect(gHigh.getSnapshot().shiftEarnings).toBe(gLow.getSnapshot().shiftEarnings);
+
+    // 2. spice_crit_price Lv.10 (+1.50 cap) vs Lv.50 gives IDENTICAL payout!
+    const p10 = createEngineWithBuild({ priceBoosts: { spice_crit_price: 10 }, seed: 9903 });
+    const p50 = createEngineWithBuild({ priceBoosts: { spice_crit_price: 50 }, seed: 9903 });
+    p10.startShift({ day: 1 });
+    p50.startShift({ day: 1 });
+    const cp10 = advanceUntilCustomers(p10, 1).customers.find((c) => c !== null)!;
+    const cp50 = advanceUntilCustomers(p50, 1).customers.find((c) => c !== null)!;
+    fryAndPullPerfect(p10, 'cutlet', 0);
+    p10.applySeasoning(cp10.items[0].seasoning!);
+    p10.serveCustomer(cp10.slotIndex);
+    fryAndPullPerfect(p50, 'cutlet', 0);
+    p50.applySeasoning(cp50.items[0].seasoning!);
+    p50.serveCustomer(cp50.slotIndex);
+    expect(p50.getSnapshot().shiftEarnings).toBe(p10.getSnapshot().shiftEarnings);
+
+    // 3. Pigeon King Rain hard-capped at ECONOMY_CAPS.maxPigeonRainBonus (¥260) & hookedStacks capped at 8!
+    const pKing = createEngineWithBuild({
+      cards: {
+        side_pigeon_bounty: 3,
+        side_king_turbo: 3,
+        spice_plum_soothe: 3,
+        spice_contagion: 3,
+        spice_king_formula: 1,
+      },
+      pigeonWorkers: 3,
+      pigeonKingTier: 10,
+      seed: 9904,
+    });
+    pKing.startShift({ day: 2 });
+    advanceUntilCustomers(pKing, 2);
+    const active = pKing.getSnapshot().customers.filter((c): c is CustomerEntity => c !== null);
+    for (const it of active[0].items) {
+      fryAndPullPerfect(pKing, it.food as FriedFoodKind, 0);
+      pKing.applySeasoning('plum_powder');
+    }
+    pKing.drainVisualEffects();
+    pKing.serveCustomer(active[0].slotIndex);
+    const fx = pKing.drainVisualEffects();
+    const rainText = fx.find((f) => f.type === 'floating_text' && f.text.includes('鸽王金币雨'));
+    expect(rainText).toBeDefined();
+    expect(rainText!.type === 'floating_text' && rainText!.text).toContain(
+      `+¥${ECONOMY_CAPS.maxPigeonRainBonus}`,
+    );
+    expect(pKing.getSnapshot().customers[active[1].slotIndex]!.hookedStacks).toBeLessThanOrEqual(8);
+  });
+});
+
+// =========================================================================
+// 10. v4.0 6-SLOT BALATRO CORE CARD DECK & SELLING
+// =========================================================================
+
+describe('10. v4.0 6-Slot Balatro Core Card Deck & Card Selling', () => {
+  it('60. tracks usedCardSlots/maxCardSlots (6), rejects 7th new card while allowing duplicate star-ups, and sells cards with 60% refund', () => {
+    const engine = createEngineWithBuild({
+      money: 1000,
+      cards: {
+        blaze_overclock: 1,
+        blaze_chain_explosion: 1,
+        blaze_flash_fry: 1,
+        spice_contagion: 2,
+        spice_devil_fever: 1,
+        side_sausage_tycoon: 1,
+      },
+      seed: 9910,
+    });
+
+    expect(engine.getUsedCardSlots()).toBe(6);
+    expect(engine.getSnapshot().usedCardSlots).toBe(6);
+    expect(engine.getSnapshot().maxCardSlots).toBe(MAX_CORE_CARD_SLOTS);
+    expect(engine.getBuildSummary().usedCardSlots).toBe(6);
+    expect(engine.getBuildSummary().maxCardSlots).toBe(MAX_CORE_CARD_SLOTS);
+
+    // Owned Lv.1/Lv.2 card can STILL be acquired (star-up doesn't use a slot!)
+    expect(engine.canAcquireCard('blaze_overclock')).toBe(true);
+    expect(engine.canAcquireCard('spice_contagion')).toBe(true);
+    // Unowned 7th card CANNOT be acquired while 6/6 full!
+    expect(engine.canAcquireCard('side_iced_combo')).toBe(false);
+
+    // Selling spice_contagion (Lv.2) frees 1 slot, refunds getCardSellRefund, and emits card_sell!
+    const expectedRefund = getCardSellRefund('spice_contagion', 2);
+    const moneyBefore = engine.getSnapshot().money;
+    engine.drainAudioCues();
+    const sellRes = engine.sellCard('spice_contagion');
+    expect(sellRes).toEqual({ ok: true, refund: expectedRefund });
+    expect(engine.getSnapshot().money).toBe(moneyBefore + expectedRefund);
+    expect(engine.getUsedCardSlots()).toBe(5);
+    expect(engine.canAcquireCard('side_iced_combo')).toBe(true);
+    expect(engine.drainAudioCues()).toContainEqual({ type: 'card_sell' });
+
+    // Selling unowned card returns ok: false
+    expect(engine.sellCard('spice_contagion').ok).toBe(false);
+  });
+
+  it('61. pickDraftCard and buyShopCard reject unowned 7th card unless replaceCardId is passed (atomic swap!)', () => {
+    const engine = createEngineWithBuild({
+      money: 2000,
+      cards: {
+        blaze_overclock: 3,
+        blaze_chain_explosion: 3,
+        blaze_flash_fry: 3,
+        spice_contagion: 3,
+        spice_devil_fever: 3,
+        side_sausage_tycoon: 3,
+      },
+      seed: 9911,
+    });
+
+    // All 6 owned cards are maxed (Lv.3) so Draft MUST offer 3 new unowned cards!
+    engine.forceOpenDraft();
+    const newCardInDraft = engine.getSnapshot().draft!.options[0];
+    expect(engine.getSnapshot().cards[newCardInDraft]).toBeUndefined();
+
+    // Reject without replaceCardId
+    expect(engine.pickDraftCard(newCardInDraft)).toBe(false);
+    expect(engine.getUsedCardSlots()).toBe(6);
+
+    // Succeed WITH replaceCardId (sells side_sausage_tycoon, adds newCardInDraft!)
+    const moneyBeforeSwap = engine.getSnapshot().money;
+    const expectedRefund = getCardSellRefund('side_sausage_tycoon', 3);
+    expect(engine.pickDraftCard(newCardInDraft, 'side_sausage_tycoon')).toBe(true);
+    expect(engine.getUsedCardSlots()).toBe(6);
+    expect(engine.getSnapshot().cards.side_sausage_tycoon).toBeUndefined();
+    expect(engine.getSnapshot().cards[newCardInDraft]).toBe(1);
+    expect(engine.getSnapshot().money).toBe(moneyBeforeSwap + expectedRefund);
+
+    // Now in Shop (6/6 full): find an unowned offer on shelf -> rejected without replaceCardId, succeeds with replaceCardId!
+    const market = engine.getSnapshot().shopMarket!;
+    const unownedIdx = market.cardOffers.findIndex(
+      (o) => !o.sold && !(engine.getSnapshot().cards[o.cardId] ?? 0),
+    );
+    expect(unownedIdx).toBeGreaterThanOrEqual(0);
+    expect(engine.buyShopCard(unownedIdx).ok).toBe(false);
+
+    const swapBuy = engine.buyShopCard(unownedIdx, 'blaze_flash_fry');
+    expect(swapBuy.ok).toBe(true);
+    expect(engine.getUsedCardSlots()).toBe(6);
+    expect(engine.getSnapshot().cards.blaze_flash_fry).toBeUndefined();
+    expect(engine.getSnapshot().cards[swapBuy.cardId!]).toBe(1);
+  });
+});
+
+// =========================================================================
+// 11. v4.0 OIL OVERHEAT RISK-REWARD GAUGE & COOL-OIL [C]
+// =========================================================================
+
+describe('11. v4.0 Oil Overheat Risk-Reward Gauge & Cool-Oil [C]', () => {
+  it('62. Oil heat builds on dual frying & pulls (+6 manual / +9 arm / +16 chain), cools -10/s when idle, and scales with thermo_basket', () => {
+    const base = createEngineWithBuild({ upgrades: { dual_fryer: 1 }, seed: 9920 });
+    const thermo = createEngineWithBuild({
+      upgrades: { dual_fryer: 1, thermo_basket: 3 },
+      seed: 9920,
+    });
+    base.startShift({ day: 1 });
+    thermo.startShift({ day: 1 });
+
+    // Dual frying for 2.0s: base gains 2 * 2.8 * 2 = +11.2, thermo Lv.3 (-40%) gains +6.72!
+    base.prepFried('cutlet');
+    base.prepFried('cutlet');
+    thermo.prepFried('cutlet');
+    thermo.prepFried('cutlet');
+    base.update(2.0);
+    thermo.update(2.0);
+    expect(base.getSnapshot().oilHeat).toBeCloseTo(11.2, 0);
+    expect(thermo.getSnapshot().oilHeat).toBeLessThan(base.getSnapshot().oilHeat * 0.7);
+
+    // Pull manual perfect (+6 heat), then idle 1.0s (-10/s cooling!)
+    base.setDebugOilHeat(30);
+    base.update(1.0); // still 2 fryers active -> heats up
+    const hot = base.getSnapshot().oilHeat;
+    expect(hot).toBeGreaterThan(30);
+
+    // Empty fryers -> cools at -10/s!
+    const idleEng = createEngineWithBuild({ seed: 9921 });
+    idleEng.startShift({ day: 1 });
+    idleEng.setDebugOilHeat(40);
+    idleEng.update(1.5);
+    expect(idleEng.getSnapshot().oilHeat).toBeCloseTo(25, 0);
+
+    // Recursive oil chain pop adds +16 heat!
+    const chainEng = createEngineWithBuild({
+      cards: { blaze_overclock: 1 },
+      upgrades: { dual_fryer: 1 },
+      seed: 9922,
+    });
+    chainEng.startShift({ day: 1 });
+    chainEng.prepFried('cutlet');
+    chainEng.update(2.0);
+    chainEng.prepFried('cutlet');
+    chainEng.update(1.9);
+    const heatBeforePop = chainEng.getSnapshot().oilHeat;
+    expect(chainEng.pullFryer(0)).toBe(true); // +6 manual + +16 chain pop = +22!
+    expect(chainEng.getSnapshot().oilHeat).toBeGreaterThanOrEqual(heatBeforePop + 20);
+  });
+
+  it('63. Red Danger Zone (>=75) doubles burn speed; >=100 triggers 4.5s Overheat Lockout; coolOil [C] clears lockout, resets chain & awards +¥18', () => {
+    // Compare overcooked -> burnt progression at oilHeat = 0 vs oilHeat = 80
+    const coolEng = createEngineWithBuild({ seed: 9923 });
+    const hotEng = createEngineWithBuild({ seed: 9923 });
+    coolEng.startShift({ day: 1 });
+    hotEng.startShift({ day: 1 });
+
+    coolEng.prepFried('cutlet');
+    hotEng.prepFried('cutlet');
+    // Advance both to just entering overcooked (~0.87)
+    coolEng.update(5.25);
+    hotEng.update(5.25);
+    expect(coolEng.getSnapshot().fryers[0].quality).toBe('overcooked');
+    expect(hotEng.getSnapshot().fryers[0].quality).toBe('overcooked');
+
+    // Push hotEng into Red Danger Zone (80%) and step 0.45s -> hotEng burns while coolEng is still overcooked!
+    hotEng.setDebugOilHeat(80);
+    coolEng.update(0.45);
+    hotEng.update(0.45);
+    expect(coolEng.getSnapshot().fryers[0].quality).toBe('overcooked');
+    expect(hotEng.getSnapshot().fryers[0].quality).toBe('burnt');
+
+    // Overheat Lockout at 100% pauses fryers & blocks new drops!
+    const lockEng = createEngineWithBuild({
+      cards: { blaze_chain_explosion: 1 },
+      upgrades: { dual_fryer: 1 },
+      seed: 9924,
+    });
+    lockEng.startShift({ day: 1 });
+    lockEng.prepFried('cutlet');
+    lockEng.update(1.0);
+    const progBeforeLock = lockEng.getSnapshot().fryers[0].progress;
+
+    lockEng.drainAudioCues();
+    lockEng.setDebugOilHeat(100);
+    expect(lockEng.getSnapshot().oilLockTimer).toBe(4.5);
+    expect(lockEng.drainAudioCues()).toContainEqual({ type: 'oil_overheat' });
+
+    // Cooking pauses & new drops blocked during lockout!
+    expect(lockEng.prepFried('cutlet')).toBe(false);
+    lockEng.update(1.5);
+    expect(lockEng.getSnapshot().fryers[0].progress).toBeCloseTo(progBeforeLock, 4);
+
+    // coolOil() / { type: 'cool_oil' } clears lockout immediately, resets heat & chain, awards +¥18, emits oil_cool + oil_cool_mist!
+    lockEng.drainAudioCues();
+    lockEng.drainVisualEffects();
+    expect(lockEng.handleAction({ type: 'cool_oil' })).toBe(true);
+    expect(lockEng.getSnapshot().oilHeat).toBe(0);
+    expect(lockEng.getSnapshot().oilLockTimer).toBe(0);
+    expect(lockEng.getSnapshot().shiftEarnings).toBe(18);
+    expect(lockEng.drainAudioCues()).toContainEqual({ type: 'oil_cool' });
+    expect(lockEng.drainVisualEffects().some((f) => f.type === 'oil_cool_mist')).toBe(true);
+
+    // Calling coolOil again at 0 heat is rejected cleanly
+    expect(lockEng.coolOil()).toBe(false);
+  });
+});
+
+// =========================================================================
+// 12. v4.0 HARDCORE ACTIVE-INTERVENTION EVENTS
+// =========================================================================
+
+describe('12. v4.0 Hardcore Active-Intervention Events (Circuit Overload & Inspection Audit)', () => {
+  it('64. circuit_overload trips breaker, HARD-FREEZES all automation, and 4x repairBreaker [V] restores power + ¥45 bonus', () => {
+    const engine = createEngineWithBuild({
+      upgrades: {
+        dual_fryer: 2,
+        auto_fryer_arm: 2,
+        smart_conveyor: 2,
+        helper_king: 3,
+      },
+      activeTacticals: ['temp_delivery_pass'],
+      seed: 9930,
+    });
+    engine.startShift({ day: 5 });
+    advanceUntilCustomers(engine, 1);
+
+    // Trigger circuit_overload blackout!
+    engine.drainAudioCues();
+    engine.forceTriggerEvent('circuit_overload');
+    expect(engine.getSnapshot().circuitBreaker.active).toBe(true);
+    expect(engine.getSnapshot().circuitBreaker.clicksNeeded).toBe(4);
+    expect(engine.getSnapshot().powerDim).toBeGreaterThanOrEqual(0.6);
+    expect(engine.drainAudioCues()).toContainEqual({ type: 'breaker_trip' });
+
+    // Prep cutlet manually & cook into perfect zone -> auto_fryer_arm & smart_conveyor MUST stay frozen!
+    const conveyorBefore = engine.getSnapshot().conveyorAnimPhase;
+    engine.prepFried('cutlet');
+    engine.update(4.5);
+    expect(engine.getSnapshot().conveyorAnimPhase).toBe(conveyorBefore);
+    expect(engine.getSnapshot().fryers[0].quality).toBe('perfect'); // arm did NOT auto-pull!
+    expect(engine.getSnapshot().fryers[1].food).toBeNull(); // conveyor did NOT auto-drop!
+
+    // Manually pull & season -> helper_king Lv.3 / temp_delivery_pass MUST NOT auto-serve while tripped!
+    engine.pullFryer(0);
+    const cust = engine.getSnapshot().customers.find((c) => c !== null && !c.leaving)!;
+    if (cust.items[0].seasoning) engine.applySeasoning(cust.items[0].seasoning);
+    engine.update(1.2);
+    expect(engine.getSnapshot().serveCount).toBe(0);
+
+    // Repair breaker with 4 clicks (via handleAction repair_breaker / V key) -> restores power + ¥45!
+    engine.drainAudioCues();
+    expect(engine.handleAction({ type: 'repair_breaker' })).toBe(true); // 1/4
+    expect(engine.repairBreaker()).toBe(true); // 2/4
+    expect(engine.repairBreaker()).toBe(true); // 3/4
+    expect(engine.getSnapshot().circuitBreaker.active).toBe(true);
+    expect(engine.repairBreaker()).toBe(true); // 4/4 -> RESTORED!
+
+    expect(engine.getSnapshot().circuitBreaker.active).toBe(false);
+    expect(engine.getSnapshot().powerDim).toBe(0);
+    expect(engine.getSnapshot().shiftEarnings).toBe(45);
+    expect(engine.drainAudioCues()).toContainEqual({ type: 'breaker_click', restored: true });
+
+    // Automation immediately resumes!
+    engine.update(0.8);
+    expect(engine.getSnapshot().serveCount).toBeGreaterThanOrEqual(1);
+  });
+
+  it('65. inspection_audit rewards +¥95, +10 reputation, audit_ace achievement & inspection_pass on 15s clean pass', () => {
+    const engine = createEngineWithBuild({ day: 5, seed: 9931 });
+    engine.startShift({ day: 5 });
+
+    engine.drainAudioCues();
+    engine.forceTriggerEvent('inspection_audit');
+    expect(engine.getSnapshot().inspection.active).toBe(true);
+    expect(engine.getSnapshot().inspection.remaining).toBe(15);
+    expect(engine.drainAudioCues()).toContainEqual({ type: 'inspection_start' });
+
+    // Serve customers cleanly without burning or losing anyone for 15.1s
+    const repBefore = engine.getSnapshot().reputation;
+    engine.drainAudioCues();
+    let elapsed = 0;
+    while (elapsed < 15.2) {
+      engine.update(0.2);
+      elapsed += 0.2;
+      // Keep waiting customers from expiring (we can also serve them cleanly)
+      for (const c of engine.getSnapshot().customers) {
+        if (c && !c.leaving && c.patience < 15) {
+          // Quick manual fry & serve if needed
+          if (engine.getActiveFryingCount() === 0) {
+            engine.prepFried('cutlet');
+          }
+        }
+      }
+      if (engine.getSnapshot().fryers[0].quality === 'perfect') {
+        engine.smartSpaceAction();
+        engine.smartSpaceAction();
+      }
+    }
+
+    expect(engine.getSnapshot().inspection.active).toBe(false);
+    expect(engine.getSnapshot().inspection.strikes).toBe(0);
+    expect(engine.getSnapshot().shiftEarnings).toBeGreaterThanOrEqual(95);
+    expect(engine.getSnapshot().reputation).toBeGreaterThanOrEqual(repBefore + 10);
+    expect(engine.getSaveData().achievements).toContain('audit_ace');
+    expect(engine.drainAudioCues()).toContainEqual({ type: 'inspection_pass' });
+  });
+
+  it('66. inspection_audit fines -¥45 on burnt fryer, -¥60 on lost customer, and fails immediately at 2 strikes costing 1 heart', () => {
+    const engine = createEngineWithBuild({ day: 5, hearts: 3, maxHearts: 3, seed: 9932 });
+    engine.startShift({ day: 5 });
+    advanceUntilCustomers(engine, 1);
+
+    engine.forceTriggerEvent('inspection_audit');
+    expect(engine.getSnapshot().inspection.active).toBe(true);
+
+    // Strike 1: burn a fryer (-¥45 audit fine + burnt waste penalty)
+    engine.prepFried('cutlet');
+    engine.update(6.8);
+    expect(engine.getSnapshot().fryers[0].quality).toBe('burnt');
+    engine.drainAudioCues();
+    engine.pullFryer(0);
+    expect(engine.getSnapshot().inspection.strikes).toBe(1);
+    expect(engine.getSnapshot().inspection.fineTotal).toBe(45);
+    expect(engine.drainAudioCues()).toContainEqual({ type: 'inspection_fail' });
+
+    // Strike 2: burn another fryer -> 2/2 strikes -> immediate audit FAIL & -1 ❤️!
+    engine.prepFried('cutlet');
+    engine.update(6.8);
+    engine.pullFryer(0);
+    expect(engine.getSnapshot().inspection.active).toBe(false);
+    expect(engine.getSnapshot().inspection.strikes).toBe(2);
+    expect(engine.getSnapshot().inspection.fineTotal).toBe(90);
+    expect(engine.getSnapshot().hearts).toBe(2);
+  });
+});
+
+// =========================================================================
+// 13. v4.0 DENSE CUSTOMER QUEUE, BUFFED 2-PHASE BOSSES (22/30/40) & DUAL RASCALS
+// =========================================================================
+
+describe('13. v4.0 Dense Customer Flow, Buffed 2-Phase Enraged Bosses & Dual Rascals', () => {
+  it('67. Boss targets are 22 / 30 / 40 at Heat 0 (scaling with Heat, boss_overdrive & Endless EX) and Act II+ queue refills <= 0.45s', () => {
+    const b1 = createEngineWithBuild({ day: 4, heat: 0 });
+    b1.startShift({ day: 4 });
+    expect(b1.getSnapshot().boss!.target).toBe(22);
+
+    const b2 = createEngineWithBuild({ day: 8, heat: 0 });
+    b2.startShift({ day: 8 });
+    expect(b2.getSnapshot().boss!.target).toBe(30);
+
+    const b3 = createEngineWithBuild({ day: 12, heat: 0 });
+    b3.startShift({ day: 12 });
+    expect(b3.getSnapshot().boss!.target).toBe(40);
+
+    // Heat 3 + Endless EX (+10)
+    const b1Ex = createEngineWithBuild({ day: 16, heat: 3 });
+    b1Ex.startShift({ day: 16, mode: 'endless' });
+    expect(b1Ex.getSnapshot().boss!.target).toBe(
+      Math.round((22 + 10) * HEAT_LEVELS[3].bossTargetMult),
+    );
+
+    // Dense dynamic queue in Act II (Day 5): spawns 2+ customers within 1.2s!
+    const denseEng = createEngineWithBuild({ day: 5, seed: 9940 });
+    denseEng.startShift({ day: 5 });
+    denseEng.update(1.2);
+    const activeCount = denseEng
+      .getSnapshot()
+      .customers.filter((c) => c !== null && !c.leaving).length;
+    expect(activeCount).toBeGreaterThanOrEqual(2);
+  });
+
+  it('68. Boss 1 (college_horde) enters Phase-2 Enrage at 50% HP (11/22), emits boss_phase2 + Bullet Time, and triggers 0.3s multi-item dorm surge', () => {
+    const engine = createEngineWithBuild({
+      day: 4,
+      upgrades: { unlock_sausage: 1 },
+      seed: 9941,
+    });
+    engine.startShift({ day: 4 });
+    expect(engine.getSnapshot().boss!.phase).toBe(1);
+
+    engine.drainAudioCues();
+    engine.forceTriggerBossPhase2();
+
+    const snap = engine.getSnapshot();
+    expect(snap.boss!.phase).toBe(2);
+    expect(snap.boss!.phase2BannerTimer).toBe(3.0);
+    expect(snap.boss!.phase2Timer).toBe(20.0);
+    expect(snap.bulletTime.active).toBe(true);
+    expect(engine.drainAudioCues()).toContainEqual({ type: 'boss_phase2' });
+
+    // Advance 1.6s real time (past 0.45s bullet time) -> all 3 slots filled with multi-item dorm squads!
+    engine.update(1.8);
+    const students = engine
+      .getSnapshot()
+      .customers.filter((c): c is CustomerEntity => c !== null && !c.leaving);
+    expect(students).toHaveLength(3);
+    expect(students.every((c) => c.items.length >= 2)).toBe(true);
+  });
+
+  it('69. Boss 2 (overtime_workers) Phase-2 Enrage disables helper_king Lv.3, temp_delivery_pass & Pigeon King Lv.3 auto-serve while manual Space-serve works', () => {
+    const engine = createEngineWithBuild({
+      day: 8,
+      upgrades: { helper_king: 3, auto_seasoner: 2 },
+      cards: { side_pigeon_bounty: 3 },
+      activeTacticals: ['temp_delivery_pass'],
+      pigeonWorkers: 3,
+      pigeonKingTier: 1,
+      seed: 9942,
+    });
+    engine.startShift({ day: 8 });
+    const cust = advanceUntilCustomers(engine, 1).customers.find((c) => c !== null)!;
+
+    // Trigger Boss 2 Phase-2 Enrage (16s grudge aura paralyzing auto-delivery!)
+    engine.forceTriggerBossPhase2();
+    expect(engine.getSnapshot().boss!.phase).toBe(2);
+    expect(engine.getSnapshot().boss!.phase2Timer).toBe(16.0);
+
+    // Prepare customer's full fried item(s) onto tray and wait 4.0s -> ZERO auto-serves during Phase 2!
+    engine.update(0.5); // finish bullet time
+    for (const req of cust.items) {
+      if (req.food === 'cutlet' || req.food === 'drumstick' || req.food === 'nuggets') {
+        fryAndPullPerfect(engine, req.food, 0);
+        if (req.seasoning) engine.applySeasoning(req.seasoning);
+      }
+    }
+    const servesBefore = engine.getSnapshot().serveCount;
+    engine.update(4.0);
+    expect(engine.getSnapshot().serveCount).toBe(servesBefore);
+
+    // Manual smartSpaceAction STILL delivers cleanly!
+    expect(engine.smartSpaceAction()).toBe(true);
+    expect(engine.getSnapshot().serveCount).toBeGreaterThanOrEqual(servesBefore + 1);
+  });
+
+  it('70. Boss 3 (rascal_frenzy) Phase-2 Enrage spawns DUAL simultaneous rascals (flour + fryer), disables auto_fryer_arm, limits Helper to 1/wave, and flickRascal(index) clears both', () => {
+    const engine = createEngineWithBuild({
+      day: 12,
+      upgrades: { dual_fryer: 1, auto_fryer_arm: 2, helper_king: 2 },
+      seed: 9943,
+    });
+    engine.startShift({ day: 12 });
+
+    // Trigger Phase 2 -> spawns BOTH rascals simultaneously!
+    engine.forceTriggerBossPhase2();
+    const snap = engine.getSnapshot();
+    expect(snap.boss!.phase).toBe(2);
+    expect(snap.rascals[0].active).toBe(true);
+    expect(snap.rascals[0].targetStation).toBe('flour');
+    expect(snap.rascals[1].active).toBe(true);
+    expect(snap.rascals[1].targetStation).toBe('fryer');
+
+    // While fryer rascal is present, auto_fryer_arm is DISABLED!
+    engine.update(0.5); // clear bullet time
+    engine.prepFried('cutlet');
+    // Step 1.3s -> Helper King intercepts ONLY Rascal 0 (flour), NOT Rascal 1 (fryer)!
+    engine.update(1.3);
+    const midSnap = engine.getSnapshot();
+    expect(midSnap.rascals[0].phase).toBe('flicked');
+    expect(midSnap.rascals[1].active).toBe(true);
+    expect(midSnap.rascals[1].phase).toBe('mischief');
+
+    // Player manually flicks Rascal 1 via handleAction({ type: 'flick_rascal', index: 1 })!
+    expect(engine.handleAction({ type: 'flick_rascal', index: 1 })).toBe(true);
+    expect(engine.getSnapshot().rascals[1].phase).toBe('flicked');
+    expect(engine.getSnapshot().boss!.mischiefCleared).toBe(2);
+  });
+});
+
+// =========================================================================
+// 14. v4.0 CINEMATIC BULLET-TIME SLOW-MOTION
+// =========================================================================
+
+describe('14. v4.0 Cinematic Bullet-Time Slow-Motion', () => {
+  it('71. triggers on 3-chain/Mega-Burst/Ultimate, slows simDt with smooth zoom/shockwave over 0.45s real time, and enforces 6.0s cooldown', () => {
+    const engine = createEngineWithBuild({ seed: 9950 });
+    engine.startShift({ day: 1 });
+
+    // Trigger via Golden Time Ultimate
+    engine.setDebugUltFull();
+    engine.drainAudioCues();
+    expect(engine.activateUltimate()).toBe(true);
+
+    const startSnap = engine.getSnapshot();
+    expect(startSnap.bulletTime.active).toBe(true);
+    expect(startSnap.bulletTime.timer).toBeCloseTo(0.45, 2);
+    expect(startSnap.bulletTime.cooldown).toBeCloseTo(6.0, 2);
+    expect(engine.drainAudioCues()).toContainEqual({ type: 'bullet_time_boom' });
+
+    const timeBefore = startSnap.timeRemaining;
+    // Advance 0.20s real time -> still active, zoom > 1.0, shockwave advancing, gameplay time slowed!
+    engine.update(0.2);
+    const midSnap = engine.getSnapshot();
+    expect(midSnap.bulletTime.active).toBe(true);
+    expect(midSnap.bulletTime.zoom).toBeGreaterThan(1.03);
+    expect(midSnap.bulletTime.shockwaveProgress).toBeGreaterThan(0.35);
+    expect(timeBefore - midSnap.timeRemaining).toBeLessThan(0.1); // genuine slow-mo!
+
+    // Advance remaining 0.30s real time -> Bullet Time ends cleanly, cooldown ~5.5s remains!
+    engine.update(0.3);
+    const afterSnap = engine.getSnapshot();
+    expect(afterSnap.bulletTime.active).toBe(false);
+    expect(afterSnap.bulletTime.timeScale).toBe(1.0);
+    expect(afterSnap.bulletTime.zoom).toBe(1.0);
+    expect(afterSnap.bulletTime.cooldown).toBeGreaterThan(5.0);
+
+    // Cooldown prevents re-triggering automatically; forceTriggerBulletTime bypasses cooldown for QA!
+    engine.forceTriggerBulletTime('⚡ QA 慢动作测试!', '测试副标题');
+    expect(engine.getSnapshot().bulletTime.active).toBe(true);
+    expect(engine.getSnapshot().bulletTime.bannerTitle).toBe('⚡ QA 慢动作测试!');
+  });
+});
+
+// =========================================================================
+// 15. v4.0 ZERO-DEADLOCK PLATING (DEFICIT CONVEYOR + TAKEOUT OVERFLOW + ARRIVAL RE-MATCH)
+// =========================================================================
+
+describe('15. v4.0 Zero-Deadlock Plating (Deficit Conveyor, Takeout Overflow & Arrival Re-Match)', () => {
+  it('72. Smart Deficit-Only Conveyor drops ONLY when demand[k] - supply[k] > 0 and idles cleanly with zero bloat once supply meets demand', () => {
+    const engine = createEngineWithBuild({
+      upgrades: { dual_fryer: 2, smart_conveyor: 2, unlock_drumstick_nuggets: 1 },
+      seed: 9960,
+    });
+    engine.startShift({ day: 1 });
+
+    // No customers yet -> conveyor stays 100% idle!
+    engine.update(0.9);
+    expect(engine.getActiveFryingCount()).toBe(0);
+
+    // Wait for exactly 1 customer (1 cutlet demand on Day 1)
+    advanceUntilCustomers(engine, 1);
+    const custCount = engine
+      .getSnapshot()
+      .customers.filter((c) => c !== null && !c.leaving).length;
+    expect(custCount).toBe(1);
+
+    // Step 0.7s -> conveyor drops 1 item matching customer's demand
+    engine.update(0.7);
+    expect(engine.getActiveFryingCount()).toBe(1);
+
+    // Step another 0.7s while still only 1 customer -> supply == demand -> ZERO extra drops!
+    const customersBefore = engine
+      .getSnapshot()
+      .customers.filter((c) => c !== null && !c.leaving).length;
+    engine.update(0.7);
+    const customersAfter = engine
+      .getSnapshot()
+      .customers.filter((c) => c !== null && !c.leaving).length;
+    if (customersAfter === customersBefore) {
+      expect(engine.getActiveFryingCount()).toBe(1);
+    }
+  });
+
+  it('73. 「顺风外卖单」 Takeout Overflow Auto-Clear fires on full 4-slot tray (0 waste, +50% cash, takeout_fly + takeout_overflow, ShiftSummary.takeoutClears)', () => {
+    const engine = createEngineWithBuild({
+      upgrades: { dual_fryer: 1 },
+      seed: 9961,
+    });
+    engine.startShift({ day: 1 });
+
+    // Fill all 4 plating slots with cutlets
+    for (let i = 0; i < 4; i++) {
+      fryAndPullPerfect(engine, 'cutlet', 0);
+    }
+    expect(engine.getSnapshot().plating).toHaveLength(4);
+    expect(engine.getSnapshot().takeoutCount).toBe(0);
+
+    // Pull a 5th cutlet -> NEVER fails/deadlocks! Evicts oldest unneeded item into Takeout Overflow (+¥9, 0 waste)!
+    engine.prepFried('cutlet');
+    engine.update(4.35);
+    engine.drainAudioCues();
+    engine.drainVisualEffects();
+    expect(engine.pullFryer(0)).toBe(true);
+
+    const snap = engine.getSnapshot();
+    expect(snap.plating).toHaveLength(4); // stayed full at 4, new perfect cutlet entered cleanly!
+    expect(snap.takeoutCount).toBe(1);
+    expect(snap.shiftEarnings).toBe(Math.round(FOODS.cutlet.price * 0.5));
+    expect(engine.drainAudioCues()).toContainEqual({ type: 'takeout_fly' });
+    expect(engine.drainVisualEffects().some((f) => f.type === 'takeout_overflow')).toBe(true);
+
+    // Debug helper forceFillPlatingOverflow also triggers clean overflow
+    engine.forceFillPlatingOverflow();
+    expect(engine.getSnapshot().takeoutCount).toBe(2);
+
+    const summary = engine.forceFinishShift();
+    expect(summary.wastePenalty).toBe(0);
+    expect(summary.takeoutClears).toBe(2);
+  });
+
+  it('74. Instant Stock Re-Matching automatically dusts unseasoned plated stock the moment a new customer arrives OR Boss 3 swaps flavor', () => {
+    // 1. Customer Arrival Instant Re-Match (with auto_seasoner Lv.2)
+    // Prep 2 cutlets in dual fryers so after serving Customer 1, pulling fryer 1 leaves an unseasoned cutlet
+    // while 0 active customers wait — then Customer 2's arrival INSTANTLY seasons it!
+    const engArrival = createEngineWithBuild({
+      upgrades: { dual_fryer: 1, auto_seasoner: 2 },
+      seed: 9962,
+    });
+    engArrival.startShift({ day: 1 });
+    engArrival.prepFried('cutlet'); // slot 0
+    engArrival.prepFried('cutlet'); // slot 1
+    engArrival.update(4.35); // both perfect; Customer 1 has arrived by now
+
+    // Pull slot 0 (auto-seasoned for Customer 1) & serve Customer 1 immediately!
+    const c1 = engArrival.getSnapshot().customers.find((c) => c !== null && !c.leaving)!;
+    expect(engArrival.pullFryer(0)).toBe(true);
+    engArrival.update(0.1);
+    expect(engArrival.serveCustomer(c1.slotIndex)).toBe(true);
+    // Now 0 active customers on field! Pull slot 1 -> sits on tray UNSEASONED!
+    expect(
+      engArrival.getSnapshot().customers.every((c) => c === null || c.leaving || c.satisfied),
+    ).toBe(true);
+    expect(engArrival.pullFryer(1)).toBe(true);
+    engArrival.update(0.1);
+    expect(engArrival.getSnapshot().plating[0].seasoning).toBeNull();
+
+    // Advance until Customer 2 spawns -> spawnCustomer() INSTANTLY dusts plating[0] to match Customer 2!
+    const snapAfterArrival = advanceUntilCustomers(engArrival, 1);
+    const newcomer = snapAfterArrival.customers.find((c) => c !== null && !c.leaving)!;
+    expect(snapAfterArrival.plating[0].seasoning).toBe(newcomer.items[0].seasoning);
+    expect(engArrival.canServeCustomer(newcomer.slotIndex).readyAll).toBe(true);
+
+    // 2. Boss 3 Flavor-Swap Instant Re-Match (with spice_double_dust Lv.2)
+    const engSwap = createEngineWithBuild({
+      day: 12,
+      cards: { spice_double_dust: 2 },
+      seed: 9963,
+    });
+    engSwap.startShift({ day: 12 });
+    const rascalCust = advanceUntilCustomers(engSwap, 1).customers.find(
+      (c) => c?.archetype === 'boss_rascal',
+    )!;
+    let sawSwapRematch = false;
+    for (let i = 0; i < 150; i++) {
+      engSwap.update(0.1);
+      const cur = engSwap.getSnapshot().customers[rascalCust.slotIndex];
+      if (cur && cur.swapFlashTimer && cur.swapFlashTimer > 0) {
+        sawSwapRematch = true;
+        break;
+      }
+    }
+    expect(sawSwapRematch).toBe(true);
+  });
+});
+

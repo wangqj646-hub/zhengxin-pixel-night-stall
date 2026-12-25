@@ -1,15 +1,15 @@
 /**
- * High-craft Dual-Layer 2D Canvas Renderer for 《正新鸡排：像素深夜摊》 v3.0.
+ * High-craft Dual-Layer 2D Canvas Renderer for 《正新鸡排：像素深夜摊》 v4.0.
  *
  * Architecture — True Dual-Layer Pipeline:
  *   Layer 1 (`pixelCanvas`, 640x360 landscape or 360x640 portrait):
  *     100% pure retro pixel art drawn at integer coordinates with `imageSmoothingEnabled = false`.
  *     ZERO text is ever drawn onto `pixelCanvas`.
  *   Layer 2 (`this.canvas`, native CSS × DPR physical resolution):
- *     1. Nearest-neighbor blit of `pixelCanvas` -> keeps every pixel razor-sharp & blocky.
+ *     1. Nearest-neighbor blit of `pixelCanvas` (with centered Bullet-Time zoom when active).
  *     2. Switch to `imageSmoothingEnabled = true` and flush z-sorted HD UI / Chinese typography,
- *        crisp vector hearts, Build 连锁触发栏, Golden Time Ultimate banner, Boss progress bars,
- *        and Progressive Multiplier Avalanche equation popups!
+ *        Oil Overheat gauge & Cool-Oil CTA, Hardcore Circuit Breaker panel, Inspection Audit badge,
+ *        Boss Phase-2 Enrage Cut-in, Dual Rascals, Takeout Overflow FX, and Bullet-Time Cinema!
  */
 
 import {
@@ -22,10 +22,13 @@ import {
 import type {
   BossId,
   BossState,
+  BulletTimeState,
+  CircuitBreakerState,
   CustomerEntity,
   FoodKind,
   FryerSlot,
   HudSnapshot,
+  InspectionAuditState,
   LayoutOrientation,
   PlatedItem,
   RogueArchetype,
@@ -35,10 +38,11 @@ import type {
 } from '../types/game';
 import {
   computeLayout,
+  computeSeparatedRascalRect,
   getChainCardTileRect,
   getLogicalDimensions,
   getPigeonCenter,
-  getRascalCenter,
+  getSnapshotRascals,
   getStallZones,
   getTrashCornerRect,
   getWorkerPigeonPosition,
@@ -60,15 +64,20 @@ import {
 import {
   drawAutoFryerArmSprite,
   drawChickenKingMascot,
+  drawCircuitBreakerPanelSprite,
   drawConveyorBeltSprite,
   drawCustomerSprite,
   drawDeliveryBag,
+  drawElectricSparks,
   drawFlourBowl,
   drawFoodSprite,
   drawHudIcon,
+  drawOilCoolIcon,
   drawPigeonSprite,
+  drawPurpleGrudgeAura,
   drawRascalMischiefSprite,
   drawSwingingLantern,
+  drawTakeoutScooterBag,
   drawWorkerPigeonSprite,
   drawZhengxinLogo,
   type HudIconKind,
@@ -110,6 +119,17 @@ interface ServeArcItem {
   reward: number;
   combo: number;
   perfect: boolean;
+}
+
+interface TakeoutArcItem {
+  startX: number;
+  startY: number;
+  endX: number;
+  endY: number;
+  progress: number;
+  duration: number;
+  payout: number;
+  foodName: string;
 }
 
 interface ChainBeamItem {
@@ -402,6 +422,7 @@ export class PixelRenderer {
   private readonly particles: PixelParticle[] = [];
   private readonly floatingTexts: FloatingTextItem[] = [];
   private readonly serveArcs: ServeArcItem[] = [];
+  private readonly takeoutArcs: TakeoutArcItem[] = [];
   private readonly chainBeams: ChainBeamItem[] = [];
   private readonly oilArcs: OilChainArcItem[] = [];
   private readonly aromaWaves: AromaWaveItem[] = [];
@@ -671,17 +692,21 @@ export class PixelRenderer {
     // 2. Back-layer Rain Streaks
     this.drawRainLayer(pCtx, layout, snapshot.rainIntensity, 0);
 
-    // 3. Power Flicker Dimming on Alley Backdrop
-    if (snapshot.powerDim > 0) {
+    // 3. Power Flicker OR Hardcore Circuit Overload Blackout Dimming on Alley Backdrop
+    const breakerActive = Boolean(snapshot.circuitBreaker?.active);
+    if (snapshot.powerDim > 0 || breakerActive) {
       const flickerPulse = 0.85 + 0.15 * Math.sin(this.time * 28);
-      pCtx.fillStyle = rgba('#040712', Math.min(0.82, snapshot.powerDim * 0.78 * flickerPulse));
+      const baseDim = breakerActive
+        ? Math.max(0.56, snapshot.powerDim * 0.78)
+        : snapshot.powerDim * 0.78;
+      pCtx.fillStyle = rgba('#040716', Math.min(0.84, baseDim * flickerPulse));
       pCtx.fillRect(0, 0, width, layout.counterY);
     }
 
     // 4. Stall Backframe, Signboard, Awning, Bulbs, Lanterns & Helper Mascot
     this.drawStallStructureAndSign(pCtx, layout, zones, snapshot, isTitle);
 
-    // 5. Title Showcase OR Active Gameplay Window + Counter + v3.0 Chain Bar
+    // 5. Title Showcase OR Active Gameplay Window + Counter + v3/v4 Chain Bar
     if (isTitle) {
       this.drawTitleShowcase(pCtx, layout, zones, snapshot);
     } else {
@@ -691,7 +716,7 @@ export class PixelRenderer {
       // Customer Window
       this.drawCustomers(pCtx, layout, snapshot);
 
-      // Stainless Steel Counter & All 4 Gameplay Zones + Automation God-Gear
+      // Stainless Steel Counter & All 4 Gameplay Zones + Automation God-Gear + Oil Overheat Gauge
       this.drawCounterWorkspace(pCtx, layout, zones, snapshot);
 
       // Build 连锁触发栏 + Live Multiplier Pills + Active Tactical Badges + Smart Space Cue
@@ -711,9 +736,12 @@ export class PixelRenderer {
         this.drawPigeon(pCtx, layout, snapshot);
       }
 
-      // Boss 3 Rascal Mischief Kid (highest-priority foreground threat!)
-      if (snapshot.rascal?.active) {
-        this.drawRascal(pCtx, layout, zones, snapshot);
+      // Boss 3 Dual Simultaneous Rascal Mischief Kids (highest-priority foreground threats!)
+      this.drawRascals(pCtx, layout, zones, snapshot);
+
+      // Hardcore Circuit Overload Electric Breaker Panel (highest-priority interactive overlay!)
+      if (breakerActive && snapshot.circuitBreaker) {
+        this.drawCircuitBreakerOverlay(pCtx, zones.breakerOverlay, snapshot.circuitBreaker);
       }
 
       // Hover feedback crisp pixel border
@@ -722,7 +750,8 @@ export class PixelRenderer {
         if (
           hovered &&
           hovered.action.type !== 'shoo_pigeon' &&
-          hovered.action.type !== 'flick_rascal'
+          hovered.action.type !== 'flick_rascal' &&
+          hovered.action.type !== 'repair_breaker'
         ) {
           pCtx.fillStyle = rgba(PALETTE.zxYellowLight, 0.12);
           pCtx.fillRect(hovered.x + 1, hovered.y + 1, hovered.w - 2, hovered.h - 2);
@@ -742,27 +771,41 @@ export class PixelRenderer {
     // 6. Foreground Rain Streaks & Awning Splashes
     this.drawRainLayer(pCtx, layout, snapshot.rainIntensity, 1);
 
-    // 7. v3.0 Dopamine Chain FX (Aroma Waves, Oil Arcs, Energy Beams), Particles & Serve Arcs
+    // 7. v3/v4 Dopamine Chain FX (Aroma Waves, Oil Arcs, Energy Beams), Takeout & Serve Arcs, Particles
     this.drawAromaWaves(pCtx);
     this.drawOilChainArcs(pCtx);
     this.drawChainBeams(pCtx);
     this.drawServeArcs(pCtx);
+    this.drawTakeoutArcs(pCtx);
     this.drawParticles(pCtx);
     this.queueFloatingTexts();
     this.queueMultiplierAvalanches();
 
-    // 8. Boss Progress Bar / Boss Cut-in / Tutorial Ribbon / Event Banner / Golden Time Banner / Top HUD
+    // 8. Boss Progress Bar / Boss Cut-ins / Inspection Audit / Tutorial Ribbon / Event Banner / Golden Time / Top HUD
     if (!isTitle) {
       const hasEventBanner = Boolean(snapshot.activeEvent && snapshot.activeEvent.bannerTimer > 0);
       const hasBoss = snapshot.boss !== null;
+      const hasInspection = Boolean(snapshot.inspection?.active);
 
       if (hasBoss && snapshot.boss) {
         this.queueBossProgressBar(zones.bossBar, snapshot.boss, snapshot);
         if (snapshot.boss.introTimer > 0) {
           this.queueBossIntroCutIn(layout, snapshot.boss, snapshot.day);
         }
-      } else if (snapshot.tutorialHint && !hasEventBanner) {
+        if ((snapshot.boss.phase2BannerTimer ?? 0) > 0) {
+          this.queueBossPhase2CutIn(layout, snapshot.boss);
+        }
+      } else if (snapshot.tutorialHint && !hasEventBanner && !hasInspection) {
         this.queueTutorialRibbon(zones.tutorialBar, snapshot.tutorialHint);
+      }
+
+      if (hasInspection && snapshot.inspection) {
+        this.queueInspectionBadge(
+          layout,
+          zones.inspectionBadge,
+          snapshot.inspection,
+          hasBoss || hasEventBanner,
+        );
       }
 
       if (hasEventBanner) {
@@ -773,7 +816,7 @@ export class PixelRenderer {
         this.queueGoldenUltBanner(layout, snapshot.ultActiveTimer ?? 0);
       }
 
-      // Top HUD Bar (Layer 1 pixel frame & icons + Layer 2 crisp HD text, hearts, quota gauge, ult button)
+      // Top HUD Bar (Layer 1 pixel frame & icons + Layer 2 crisp HD text, hearts, quota gauge, ult & 6-slot build button)
       this.drawTopHud(pCtx, layout, zones, snapshot);
     }
 
@@ -790,15 +833,26 @@ export class PixelRenderer {
 
     pCtx.restore();
 
-    // === LAYER 2: BLIT SHARP PIXEL BUFFER + FLUSH NATIVE-DPR HD TEXT & UI ===
+    // === LAYER 2: BLIT SHARP PIXEL BUFFER + FLUSH NATIVE-DPR HD TEXT & UI + BULLET-TIME CINEMA ===
     const displayCtx = this.ctx;
     const canvasW = this.canvas.width;
     const canvasH = this.canvas.height;
+    const bt = snapshot.bulletTime;
+    const btActive = Boolean(bt?.active);
+    const btZoom = btActive ? Math.max(1, Math.min(1.12, bt.zoom || 1.0)) : 1;
+    const applyZoom = btZoom > 1.001;
+    const zoomCx = canvasW * 0.5;
+    const zoomCy = canvasH * 0.5;
 
     if (this.pixelCanvas) {
       displayCtx.save();
       displayCtx.imageSmoothingEnabled = false;
       displayCtx.clearRect(0, 0, canvasW, canvasH);
+      if (applyZoom) {
+        displayCtx.translate(zoomCx, zoomCy);
+        displayCtx.scale(btZoom, btZoom);
+        displayCtx.translate(-zoomCx, -zoomCy);
+      }
       displayCtx.drawImage(this.pixelCanvas, 0, 0, canvasW, canvasH);
       displayCtx.restore();
     }
@@ -817,11 +871,38 @@ export class PixelRenderer {
 
     displayCtx.save();
     displayCtx.imageSmoothingEnabled = true;
+    if (applyZoom) {
+      displayCtx.translate(zoomCx, zoomCy);
+      displayCtx.scale(btZoom, btZoom);
+      displayCtx.translate(-zoomCx, -zoomCy);
+    }
     this.hdOps.sort((a, b) => a.z - b.z || a.seq - b.seq);
     for (let i = 0; i < this.hdOps.length; i++) {
+      if (this.hdOps[i].z >= 95) break;
       this.hdOps[i].draw(displayCtx, metrics);
     }
     displayCtx.restore();
+
+    // Unzoomed Screen-Space Cinema Pass: Bullet-Time Vignette, Golden Shockwave Ring & HD Burst Banner!
+    if (btActive && bt) {
+      displayCtx.save();
+      displayCtx.imageSmoothingEnabled = true;
+      this.drawBulletTimeCinemaOverlay(displayCtx, layout, metrics, bt);
+      displayCtx.restore();
+    }
+
+    // Any z >= 95 screen-space HD ops
+    const hasTopOps = this.hdOps.some((op) => op.z >= 95);
+    if (hasTopOps) {
+      displayCtx.save();
+      displayCtx.imageSmoothingEnabled = true;
+      for (let i = 0; i < this.hdOps.length; i++) {
+        if (this.hdOps[i].z >= 95) {
+          this.hdOps[i].draw(displayCtx, metrics);
+        }
+      }
+      displayCtx.restore();
+    }
 
     return layout;
   }
@@ -1576,6 +1657,110 @@ export class PixelRenderer {
           this.spawnFireworkBurst(layout.width * 0.78, layout.stallRoofY - 16, PALETTE.neonCyan);
           break;
         }
+
+        // === NEW v4.0 OIL COOL MIST & TAKEOUT OVERFLOW FX ===
+
+        case 'oil_cool_mist': {
+          // Refreshing cyan-white pixel steam burst & ice sparkles rising across ALL oil vats!
+          const fZone = zones.fryerZone;
+          for (let fIdx = 0; fIdx < layout.fryerRects.length; fIdx++) {
+            const rect = layout.fryerRects[fIdx];
+            const cx = rect.x + rect.w * 0.5;
+            const cy = rect.y + rect.h * 0.45;
+            this.particles.push({
+              x: cx,
+              y: cy,
+              vx: 0,
+              vy: 0,
+              life: 0.44,
+              maxLife: 0.44,
+              size: 24,
+              color: PALETTE.oilCoolCyan,
+              gravity: 0,
+              drag: 1,
+              kind: 'ring',
+              phase: fIdx,
+            });
+            for (let i = 0; i < 10; i++) {
+              this.particles.push({
+                x: rect.x + 6 + Math.random() * (rect.w - 12),
+                y: rect.y + rect.h * 0.65 - Math.random() * 14,
+                vx: (Math.random() - 0.5) * 34,
+                vy: -32 - Math.random() * 44,
+                life: 0.58 + Math.random() * 0.34,
+                maxLife: 0.92,
+                size: i % 3 === 0 ? 3 : 2,
+                color:
+                  i % 3 === 0
+                    ? PALETTE.zxWhite
+                    : i % 2 === 0
+                      ? PALETTE.oilCoolCyan
+                      : PALETTE.iceLight,
+                gravity: -16,
+                drag: 0.95,
+                kind: i % 3 === 0 ? 'star' : 'smoke',
+                phase: Math.random() * 6,
+              });
+            }
+          }
+          this.pushFloatingText(
+            fZone.x + fZone.w * 0.5,
+            fZone.y + 18,
+            '🧊 换油降温 · 油锅清爽!',
+            PALETTE.oilCoolCyan,
+            true,
+            zones,
+            snapshot.boss !== null,
+            layout,
+          );
+          break;
+        }
+
+        case 'takeout_overflow': {
+          const rect = layout.platingRects[ev.platingIndex] ?? layout.platingRects[0];
+          const startX = rect.x + rect.w * 0.5;
+          const startY = rect.y + rect.h * 0.45;
+          this.takeoutArcs.push({
+            startX,
+            startY,
+            endX: layout.width + 18,
+            endY: Math.max(54, startY - 46),
+            progress: 0,
+            duration: 0.54,
+            payout: ev.payout,
+            foodName: ev.foodName,
+          });
+          // Quick cyan-gold launch sparkles from plating slot
+          for (let i = 0; i < 10; i++) {
+            const ang = -Math.PI * 0.35 + (Math.random() - 0.5) * 1.1;
+            const spd = 28 + Math.random() * 42;
+            this.particles.push({
+              x: startX,
+              y: startY,
+              vx: Math.cos(ang) * spd,
+              vy: Math.sin(ang) * spd,
+              life: 0.36 + Math.random() * 0.18,
+              maxLife: 0.54,
+              size: i % 2 === 0 ? 2 : 1,
+              color: i % 3 === 0 ? PALETTE.zxYellowLight : PALETTE.neonCyan,
+              gravity: 40,
+              drag: 0.94,
+              kind: i % 2 === 0 ? 'star' : 'dot',
+              phase: Math.random() * 6,
+            });
+          }
+          this.pushFloatingText(
+            startX,
+            startY - 8,
+            `🛵顺风外卖 +¥${ev.payout}`,
+            PALETTE.neonCyan,
+            false,
+            zones,
+            snapshot.boss !== null,
+            layout,
+          );
+          break;
+        }
       }
     }
   }
@@ -1722,12 +1907,48 @@ export class PixelRenderer {
     if (this.ambientTimer >= 0.14) {
       this.ambientTimer = 0;
 
-      // Active fryer rising steam wisps
+      // Active fryer rising steam wisps & Oil Overheat / Lockout thick black pixel smoke!
+      const oilHeat = snapshot.oilHeat ?? 0;
+      const oilLocked = (snapshot.oilLockTimer ?? 0) > 0;
       for (let i = 0; i < snapshot.fryers.length; i++) {
         const f = snapshot.fryers[i];
         const rect = layout.fryerRects[i];
         if (!f || !f.unlocked || !rect) continue;
-        if (f.food && Math.random() < 0.75) {
+        if (oilLocked) {
+          // Thick rising black smoke clouds during oil lockout!
+          for (let s = 0; s < 2; s++) {
+            this.particles.push({
+              x: rect.x + 8 + Math.random() * (rect.w - 16),
+              y: rect.y + rect.h * 0.52,
+              vx: (Math.random() - 0.5) * 14,
+              vy: -24 - Math.random() * 24,
+              life: 0.72 + Math.random() * 0.3,
+              maxLife: 1.02,
+              size: 4 + Math.floor(Math.random() * 3),
+              color: s === 0 ? '#181518' : '#382F32',
+              gravity: -10,
+              drag: 0.96,
+              kind: 'smoke',
+              phase: Math.random() * 6,
+            });
+          }
+        } else if (oilHeat >= 75 && Math.random() < 0.7) {
+          // Overheating danger dark-amber smoke wisps!
+          this.particles.push({
+            x: rect.x + 10 + Math.random() * (rect.w - 20),
+            y: rect.y + rect.h * 0.45,
+            vx: (Math.random() - 0.5) * 12,
+            vy: -20 - Math.random() * 18,
+            life: 0.65,
+            maxLife: 0.65,
+            size: 3,
+            color: Math.random() < 0.5 ? '#362626' : PALETTE.oilDangerRed,
+            gravity: -8,
+            drag: 0.97,
+            kind: 'smoke',
+            phase: Math.random() * 6,
+          });
+        } else if (f.food && Math.random() < 0.75) {
           const isBurnt = f.quality === 'burnt' || f.quality === 'overcooked';
           this.particles.push({
             x: rect.x + 12 + Math.random() * (rect.w - 24),
@@ -1741,6 +1962,27 @@ export class PixelRenderer {
             gravity: -6,
             drag: 0.98,
             kind: 'smoke',
+            phase: Math.random() * 6,
+          });
+        }
+      }
+
+      // Crackling electric sparks emitting from tripped circuit breaker panel
+      if (snapshot.circuitBreaker?.active) {
+        const bo = zones.breakerOverlay;
+        for (let e = 0; e < 2; e++) {
+          this.particles.push({
+            x: bo.x + Math.random() * bo.w,
+            y: bo.y + Math.random() * bo.h,
+            vx: (Math.random() - 0.5) * 68,
+            vy: -18 - Math.random() * 38,
+            life: 0.28 + Math.random() * 0.16,
+            maxLife: 0.44,
+            size: 2,
+            color: e === 0 ? PALETTE.breakerSparkCyan : PALETTE.breakerHazardYellow,
+            gravity: 110,
+            drag: 0.92,
+            kind: 'spark',
             phase: Math.random() * 6,
           });
         }
@@ -1843,6 +2085,52 @@ export class PixelRenderer {
           );
         }
         this.serveArcs.splice(i, 1);
+      }
+    }
+
+    // Update v4.0 Takeout Overflow Fly-out Arcs (顺风外卖单 zipping off right edge!)
+    for (let i = this.takeoutArcs.length - 1; i >= 0; i--) {
+      const arc = this.takeoutArcs[i];
+      arc.progress += dt / arc.duration;
+      const t = Math.max(0, Math.min(1, arc.progress));
+      const tx = arc.startX + (arc.endX - arc.startX) * t;
+      const ty = arc.startY + (arc.endY - arc.startY) * t - Math.sin(t * Math.PI) * 34;
+
+      if (Math.random() < 0.65) {
+        this.particles.push({
+          x: tx - 6,
+          y: ty + (Math.random() - 0.5) * 4,
+          vx: -26 - Math.random() * 18,
+          vy: (Math.random() - 0.5) * 10,
+          life: 0.24,
+          maxLife: 0.24,
+          size: 2,
+          color: Math.random() < 0.5 ? PALETTE.neonCyan : PALETTE.zxYellowLight,
+          gravity: 0,
+          drag: 0.94,
+          kind: 'dot',
+          phase: 0,
+        });
+      }
+
+      if (arc.progress >= 1) {
+        for (let c = 0; c < 4; c++) {
+          this.particles.push({
+            x: layout.width - 6,
+            y: Math.max(40, Math.min(layout.height - 20, arc.endY)),
+            vx: -24 - Math.random() * 34,
+            vy: -18 - Math.random() * 28,
+            life: 0.45,
+            maxLife: 0.45,
+            size: 2,
+            color: c % 2 === 0 ? PALETTE.zxYellow : PALETTE.neonCyan,
+            gravity: 110,
+            drag: 0.95,
+            kind: 'coin',
+            phase: Math.random() * 6,
+          });
+        }
+        this.takeoutArcs.splice(i, 1);
       }
     }
 
@@ -2346,11 +2634,12 @@ export class PixelRenderer {
       drawSwingingLantern(ctx, Math.min(width - 16, sb.x + sb.w + 12), stallRoofY + 2, this.time, 1.8);
     }
 
-    // Hidden Combos Chalkboard Mini-Sign (hidden during Boss or overlapping Portrait banner)
+    // Hidden Combos Chalkboard Mini-Sign (hidden during Boss or overlapping Portrait banner/inspection)
     const hideComboForOverlay =
       snapshot.boss !== null ||
       (layout.orientation === 'portrait' &&
         (Boolean(snapshot.tutorialHint) ||
+          Boolean(snapshot.inspection?.active) ||
           Boolean(snapshot.activeEvent && snapshot.activeEvent.bannerTimer > 0)));
     if ((snapshot.upgrades.unlock_combos ?? 0) >= 1 && !isTitle && !hideComboForOverlay) {
       const cs = zones.comboSign;
@@ -2375,21 +2664,35 @@ export class PixelRenderer {
           ? 1
           : 0,
     );
+    const boss2Paralyzed = Boolean(
+      snapshot.boss &&
+        snapshot.boss.id === 'overtime_workers' &&
+        snapshot.boss.phase === 2 &&
+        (snapshot.boss.phase2Timer ?? 0) > 0,
+    );
+    const breakerTripped = Boolean(snapshot.circuitBreaker?.active);
+
     if (!isTitle && helperLv >= 1) {
       const hs = zones.helperSpot;
       const mScale = layout.orientation === 'landscape' ? 2 : 1;
       const mx = hs.x + Math.floor((hs.w - 22 * mScale) / 2);
       const my = hs.y + Math.floor((hs.h - 27 * mScale) / 2);
+      if (boss2Paralyzed) {
+        drawPurpleGrudgeAura(ctx, hs.x, hs.y, hs.w, hs.h, this.time);
+      }
       drawChickenKingMascot(
         ctx,
         mx,
         my,
         mScale,
         this.time,
-        fever,
-        snapshot.helperAnimTimer,
+        fever && !boss2Paralyzed && !breakerTripped,
+        boss2Paralyzed || breakerTripped ? 0 : snapshot.helperAnimTimer,
         helperLv,
       );
+      if (breakerTripped) {
+        drawElectricSparks(ctx, hs.x - 2, hs.y - 2, hs.w + 4, hs.h + 4, this.time, 5);
+      }
     } else if (!isTitle && layout.orientation === 'landscape') {
       // Cozy decorative left stall pillar menu strip when helper not yet unlocked
       drawPixelBox(ctx, 11, 100, 40, 74, PALETTE.zxRedDeep, PALETTE.zxYellowDark);
@@ -2404,6 +2707,124 @@ export class PixelRenderer {
           outlineColor: PALETTE.zxRedDeep,
           align: 'center',
           baseline: 'middle',
+        });
+      }
+    }
+
+    // Boss 2 Phase-2 Enrage: purple static paralysis pill beside Chicken King Helper!
+    if (!isTitle && boss2Paralyzed && snapshot.boss) {
+      const remSec = Math.max(1, Math.ceil(snapshot.boss.phase2Timer ?? 0));
+      const pulse = Math.floor(this.time * 10) % 2 === 0;
+      const isPortrait = layout.orientation === 'portrait';
+      const hasInspection = Boolean(snapshot.inspection?.active);
+
+      if (!isPortrait) {
+        // Landscape: sits cleanly at left helper lane (x: 3..58, y: 80..108), zero overlap with bossBar(x:60) & customers!
+        const px = 3;
+        const py = 80;
+        const pw = 55;
+        const ph = 28;
+        this.queueHdDraw(46, (hdCtx, metrics) => {
+          drawHdBox(
+            hdCtx,
+            px,
+            py,
+            pw,
+            ph,
+            metrics,
+            pulse ? '#3D0F59' : '#26083B',
+            pulse ? PALETTE.enrageCrimson : PALETTE.bossOvertimePurple,
+            PALETTE.zxWhite,
+          );
+          drawHdText(hdCtx, '🚫怨气瘫痪', px + pw / 2, py + 8.5, metrics, {
+            size: 7.2,
+            minCssSize: 11,
+            maxLogicalHeight: 10.5,
+            maxWidth: pw - 4,
+            color: '#F5B8FF',
+            outlineColor: '#12031C',
+            outlineWidth: 2.0,
+            align: 'center',
+            baseline: 'middle',
+          });
+          drawHdText(hdCtx, `飞袋 ${remSec}s`, px + pw / 2, py + 20, metrics, {
+            size: 7.5,
+            minCssSize: 11.5,
+            maxLogicalHeight: 11,
+            maxWidth: pw - 4,
+            color: PALETTE.zxYellowLight,
+            outlineColor: '#12031C',
+            outlineWidth: 2.0,
+            align: 'center',
+            baseline: 'middle',
+          });
+        });
+      } else if (!hasInspection) {
+        const px = 6;
+        const py = 78;
+        const pw = 126;
+        const ph = 14;
+        this.queueHdDraw(46, (hdCtx, metrics) => {
+          drawHdBox(
+            hdCtx,
+            px,
+            py,
+            pw,
+            ph,
+            metrics,
+            pulse ? '#3D0F59' : '#26083B',
+            pulse ? PALETTE.enrageCrimson : PALETTE.bossOvertimePurple,
+          );
+          drawHdText(hdCtx, `🚫怨气瘫痪飞袋 ${remSec}s`, px + pw / 2, py + ph / 2, metrics, {
+            size: 8.8,
+            minCssSize: 11,
+            maxLogicalHeight: ph - 2,
+            maxWidth: pw - 6,
+            color: PALETTE.zxYellowLight,
+            outlineColor: '#12031C',
+            outlineWidth: 1.9,
+            align: 'center',
+            baseline: 'middle',
+          });
+        });
+      } else {
+        const px = 4;
+        const py = 46;
+        const pw = 59;
+        const ph = 28;
+        this.queueHdDraw(46, (hdCtx, metrics) => {
+          drawHdBox(
+            hdCtx,
+            px,
+            py,
+            pw,
+            ph,
+            metrics,
+            pulse ? '#3D0F59' : '#26083B',
+            pulse ? PALETTE.enrageCrimson : PALETTE.bossOvertimePurple,
+          );
+          drawHdText(hdCtx, '🚫怨气瘫痪', px + pw / 2, py + 8.5, metrics, {
+            size: 8.5,
+            minCssSize: 11,
+            maxLogicalHeight: 10.5,
+            maxWidth: pw - 4,
+            color: '#F5B8FF',
+            outlineColor: '#12031C',
+            outlineWidth: 1.9,
+            align: 'center',
+            baseline: 'middle',
+          });
+          drawHdText(hdCtx, `飞袋 ${remSec}s`, px + pw / 2, py + 20, metrics, {
+            size: 8.5,
+            minCssSize: 11,
+            maxLogicalHeight: 10.5,
+            maxWidth: pw - 4,
+            color: PALETTE.zxYellowLight,
+            outlineColor: '#12031C',
+            outlineWidth: 1.9,
+            align: 'center',
+            baseline: 'middle',
+          });
         });
       }
     }
@@ -3250,17 +3671,43 @@ export class PixelRenderer {
     this.drawPlatingZone(ctx, layout, zones, snapshot);
     this.drawSidesZone(ctx, zones, snapshot);
 
-    // v3.0 Smart Conveyor Belt linking Prep -> Fryers (`smart_conveyor >= 1`)
+    // v3/v4 Smart Conveyor Belt linking Prep -> Fryers (`smart_conveyor >= 1`)
     const conveyorLv = snapshot.upgrades.smart_conveyor ?? 0;
     if (conveyorLv >= 1) {
-      const animPhase = (snapshot.conveyorAnimPhase ?? 0) + this.time * 0.4;
+      const breakerTripped = Boolean(snapshot.circuitBreaker?.active);
+      const animPhase = breakerTripped ? (snapshot.conveyorAnimPhase ?? 0) : (snapshot.conveyorAnimPhase ?? 0) + this.time * 0.4;
       const turbo = conveyorLv >= 2;
-      if (layout.orientation === 'landscape') {
-        // Bridges cleanly across Prep->Fryer top header seam (x: 74..134, y: 199..208 — zero text overlap!)
-        drawConveyorBeltSprite(ctx, 74, 199, 60, 9, animPhase, turbo);
-      } else {
-        // Portrait: bridges neatly along Fryer top header seam between title and LED readout!
-        drawConveyorBeltSprite(ctx, 88, 338, 142, 9, animPhase, turbo);
+      const cx = layout.orientation === 'landscape' ? 74 : 88;
+      const cy = layout.orientation === 'landscape' ? 199 : 336;
+      const cw = layout.orientation === 'landscape' ? 60 : 142;
+      const ch = 9;
+      drawConveyorBeltSprite(ctx, cx, cy, cw, ch, animPhase, turbo);
+      if (breakerTripped) {
+        drawElectricSparks(ctx, cx - 2, cy - 2, cw + 4, ch + 4, this.time, 3);
+        const pulse = Math.floor(this.time * 10) % 2 === 0;
+        this.queueHdDraw(48, (hdCtx, metrics) => {
+          drawHdBox(
+            hdCtx,
+            cx + cw / 2 - 24,
+            cy - 2,
+            48,
+            13,
+            metrics,
+            pulse ? '#4A101D' : '#181C33',
+            pulse ? PALETTE.breakerHazardYellow : PALETTE.breakerSparkCyan,
+          );
+          drawHdText(hdCtx, '⚡停摆!', cx + cw / 2, cy + 4.5, metrics, {
+            size: 7.5,
+            minCssSize: 11,
+            maxLogicalHeight: 11,
+            maxWidth: 44,
+            color: PALETTE.breakerHazardYellow,
+            outlineColor: '#0A0B14',
+            outlineWidth: 2.0,
+            align: 'center',
+            baseline: 'middle',
+          });
+        });
       }
     }
   }
@@ -3555,10 +4002,12 @@ export class PixelRenderer {
   ): void {
     const isPortrait = this.orientation === 'portrait';
     const hasExtraFried = (snapshot.upgrades.unlock_drumstick_nuggets ?? 0) >= 1;
-    const rascalOnFlour =
-      snapshot.rascal?.active &&
-      snapshot.rascal.targetStation === 'flour' &&
-      (snapshot.rascal.phase === 'incoming' || snapshot.rascal.phase === 'mischief');
+    const rascalOnFlour = getSnapshotRascals(snapshot).some(
+      (r) =>
+        r.active &&
+        r.targetStation === 'flour' &&
+        (r.phase === 'incoming' || r.phase === 'mischief'),
+    );
 
     // Flour Bowl (`refill_flour`)
     const fr = zones.flourRect;
@@ -3789,18 +4238,27 @@ export class PixelRenderer {
     }
   }
 
-  // --- ZONE 2: 滚油炸锅区 ---
+  // --- ZONE 2: 滚油炸锅区 (v4.0 Oil Overheat Gauge + Cool-Oil Button + Lockout Veil) ---
   private drawFryerZone(
     ctx: CanvasRenderingContext2D,
     layout: StallLayout,
     zones: StallZoneBoxes,
     snapshot: HudSnapshot,
   ): void {
+    const isPortrait = layout.orientation === 'portrait';
     const thermoLv = snapshot.upgrades.thermo_basket ?? 0;
     const autoArmLv = snapshot.upgrades.auto_fryer_arm ?? 0;
     const hasPhoenix = (snapshot.cards?.blaze_phoenix_oil ?? 0) >= 1;
     const hasRazorEdge = (snapshot.cards?.blaze_razor_edge ?? 0) === 1;
     const antiBurnActive = Boolean(snapshot.activeTacticals?.includes('anti_burn_gel'));
+    const oilHeat = Math.max(0, Math.min(100, snapshot.oilHeat ?? 0));
+    const oilLockTimer = Math.max(0, snapshot.oilLockTimer ?? 0);
+    const oilLocked = oilLockTimer > 0;
+    const oilDanger = oilHeat >= 75 || oilLocked;
+    const oilWarm = oilHeat >= 45 && !oilDanger;
+    const breakerTripped = Boolean(snapshot.circuitBreaker?.active);
+    const rascals = getSnapshotRascals(snapshot);
+    const dangerPulse = Math.floor(this.time * 10) % 2 === 0;
 
     // Red Digital LED Temperature Readout (thermo_basket lv 1+)
     if (thermoLv >= 1) {
@@ -3811,13 +4269,13 @@ export class PixelRenderer {
       ctx.fillRect(ledX, ledY, ledW, 11);
       ctx.fillStyle = '#591616';
       ctx.fillRect(ledX, ledY, ledW, 1);
-      const temp = 180 + (Math.floor(this.time * 2) % 2);
+      const temp = Math.round(180 + oilHeat * 0.65) + (Math.floor(this.time * 2) % 2);
       this.queueHdText(31, `${temp}°C`, ledX + ledW / 2, ledY + 5.5, {
         size: 7.5,
         minCssSize: 11,
         maxLogicalHeight: 10,
         maxWidth: ledW - 4,
-        color: antiBurnActive ? PALETTE.neonCyan : '#FF4646',
+        color: oilDanger ? PALETTE.oilDangerRed : antiBurnActive ? PALETTE.neonCyan : '#FF4646',
         outlineColor: antiBurnActive ? '#072436' : '#3B0000',
         align: 'center',
         baseline: 'middle',
@@ -3825,18 +4283,156 @@ export class PixelRenderer {
       });
     }
 
+    // 1. Segmented Oil Overheat Gauge (`zones.oilGaugeRect`)
+    const og = zones.oilGaugeRect;
+    const ogBorder = oilDanger
+      ? dangerPulse
+        ? PALETTE.zxYellow
+        : PALETTE.oilDangerRed
+      : oilWarm
+        ? PALETTE.oilWarmAmber
+        : '#2C7B99';
+    drawPixelBox(
+      ctx,
+      og.x,
+      og.y,
+      og.w,
+      og.h,
+      oilDanger ? (dangerPulse ? '#380C12' : '#24090E') : '#0C1629',
+      ogBorder,
+      oilDanger ? PALETTE.oilDangerRed : PALETTE.oilCoolDeep,
+    );
+
+    // 10 crisp segmented heat bars across bottom half of gauge!
+    const segCount = 10;
+    const segGap = 2;
+    const segAreaX = og.x + 4;
+    const segAreaW = og.w - 8;
+    const segW = Math.max(4, Math.floor((segAreaW - (segCount - 1) * segGap) / segCount));
+    const segY = og.y + og.h - 7;
+    const segH = 4;
+    const filledSegs = oilLocked ? segCount : Math.ceil((oilHeat / 100) * segCount);
+    for (let s = 0; s < segCount; s++) {
+      const sx = segAreaX + s * (segW + segGap);
+      if (s < filledSegs) {
+        const segCol =
+          s >= 8
+            ? dangerPulse
+              ? PALETTE.zxYellowLight
+              : PALETTE.oilDangerRed
+            : s >= 5
+              ? PALETTE.oilWarmAmber
+              : PALETTE.oilCoolCyan;
+        ctx.fillStyle = segCol;
+      } else {
+        ctx.fillStyle = '#18243D';
+      }
+      ctx.fillRect(sx, segY, segW, segH);
+    }
+
+    const heatTitle = oilLocked
+      ? `🔥锁锅 ${oilLockTimer.toFixed(1)}s!`
+      : oilDanger
+        ? isPortrait
+          ? `🔥 油温过热危险! ${Math.round(oilHeat)}%`
+          : `🔥过热 ${Math.round(oilHeat)}%`
+        : isPortrait
+          ? `🔥 油温负荷 ${Math.round(oilHeat)}%`
+          : `油温 ${Math.round(oilHeat)}%`;
+    this.queueHdText(31, heatTitle, og.x + og.w / 2, og.y + 7.5, {
+      size: isPortrait ? 9.5 : 7.2,
+      minCssSize: 11.5,
+      maxLogicalHeight: 11,
+      maxWidth: og.w - 6,
+      color: oilDanger
+        ? dangerPulse
+          ? PALETTE.zxYellow
+          : PALETTE.oilDangerRed
+        : oilWarm
+          ? PALETTE.oilWarmAmber
+          : PALETTE.oilCoolCyan,
+      outlineColor: '#070A17',
+      outlineWidth: 2.0,
+      align: 'center',
+      baseline: 'middle',
+    });
+
+    // 2. Clickable Cool-Oil Button (`zones.coolOilBtn`, id: 'cool_oil')
+    const cb = zones.coolOilBtn;
+    const cbHover = this.hoverHitboxId === 'cool_oil';
+    const cbUrgent = oilDanger || oilLocked;
+    const cbHot = oilHeat >= 45 || oilLocked;
+
+    if (cbUrgent) {
+      ctx.fillStyle = rgba(dangerPulse ? PALETTE.zxYellow : PALETTE.oilCoolCyan, 0.28);
+      ctx.fillRect(cb.x - 1, cb.y - 1, cb.w + 2, cb.h + 2);
+    }
+
+    const cbFill = cbUrgent
+      ? dangerPulse
+        ? '#126985'
+        : '#0C4861'
+      : cbHot
+        ? '#104966'
+        : cbHover
+          ? '#1E3A5C'
+          : '#122238';
+    const cbBorder = cbHover
+      ? PALETTE.zxYellowLight
+      : cbUrgent
+        ? dangerPulse
+          ? PALETTE.zxYellow
+          : PALETTE.oilCoolCyan
+        : cbHot
+          ? PALETTE.oilCoolCyan
+          : '#3D6B8C';
+
+    drawPixelBox(
+      ctx,
+      cb.x,
+      cb.y,
+      cb.w,
+      cb.h,
+      cbFill,
+      cbBorder,
+      cbHot ? PALETTE.zxYellowLight : PALETTE.iceMid,
+    );
+    drawOilCoolIcon(ctx, cb.x + 10, cb.y + cb.h / 2, cbUrgent, this.time);
+
+    const cbLabel = isPortrait
+      ? cbUrgent
+        ? '换油救急[C]'
+        : '换油降火[C]'
+      : '换油[C]';
+    this.queueHdText(31, cbLabel, cb.x + 16 + (cb.w - 18) / 2, cb.y + cb.h / 2, {
+      size: isPortrait ? 10 : 7.4,
+      minCssSize: 12,
+      maxLogicalHeight: cb.h - 5,
+      maxWidth: cb.w - 18,
+      color: cbHot ? PALETTE.zxYellowLight : PALETTE.iceLight,
+      outlineColor: '#061826',
+      outlineWidth: 2.1,
+      align: 'center',
+      baseline: 'middle',
+    });
+
+    // 3. Individual Oil Vats (with >=75% glowing danger border + breaker auto-arm sparks)
     for (let i = 0; i < layout.fryerRects.length; i++) {
       const rect = layout.fryerRects[i];
       const slot = snapshot.fryers[i];
       if (!slot || !slot.unlocked) {
         this.drawLockedFryerSlot(ctx, rect, i);
       } else {
-        const rascalHere =
-          snapshot.rascal?.active &&
-          snapshot.rascal.targetStation === 'fryer' &&
-          snapshot.rascal.targetFryerIndex === i &&
-          (snapshot.rascal.phase === 'incoming' || snapshot.rascal.phase === 'mischief');
+        const rascalHere = rascals.some(
+          (r) =>
+            r.active &&
+            r.targetStation === 'fryer' &&
+            r.targetFryerIndex === i &&
+            (r.phase === 'incoming' || r.phase === 'mischief'),
+        );
         const armDipPhase =
+          !breakerTripped &&
+          !oilLocked &&
           autoArmLv >= 1 &&
           (snapshot.autoArmAnimTimer ?? 0) > 0 &&
           snapshot.autoArmTargetFryer === i
@@ -3855,8 +4451,119 @@ export class PixelRenderer {
           autoArmLv,
           armDipPhase,
           antiBurnActive,
+          oilHeat,
+          oilLocked,
+          breakerTripped,
         );
       }
+    }
+
+    // 4. Black-Smoke Oil Lockout Veil & Crisp HD Alert Banner over Fryers (`oilLockTimer > 0`)
+    if (oilLocked && layout.fryerRects.length > 0) {
+      const first = layout.fryerRects[0];
+      const last = layout.fryerRects[layout.fryerRects.length - 1];
+      const lx = first.x;
+      const ly = first.y;
+      const lw = last.x + last.w - first.x;
+      const lh = first.h;
+
+      // Dark smoky veil + billowing pixel black-smoke clouds on Layer 1
+      ctx.fillStyle = rgba(PALETTE.oilSmokeDark, 0.68);
+      ctx.fillRect(lx, ly, lw, lh);
+      for (let c = 0; c < 10; c++) {
+        const cx = lx + 12 + ((c * 29 + Math.floor(this.time * 18)) % Math.max(16, lw - 24));
+        const cy = ly + lh - 14 - ((c * 19 + Math.floor(this.time * 26)) % Math.max(14, lh - 20));
+        const sz = 10 + (c % 3) * 5;
+        ctx.fillStyle = rgba(c % 2 === 0 ? '#120F12' : '#2E2528', 0.65);
+        ctx.fillRect(cx - Math.floor(sz / 2), cy - Math.floor(sz / 2), sz, sz);
+      }
+      // Pulsing danger frame around locked fryer block
+      drawPixelBox(
+        ctx,
+        lx,
+        ly,
+        lw,
+        lh,
+        'rgba(0,0,0,0)',
+        dangerPulse ? PALETTE.zxYellow : PALETTE.oilDangerRed,
+      );
+
+      // Crisp opaque HD alert banner on Layer 2 (`z = 48`)
+      const bw = Math.min(lw - 6, isPortrait ? 286 : 184);
+      const bh = isPortrait ? 26 : 30;
+      const bx = lx + (lw - bw) / 2;
+      const by = ly + (lh - bh) / 2;
+      this.queueHdDraw(48, (hdCtx, metrics) => {
+        drawHdBox(
+          hdCtx,
+          bx,
+          by,
+          bw,
+          bh,
+          metrics,
+          rgba('#2B070E', 0.96),
+          dangerPulse ? PALETTE.zxYellow : PALETTE.oilDangerRed,
+          PALETTE.oilDangerRed,
+          1.3,
+        );
+        if (isPortrait) {
+          drawHdText(
+            hdCtx,
+            `🔥黑烟锁锅 ${oilLockTimer.toFixed(1)}s · 点[C]换油!`,
+            bx + bw / 2,
+            by + bh / 2,
+            metrics,
+            {
+              size: 10.5,
+              minCssSize: 13,
+              maxLogicalHeight: bh - 6,
+              maxWidth: bw - 10,
+              color: dangerPulse ? PALETTE.zxYellowLight : PALETTE.zxWhite,
+              outlineColor: '#120205',
+              outlineWidth: 2.5,
+              align: 'center',
+              baseline: 'middle',
+            },
+          );
+        } else {
+          drawHdText(
+            hdCtx,
+            `🔥黑烟锁锅 ${oilLockTimer.toFixed(1)}s`,
+            bx + bw / 2,
+            by + 9.5,
+            metrics,
+            {
+              size: 8.5,
+              minCssSize: 13,
+              maxLogicalHeight: 13,
+              maxWidth: bw - 10,
+              color: dangerPulse ? PALETTE.zxYellow : PALETTE.oilDangerRed,
+              outlineColor: '#120205',
+              outlineWidth: 2.5,
+              align: 'center',
+              baseline: 'middle',
+            },
+          );
+          drawHdText(
+            hdCtx,
+            '点上方 🧊换油 [C] 立刻解锁!',
+            bx + bw / 2,
+            by + 21.5,
+            metrics,
+            {
+              size: 7.5,
+              minCssSize: 12,
+              maxLogicalHeight: 11.5,
+              maxWidth: bw - 10,
+              color: PALETTE.oilCoolCyan,
+              outlineColor: '#061521',
+              outlineWidth: 2.1,
+              align: 'center',
+              baseline: 'middle',
+            },
+          );
+        }
+      });
     }
   }
 
@@ -3900,35 +4607,49 @@ export class PixelRenderer {
     autoArmLv: number,
     armDipPhase: number,
     antiBurnActive: boolean,
+    oilHeat: number,
+    oilLocked: boolean,
+    breakerTripped: boolean,
   ): void {
     const isPerfect = slot.food !== null && slot.quality === 'perfect';
     const isGood = slot.food !== null && slot.quality === 'good';
     const isBurnt = slot.food !== null && slot.quality === 'burnt';
     const isOver = slot.food !== null && slot.quality === 'overcooked';
     const hasChainFlash = Boolean(slot.chainFlash && slot.chainFlash > 0);
+    const oilDanger = oilHeat >= 75 || oilLocked;
     const pulse = Math.floor(this.time * 10) % 2 === 0;
 
-    const frameBorder = hasChainFlash
+    // Glowing red danger pulse halo around fryer vat when oilHeat >= 75!
+    if (oilDanger) {
+      ctx.fillStyle = rgba(PALETTE.oilDangerRed, pulse ? 0.34 : 0.16);
+      ctx.fillRect(rect.x - 1, rect.y - 1, rect.w + 2, rect.h + 2);
+    }
+
+    const frameBorder = oilDanger
       ? pulse
-        ? PALETTE.zxWhite
-        : PALETTE.chainBlaze
-      : isPerfect
+        ? PALETTE.oilDangerRed
+        : PALETTE.zxYellow
+      : hasChainFlash
         ? pulse
           ? PALETTE.zxWhite
-          : PALETTE.zxYellow
-        : isBurnt
-          ? hasPhoenix
-            ? pulse
-              ? PALETTE.phoenixGold
-              : PALETTE.phoenixOrange
-            : pulse
-              ? PALETTE.zxRedLight
-              : '#591212'
-          : isGood
-            ? PALETTE.neonGold
-            : thermoLv >= 1
-              ? PALETTE.zxYellowDark
-              : PALETTE.steelLight;
+          : PALETTE.chainBlaze
+        : isPerfect
+          ? pulse
+            ? PALETTE.zxWhite
+            : PALETTE.zxYellow
+          : isBurnt
+            ? hasPhoenix
+              ? pulse
+                ? PALETTE.phoenixGold
+                : PALETTE.phoenixOrange
+              : pulse
+                ? PALETTE.zxRedLight
+                : '#591212'
+            : isGood
+              ? PALETTE.neonGold
+              : thermoLv >= 1
+                ? PALETTE.zxYellowDark
+                : PALETTE.steelLight;
 
     drawPixelBox(
       ctx,
@@ -3936,9 +4657,13 @@ export class PixelRenderer {
       rect.y,
       rect.w,
       rect.h,
-      hasChainFlash ? '#361B0A' : PALETTE.uiPanel,
+      oilDanger ? '#291016' : hasChainFlash ? '#361B0A' : PALETTE.uiPanel,
       frameBorder,
-      thermoLv >= 1 || hasChainFlash ? PALETTE.zxYellowLight : PALETTE.steelMid,
+      oilDanger
+        ? PALETTE.oilDangerRed
+        : thermoLv >= 1 || hasChainFlash
+          ? PALETTE.zxYellowLight
+          : PALETTE.steelMid,
     );
 
     const fryerKeys = ['A', 'S', 'D'] as const;
@@ -3970,21 +4695,23 @@ export class PixelRenderer {
               ? PALETTE.patienceAmber
               : PALETTE.neonCyan;
 
-    this.queueHdText(30, statusText, rect.x + rect.w / 2, rect.y + 8.5, {
-      size: 7.5,
-      minCssSize: 13,
-      maxLogicalHeight: 11.5,
-      maxWidth: rect.w - 6,
-      color: statusCol,
-      align: 'center',
-      baseline: 'middle',
-    });
+    if (!oilLocked) {
+      this.queueHdText(30, statusText, rect.x + rect.w / 2, rect.y + 8, {
+        size: 7.5,
+        minCssSize: 12.5,
+        maxLogicalHeight: 11,
+        maxWidth: rect.w - 6,
+        color: statusCol,
+        align: 'center',
+        baseline: 'middle',
+      });
+    }
 
     // Golden Crisp Timing Bar
     const barX = rect.x + 4;
-    const barY = rect.y + 16;
+    const barY = rect.y + 15;
     const barW = rect.w - 8;
-    const barH = 11;
+    const barH = rect.h <= 92 ? 9 : 10;
     this.drawCrispTimingBar(
       ctx,
       barX,
@@ -3999,56 +4726,69 @@ export class PixelRenderer {
 
     // Sizzling Stainless Oil Vat
     const vatX = rect.x + 4;
-    const vatY = barY + barH + 5;
+    const vatY = barY + barH + 4;
     const vatW = rect.w - 8;
-    const vatH = rect.h - (vatY - rect.y) - 18;
+    const vatH = Math.max(24, rect.h - (vatY - rect.y) - 16);
 
-    if (powerDim || hasChainFlash) {
-      ctx.fillStyle = rgba(hasChainFlash ? PALETTE.ultGold : PALETTE.oilBright, hasChainFlash ? 0.28 : 0.16);
+    if (powerDim || hasChainFlash || oilDanger) {
+      ctx.fillStyle = rgba(
+        oilDanger ? PALETTE.oilDangerRed : hasChainFlash ? PALETTE.ultGold : PALETTE.oilBright,
+        oilDanger ? (pulse ? 0.32 : 0.14) : hasChainFlash ? 0.28 : 0.16,
+      );
       ctx.fillRect(vatX - 2, vatY - 2, vatW + 4, vatH + 4);
     }
 
-    const basketRim = thermoLv >= 1 ? PALETTE.zxYellow : PALETTE.steelBright;
+    const basketRim = oilDanger
+      ? pulse
+        ? PALETTE.oilDangerRed
+        : PALETTE.zxYellow
+      : thermoLv >= 1
+        ? PALETTE.zxYellow
+        : PALETTE.steelBright;
     drawPixelBox(ctx, vatX, vatY, vatW, vatH, PALETTE.oilDeep, basketRim, PALETTE.oilMid);
 
-    const oilCol = isBurnt
-      ? hasPhoenix
-        ? '#7A270B'
-        : '#5E2E14'
-      : slot.food
-        ? PALETTE.oilBright
-        : PALETTE.oilMid;
+    const oilCol = oilLocked
+      ? '#38251B'
+      : isBurnt
+        ? hasPhoenix
+          ? '#7A270B'
+          : '#5E2E14'
+        : slot.food
+          ? oilDanger
+            ? '#FF8E24'
+            : PALETTE.oilBright
+          : PALETTE.oilMid;
     ctx.fillStyle = oilCol;
     ctx.fillRect(vatX + 2, vatY + 2, vatW - 4, vatH - 4);
-    ctx.fillStyle = PALETTE.oilMid;
-    ctx.fillRect(vatX + 2, vatY + vatH - 8, vatW - 4, 6);
+    ctx.fillStyle = oilDanger ? '#A8320D' : PALETTE.oilMid;
+    ctx.fillRect(vatX + 2, vatY + vatH - 7, vatW - 4, 5);
 
     // Animated sizzling bubbles
-    const bubbleCount = slot.food ? 7 : 3;
+    const bubbleCount = oilDanger ? 9 : slot.food ? 7 : 3;
     for (let b = 0; b < bubbleCount; b++) {
       const seed = b * 17 + index * 31;
       const bx =
         vatX +
         4 +
-        ((seed * 13 + Math.floor(this.time * (slot.food ? 16 : 6))) % Math.max(4, vatW - 10));
+        ((seed * 13 + Math.floor(this.time * (slot.food || oilDanger ? 18 : 6))) % Math.max(4, vatW - 10));
       const by =
         vatY +
         4 +
-        ((seed * 7 + Math.floor(this.time * (slot.food ? 22 : 9) + b * 5)) %
+        ((seed * 7 + Math.floor(this.time * (slot.food || oilDanger ? 24 : 9) + b * 5)) %
           Math.max(4, vatH - 10));
-      ctx.fillStyle = b % 2 === 0 ? PALETTE.oilHighlight : PALETTE.zxWhite;
+      ctx.fillStyle = oilDanger && b % 3 === 0 ? PALETTE.oilDangerRed : b % 2 === 0 ? PALETTE.oilHighlight : PALETTE.zxWhite;
       ctx.fillRect(bx, by, slot.food && b % 3 === 0 ? 3 : 2, 2);
     }
 
     // Glowing red power LED indicator on fryer rim
-    ctx.fillStyle = slot.food ? '#FF3838' : '#731818';
+    ctx.fillStyle = slot.food || oilDanger ? '#FF3838' : '#731818';
     ctx.fillRect(vatX + vatW - 5, vatY + 2, 3, 2);
 
     // Frying Food Pixel Sprite inside oil vat!
     if (slot.food) {
       const bounce = slot.dropAnim > 0 ? Math.round(Math.sin(slot.dropAnim * Math.PI * 3) * 4) : 0;
       const sizzleJitter = Math.round(Math.sin(this.time * 24 + index) * 1);
-      const foodScale = vatW >= 78 ? 2 : 1;
+      const foodScale = vatW >= 78 && vatH >= 38 ? 2 : 1;
       drawFoodSprite(
         ctx,
         slot.food,
@@ -4068,14 +4808,30 @@ export class PixelRenderer {
       }
     }
 
-    // v3.0 Articulated Auto-Fryer Robotic Claw mounted cleanly above the oil vat!
+    // v3/v4 Articulated Auto-Fryer Robotic Claw (crackles with sparks + ⚡停摆! when breaker tripped!)
     if (autoArmLv >= 1) {
       drawAutoFryerArmSprite(ctx, vatX + vatW / 2, vatY - 1, armDipPhase, autoArmLv >= 2);
+      if (breakerTripped) {
+        drawElectricSparks(ctx, vatX + vatW / 2 - 12, vatY - 4, 24, 16, this.time, index + 2);
+        if (index === 0 && !oilLocked) {
+          this.queueHdText(47, '⚡停摆!', vatX + vatW / 2, vatY + 8, {
+            size: 7.5,
+            minCssSize: 11.5,
+            maxLogicalHeight: 11,
+            maxWidth: vatW - 4,
+            color: PALETTE.breakerHazardYellow,
+            outlineColor: '#0A0B14',
+            outlineWidth: 2.2,
+            align: 'center',
+            baseline: 'middle',
+          });
+        }
+      }
     }
 
-    // Bottom action prompt pill (suppress if rascal currently overlaps this fryer)
-    if (rascalHere) return;
-    const footerY = rect.y + rect.h - 15;
+    // Bottom action prompt pill (suppress if rascal currently overlaps this fryer or oil is locked)
+    if (rascalHere || oilLocked) return;
+    const footerY = rect.y + rect.h - 14;
     if (isPerfect) {
       ctx.fillStyle = pulse ? PALETTE.zxYellow : PALETTE.neonGold;
       ctx.fillRect(rect.x + 3, footerY, rect.w - 6, 12);
@@ -4128,7 +4884,13 @@ export class PixelRenderer {
     } else {
       this.queueHdText(
         30,
-        slot.food ? '热炸中…' : autoArmLv >= 1 ? '🦾自动臂就绪' : '待下锅',
+        slot.food
+          ? '热炸中…'
+          : autoArmLv >= 1
+            ? breakerTripped
+              ? '⚡臂停摆'
+              : '🦾自动臂就绪'
+            : '待下锅',
         rect.x + rect.w / 2,
         footerY + 6,
         {
@@ -4136,7 +4898,11 @@ export class PixelRenderer {
           minCssSize: 11.5,
           maxLogicalHeight: 10.5,
           maxWidth: rect.w - 8,
-          color: autoArmLv >= 1 && !slot.food ? PALETTE.armJoint : PALETTE.uiMuted,
+          color: breakerTripped
+            ? PALETTE.breakerHazardYellow
+            : autoArmLv >= 1 && !slot.food
+              ? PALETTE.armJoint
+              : PALETTE.uiMuted,
           align: 'center',
           baseline: 'middle',
         },
@@ -4850,89 +5616,297 @@ export class PixelRenderer {
     drawPigeonSprite(ctx, center.x, center.y, p.phase, this.time, 2);
   }
 
-  private drawRascal(
+  private drawRascals(
     ctx: CanvasRenderingContext2D,
     layout: StallLayout,
     zones: StallZoneBoxes,
     snapshot: HudSnapshot,
   ): void {
-    const r = snapshot.rascal;
-    if (!r || !r.active) return;
+    const rascals = getSnapshotRascals(snapshot);
+    const placedRects: Rect[] = [];
+    const placedTags: Rect[] = [];
 
-    const center = getRascalCenter(layout.orientation, r, zones, layout.fryerRects);
-    const threatActive = r.phase === 'incoming' || r.phase === 'mischief';
+    for (let idx = 0; idx < rascals.length; idx++) {
+      const r = rascals[idx];
+      if (!r || !r.active) continue;
 
-    if (threatActive) {
-      const pulse = 0.5 + 0.5 * Math.sin(this.time * 16);
-      const ringCol = pulse > 0.5 ? PALETTE.bossRascalPink : PALETTE.zxYellow;
-
-      const rx = Math.max(4, Math.min(layout.width - 66, center.x - 31));
-      const ry = Math.max(42, Math.min(layout.height - 56, center.y - 26));
-      const rw = 62;
-      const rh = 52;
-
-      // Pulsing magenta-gold target aura on Layer 1
-      ctx.fillStyle = rgba(PALETTE.bossRascalPink, 0.25 + pulse * 0.16);
-      ctx.fillRect(rx, ry, rw, rh);
-
-      // Bold animated corner targeting brackets
-      ctx.fillStyle = ringCol;
-      ctx.fillRect(rx, ry, 12, 2);
-      ctx.fillRect(rx, ry, 2, 12);
-      ctx.fillRect(rx + rw - 12, ry, 12, 2);
-      ctx.fillRect(rx + rw - 2, ry, 2, 12);
-      ctx.fillRect(rx, ry + rh - 2, 12, 2);
-      ctx.fillRect(rx, ry + rh - 12, 2, 12);
-      ctx.fillRect(rx + rw - 12, ry + rh - 2, 12, 2);
-      ctx.fillRect(rx + rw - 2, ry + rh - 12, 2, 12);
-
-      // Mischief danger countdown bar along bottom of frame
-      if (r.maxTime > 0) {
-        const frac = Math.max(0, Math.min(1, r.timer / r.maxTime));
-        ctx.fillStyle = PALETTE.uiShadow;
-        ctx.fillRect(rx + 4, ry + rh - 6, rw - 8, 4);
-        ctx.fillStyle = pulse > 0.5 ? PALETTE.zxYellow : PALETTE.bossRascalPink;
-        ctx.fillRect(rx + 4, ry + rh - 6, Math.round((rw - 8) * frac), 4);
+      const threatActive = r.phase === 'incoming' || r.phase === 'mischief';
+      const rRect = computeSeparatedRascalRect(
+        layout.orientation,
+        r,
+        zones,
+        layout.fryerRects,
+        placedRects,
+      );
+      if (threatActive) {
+        placedRects.push(rRect);
       }
 
-      // High-visibility pulsing magenta-gold HD target badge on Layer 2 (`z = 62`)!
-      const tagW = 114;
-      const tagH = 17;
-      const tagX = Math.max(4, Math.min(layout.width - tagW - 4, center.x - tagW / 2));
-      const tagY = Math.max(44, ry - 19);
-      const isMagenta = pulse > 0.5;
-      this.queueHdDraw(62, (hdCtx, metrics) => {
-        drawHdBox(
-          hdCtx,
-          tagX,
-          tagY,
-          tagW,
-          tagH,
-          metrics,
-          isMagenta ? '#A8104B' : '#7A0D3D',
-          isMagenta ? PALETTE.zxYellow : PALETTE.bossRascalPink,
-          PALETTE.zxYellowLight,
-          1.2,
-        );
-        drawHdText(hdCtx, '弹走熊孩子! [Space]', tagX + tagW / 2, tagY + tagH / 2, metrics, {
-          size: 8,
-          minCssSize: 13,
-          maxLogicalHeight: 14,
-          maxWidth: tagW - 8,
-          color: PALETTE.zxYellow,
-          outlineColor: '#2B0414',
-          outlineWidth: 2.6,
+      const cx = rRect.x + rRect.w / 2;
+      const cy = rRect.y + rRect.h / 2;
+      const variant: 0 | 1 = idx === 0 ? 0 : 1;
+      const isTwin = variant === 1;
+
+      if (threatActive) {
+        const pulse = 0.5 + 0.5 * Math.sin(this.time * 16 + idx * 1.8);
+        const primaryCol = isTwin ? PALETTE.neonCyan : PALETTE.bossRascalPink;
+        const ringCol = pulse > 0.5 ? primaryCol : PALETTE.zxYellow;
+
+        const { x: rx, y: ry, w: rw, h: rh } = rRect;
+
+        // Pulsing target aura on Layer 1
+        ctx.fillStyle = rgba(primaryCol, 0.25 + pulse * 0.16);
+        ctx.fillRect(rx, ry, rw, rh);
+
+        // Bold animated corner targeting brackets
+        ctx.fillStyle = ringCol;
+        ctx.fillRect(rx, ry, 12, 2);
+        ctx.fillRect(rx, ry, 2, 12);
+        ctx.fillRect(rx + rw - 12, ry, 12, 2);
+        ctx.fillRect(rx + rw - 2, ry, 2, 12);
+        ctx.fillRect(rx, ry + rh - 2, 12, 2);
+        ctx.fillRect(rx, ry + rh - 12, 2, 12);
+        ctx.fillRect(rx + rw - 12, ry + rh - 2, 12, 2);
+        ctx.fillRect(rx + rw - 2, ry + rh - 12, 2, 12);
+
+        // Mischief danger countdown bar along bottom of frame
+        if (r.maxTime > 0) {
+          const frac = Math.max(0, Math.min(1, r.timer / r.maxTime));
+          ctx.fillStyle = PALETTE.uiShadow;
+          ctx.fillRect(rx + 4, ry + rh - 6, rw - 8, 4);
+          ctx.fillStyle = pulse > 0.5 ? PALETTE.zxYellow : primaryCol;
+          ctx.fillRect(rx + 4, ry + rh - 6, Math.round((rw - 8) * frac), 4);
+        }
+
+        // High-visibility pulsing HD target badge on Layer 2 (`z = 62`), de-stacked cleanly!
+        const tagW = 114;
+        const tagH = 17;
+        const tagX = Math.max(4, Math.min(layout.width - tagW - 4, cx - tagW / 2));
+        let tagY = Math.max(44, ry - 19);
+        for (const prevTag of placedTags) {
+          const overlaps =
+            tagX < prevTag.x + prevTag.w + 2 &&
+            tagX + tagW + 2 > prevTag.x &&
+            tagY < prevTag.y + prevTag.h + 2 &&
+            tagY + tagH + 2 > prevTag.y;
+          if (overlaps) {
+            tagY = Math.min(layout.height - tagH - 4, ry + rh + 2);
+          }
+        }
+        placedTags.push({ x: tagX, y: tagY, w: tagW, h: tagH });
+
+        const isAlt = pulse > 0.5;
+        const tagText =
+          r.targetStation === 'flour' ? '弹走偷粉熊孩子! [Space]' : '弹走熊孩子! [Space]';
+        this.queueHdDraw(62, (hdCtx, metrics) => {
+          drawHdBox(
+            hdCtx,
+            tagX,
+            tagY,
+            tagW,
+            tagH,
+            metrics,
+            isTwin
+              ? isAlt
+                ? '#0D5475'
+                : '#0A3852'
+              : isAlt
+                ? '#A8104B'
+                : '#7A0D3D',
+            isAlt ? PALETTE.zxYellow : primaryCol,
+            PALETTE.zxYellowLight,
+            1.2,
+          );
+          drawHdText(hdCtx, tagText, tagX + tagW / 2, tagY + tagH / 2, metrics, {
+            size: 7.8,
+            minCssSize: 12.5,
+            maxLogicalHeight: 14,
+            maxWidth: tagW - 8,
+            color: PALETTE.zxYellow,
+            outlineColor: isTwin ? '#061A26' : '#2B0414',
+            outlineWidth: 2.5,
+            align: 'center',
+            baseline: 'middle',
+          });
+        });
+      }
+
+      drawRascalMischiefSprite(ctx, cx, cy, r.phase, r.targetStation, this.time, 2, variant);
+    }
+  }
+
+  /**
+   * ⚡ Hardcore Event 1: Interactive Electric Breaker Panel Overlay (`id: 'repair_breaker'`).
+   * Pure pixel housing/lever/sparks on Layer 1 + crisp opaque HD readout & 4 progress pips on Layer 2!
+   */
+  private drawCircuitBreakerOverlay(
+    ctx: CanvasRenderingContext2D,
+    rect: Rect,
+    cb: CircuitBreakerState,
+  ): void {
+    const clicksNeeded = Math.max(1, cb.clicksNeeded || 4);
+    const clicksDone = Math.max(0, Math.min(clicksNeeded, cb.clicksDone || 0));
+    const hovered = this.hoverHitboxId === 'repair_breaker';
+    const pulse = Math.floor(this.time * 12) % 2 === 0;
+    const urgent = cb.remaining <= 2.5;
+
+    // Layer 1 pure pixel breaker panel, mechanical flip lever & crackling electric arcs!
+    drawCircuitBreakerPanelSprite(
+      ctx,
+      rect.x,
+      rect.y,
+      rect.w,
+      rect.h,
+      clicksDone,
+      clicksNeeded,
+      this.time,
+      hovered ? 1 : cb.flashTimer,
+    );
+
+    // Layer 2 crisp HD labels + 4 segmented progress pips (`z = 64`)
+    const textLeft = rect.x + 28;
+    const textW = rect.w - 33;
+    const textCx = textLeft + textW / 2;
+
+    this.queueHdDraw(64, (hdCtx, metrics) => {
+      // Top warning + countdown row
+      drawHdText(
+        hdCtx,
+        `⚡电路跳闸! ${Math.max(0, cb.remaining).toFixed(1)}s`,
+        textCx,
+        rect.y + 12.5,
+        metrics,
+        {
+          size: 8.5,
+          minCssSize: 12.5,
+          maxLogicalHeight: 12,
+          maxWidth: textW - 2,
+          color: urgent && pulse ? PALETTE.breakerDangerRed : PALETTE.breakerHazardYellow,
+          outlineColor: '#070914',
+          outlineWidth: 2.5,
           align: 'center',
           baseline: 'middle',
-        });
-      });
-    }
+        },
+      );
 
-    drawRascalMischiefSprite(ctx, center.x, center.y, r.phase, r.targetStation, this.time, 2);
+      // Middle CTA row
+      drawHdText(
+        hdCtx,
+        `连点抢修 (${clicksDone}/${clicksNeeded}) [V]`,
+        textCx,
+        rect.y + 25.5,
+        metrics,
+        {
+          size: 8.2,
+          minCssSize: 12.5,
+          maxLogicalHeight: 12,
+          maxWidth: textW - 2,
+          color: hovered || pulse ? PALETTE.zxWhite : PALETTE.breakerSparkCyan,
+          outlineColor: '#070914',
+          outlineWidth: 2.4,
+          align: 'center',
+          baseline: 'middle',
+        },
+      );
+
+      // Bottom 4 crisp segmented progress pips
+      const pipGap = 4;
+      const pipAreaW = textW - 6;
+      const pipW = Math.max(10, Math.floor((pipAreaW - (clicksNeeded - 1) * pipGap) / clicksNeeded));
+      const totalPipsW = clicksNeeded * pipW + (clicksNeeded - 1) * pipGap;
+      const pipStartX = textCx - totalPipsW / 2;
+      const pipY = rect.y + rect.h - 12;
+      const pipH = 6;
+
+      for (let p = 0; p < clicksNeeded; p++) {
+        const px = Math.round((pipStartX + p * (pipW + pipGap) + metrics.shakeX) * metrics.scaleX);
+        const py = Math.round((pipY + metrics.shakeY) * metrics.scaleY);
+        const pw = Math.max(6, Math.round(pipW * metrics.scaleX));
+        const ph = Math.max(4, Math.round(pipH * metrics.scaleY));
+        const done = p < clicksDone;
+
+        hdCtx.fillStyle = done
+          ? PALETTE.neonGreen
+          : p === clicksDone && pulse
+            ? rgba(PALETTE.breakerHazardYellow, 0.45)
+            : '#0C1224';
+        hdCtx.fillRect(px, py, pw, ph);
+        hdCtx.strokeStyle = done ? PALETTE.zxWhite : PALETTE.breakerHazardYellow;
+        hdCtx.lineWidth = Math.max(1, metrics.dpr);
+        hdCtx.strokeRect(px + 0.5, py + 0.5, pw - 1, ph - 1);
+      }
+    });
+  }
+
+  /**
+   * 🕵️ Hardcore Event 2: Midnight Food-Safety Inspection Audit official badge (`z = 44`).
+   * Cleanly tucks above Boss Bar / Event Banner if active so it NEVER overlaps customers!
+   */
+  private queueInspectionBadge(
+    layout: StallLayout,
+    baseRect: Rect,
+    inspection: InspectionAuditState,
+    tuckAboveBar: boolean,
+  ): void {
+    const isPortrait = layout.orientation === 'portrait';
+    const hasStrikes = (inspection.strikes ?? 0) > 0;
+    const pulse = Math.floor(this.time * 10) % 2 === 0;
+    const rem = Math.max(0, Math.ceil(inspection.remaining ?? 0));
+    const maxStrikes = Math.max(1, inspection.maxStrikes || 2);
+
+    const bx = tuckAboveBar ? (isPortrait ? 14 : 152) : baseRect.x;
+    const bw = tuckAboveBar ? (isPortrait ? 332 : 336) : baseRect.w;
+    const by = tuckAboveBar ? (isPortrait ? 78 : 59) : baseRect.y;
+    const bh = tuckAboveBar ? 15 : baseRect.h;
+
+    const bg = hasStrikes
+      ? pulse
+        ? '#6E1023'
+        : '#4A0B18'
+      : rgba(PALETTE.auditNavy, 0.96);
+    const border = hasStrikes
+      ? pulse
+        ? PALETTE.auditStrikeRed
+        : PALETTE.auditGold
+      : PALETTE.auditGold;
+
+    const text = hasStrikes
+      ? `🚨 食安突击考 ${rem}s · 违章 ${inspection.strikes}/${maxStrikes}${inspection.fineTotal > 0 ? ` (-¥${inspection.fineTotal})` : ''}`
+      : `🕵️ 食安突击考 ${rem}s · 违章 0/${maxStrikes} · 0失误奖¥95`;
+
+    this.queueHdDraw(44, (hdCtx, metrics) => {
+      drawHdBox(
+        hdCtx,
+        bx,
+        by,
+        bw,
+        bh,
+        metrics,
+        bg,
+        border,
+        hasStrikes ? PALETTE.zxWhite : PALETTE.auditBlueLight,
+        1.2,
+      );
+      drawHdText(hdCtx, text, bx + bw / 2, by + bh / 2, metrics, {
+        size: isPortrait ? 9.5 : 7.8,
+        minCssSize: 12,
+        maxLogicalHeight: bh - 3,
+        maxWidth: bw - 10,
+        color: hasStrikes
+          ? pulse
+            ? PALETTE.zxYellowLight
+            : PALETTE.zxWhite
+          : PALETTE.auditGold,
+        outlineColor: '#050C1F',
+        outlineWidth: 2.2,
+        align: 'center',
+        baseline: 'middle',
+      });
+    });
   }
 
   // ==========================================================================
-  // 8. BOSS BATTLE HD PROGRESS BAR & DRAMATIC ENTRANCE CUT-IN
+  // 8. BOSS BATTLE HD PROGRESS BAR, PHASE-2 ENRAGE & DRAMATIC CUT-INS
   // ==========================================================================
 
   private queueBossProgressBar(bar: Rect, boss: BossState, snapshot: HudSnapshot): void {
@@ -4940,22 +5914,33 @@ export class PixelRenderer {
     const icon = BOSS_ICONS[boss.id];
     const isPortrait = this.orientation === 'portrait';
     const ratio = boss.target > 0 ? Math.max(0, Math.min(1, boss.progress / boss.target)) : 1;
-    const pulse = Math.floor(this.time * 8) % 2 === 0;
+    const isPhase2 = boss.phase === 2 && !boss.defeated;
+    const pulse = Math.floor(this.time * (isPhase2 ? 12 : 8)) % 2 === 0;
 
     const borderCol = boss.defeated
       ? PALETTE.zxYellow
-      : boss.dormPartyFlash > 0
+      : isPhase2
         ? pulse
-          ? PALETTE.zxYellow
-          : PALETTE.neonCyan
-        : boss.grudgeAlertTimer > 0
+          ? PALETTE.enrageGold
+          : PALETTE.enrageCrimson
+        : boss.dormPartyFlash > 0
           ? pulse
-            ? PALETTE.heartRed
-            : PALETTE.bossOvertimePurple
-          : def.color;
+            ? PALETTE.zxYellow
+            : PALETTE.neonCyan
+          : boss.grudgeAlertTimer > 0
+            ? pulse
+              ? PALETTE.heartRed
+              : PALETTE.bossOvertimePurple
+            : def.color;
+
+    const fillBg = isPhase2
+      ? pulse
+        ? rgba('#360814', 0.97)
+        : rgba(PALETTE.enrageDark, 0.97)
+      : rgba('#111229', 0.96);
 
     this.queueHdDraw(40, (ctx, metrics) => {
-      // Crisp dark metallic frame with Boss theme neon trim
+      // Crisp dark metallic frame (or pulsing crimson-gold enraged frame in Phase 2!)
       drawHdBox(
         ctx,
         bar.x,
@@ -4963,57 +5948,75 @@ export class PixelRenderer {
         bar.w,
         bar.h,
         metrics,
-        rgba('#111229', 0.96),
+        fillBg,
         borderCol,
-        rgba(def.accent, 0.7),
-        1.1,
+        isPhase2 ? PALETTE.enrageGold : rgba(def.accent, 0.7),
+        isPhase2 ? 1.4 : 1.1,
       );
 
-      const leftW = isPortrait ? 112 : 178;
-      const rightW = isPortrait ? 104 : 158;
+      const leftW = isPortrait ? 116 : 190;
+      const rightW = isPortrait ? 104 : 162;
       const gaugeX = bar.x + leftW + 4;
-      const gaugeW = Math.max(60, bar.w - leftW - rightW - 10);
+      const gaugeW = Math.max(58, bar.w - leftW - rightW - 10);
       const gaugeY = bar.y + 3;
       const gaugeH = bar.h - 6;
 
-      // Left: Boss Icon & Name
+      // Left: Boss Icon & Name + pulsing 🔥二阶段狂暴! badge when Phase 2!
       const exTag = boss.empoweredTier > 0 ? ' EX' : '';
-      drawHdText(ctx, `${icon} ${boss.name}${exTag}`, bar.x + 5, bar.y + bar.h / 2, metrics, {
-        size: isPortrait ? 10.5 : 8,
-        minCssSize: 12.5,
-        maxLogicalHeight: bar.h - 4,
-        maxWidth: leftW - 6,
-        color: boss.defeated ? PALETTE.zxYellow : def.accent,
-        outlineColor: '#070812',
-        outlineWidth: 2.2,
-        baseline: 'middle',
-      });
+      const phase2Tag = isPhase2 ? (isPortrait ? ' 🔥狂暴!' : ' 🔥二阶段狂暴!') : '';
+      drawHdText(
+        ctx,
+        `${icon} ${boss.name}${exTag}${phase2Tag}`,
+        bar.x + 5,
+        bar.y + bar.h / 2,
+        metrics,
+        {
+          size: isPortrait ? 10 : 7.8,
+          minCssSize: 12,
+          maxLogicalHeight: bar.h - 4,
+          maxWidth: leftW - 6,
+          color: boss.defeated
+            ? PALETTE.zxYellow
+            : isPhase2
+              ? pulse
+                ? PALETTE.enrageGold
+                : '#FF8AA0'
+              : def.accent,
+          outlineColor: isPhase2 ? '#1F0309' : '#070812',
+          outlineWidth: 2.3,
+          baseline: 'middle',
+        },
+      );
 
-      // Center: Smooth vivid HD progress bar
+      // Center: Smooth vivid HD progress bar (blazing crimson-gold in Phase 2!)
       const px = Math.round((gaugeX + metrics.shakeX) * metrics.scaleX);
       const py = Math.round((gaugeY + metrics.shakeY) * metrics.scaleY);
       const pw = Math.max(8, Math.round(gaugeW * metrics.scaleX));
       const ph = Math.max(6, Math.round(gaugeH * metrics.scaleY));
 
-      ctx.fillStyle = '#090C1C';
+      ctx.fillStyle = isPhase2 ? '#1F050B' : '#090C1C';
       ctx.fillRect(px, py, pw, ph);
 
       const fillW = Math.round(pw * ratio);
       if (fillW > 0) {
         ctx.fillStyle = boss.defeated
           ? PALETTE.zxYellow
-          : boss.dormPartyFlash > 0
+          : isPhase2
             ? pulse
-              ? PALETTE.zxYellow
-              : PALETTE.bossStudentCyan
-            : def.color;
+              ? PALETTE.enrageCrimson
+              : '#FF6B1A'
+            : boss.dormPartyFlash > 0
+              ? pulse
+                ? PALETTE.zxYellow
+                : PALETTE.bossStudentCyan
+              : def.color;
         ctx.fillRect(px, py, fillW, ph);
         // Glossy top highlight strip
-        ctx.fillStyle = rgba(PALETTE.zxWhite, 0.35);
-        ctx.fillRect(px, py, fillW, Math.max(1, Math.round(ph * 0.32)));
+        ctx.fillStyle = rgba(isPhase2 ? PALETTE.enrageGold : PALETTE.zxWhite, 0.42);
+        ctx.fillRect(px, py, fillW, Math.max(1, Math.round(ph * 0.34)));
       }
 
-      ctx.strokeStyle = rgba(PALETTE.zxWhite, 0.35);
+      ctx.strokeStyle = isPhase2 ? PALETTE.enrageGold : rgba(PALETTE.zxWhite, 0.35);
       ctx.lineWidth = Math.max(1, metrics.dpr);
       ctx.strokeRect(px + 0.5, py + 0.5, pw - 1, ph - 1);
 
@@ -5033,12 +6036,31 @@ export class PixelRenderer {
         mono: !boss.defeated,
       });
 
-      // Right: Boss-specific live mechanic indicator
+      // Right: Boss-specific live mechanic + Phase-2 Enrage indicator
       const rx = bar.x + bar.w - rightW - 3;
       const rCx = rx + rightW / 2;
 
       if (boss.id === 'college_horde') {
-        if (boss.dormPartyFlash > 0) {
+        if (isPhase2 && (boss.phase2Timer ?? 0) > 0 && boss.dormPartyFlash <= 0) {
+          drawHdText(
+            ctx,
+            isPortrait
+              ? `🔥连单 ${Math.ceil(boss.phase2Timer)}s`
+              : `🔥狂暴连单潮 ${Math.ceil(boss.phase2Timer)}s`,
+            rCx,
+            bar.y + bar.h / 2,
+            metrics,
+            {
+              size: isPortrait ? 9.8 : 7.8,
+              minCssSize: 12,
+              maxLogicalHeight: bar.h - 4,
+              maxWidth: rightW - 4,
+              color: pulse ? PALETTE.enrageGold : PALETTE.zxWhite,
+              align: 'center',
+              baseline: 'middle',
+            },
+          );
+        } else if (boss.dormPartyFlash > 0) {
           const partyCol =
             Math.floor(this.time * 12) % 3 === 0
               ? PALETTE.zxYellow
@@ -5081,51 +6103,161 @@ export class PixelRenderer {
         ctx.fillStyle = '#1B0D2B';
         ctx.fillRect(gpx, gpy, gpw, ph);
         ctx.fillStyle =
-          boss.grudgeAlertTimer > 0 && pulse
+          (boss.grudgeAlertTimer > 0 || isPhase2) && pulse
             ? PALETTE.heartRed
             : lerpColor(PALETTE.bossOvertimePurple, PALETTE.heartRed, gFrac);
         ctx.fillRect(gpx, gpy, Math.round(gpw * gFrac), ph);
-        ctx.strokeStyle = boss.grudgeAlertTimer > 0 ? PALETTE.zxYellow : PALETTE.bossOvertimePurple;
+        ctx.strokeStyle =
+          boss.grudgeAlertTimer > 0 || isPhase2 ? PALETTE.zxYellow : PALETTE.bossOvertimePurple;
         ctx.strokeRect(gpx + 0.5, gpy + 0.5, gpw - 1, ph - 1);
 
         const gText =
-          boss.grudgeAlertTimer > 0
-            ? '⚠ 怨气传染!'
-            : `怨气值 ${Math.round(boss.grudge)}%`;
+          isPhase2 && (boss.phase2Timer ?? 0) > 0
+            ? `🚫飞袋瘫痪 ${Math.ceil(boss.phase2Timer)}s`
+            : boss.grudgeAlertTimer > 0
+              ? '⚠ 怨气传染!'
+              : `怨气值 ${Math.round(boss.grudge)}%`;
         drawHdText(ctx, gText, rCx, bar.y + bar.h / 2, metrics, {
           size: isPortrait ? 9.5 : 7.5,
           minCssSize: 11.5,
           maxLogicalHeight: gaugeH,
           maxWidth: rightW - 6,
-          color: boss.grudgeAlertTimer > 0 ? PALETTE.zxYellow : PALETTE.zxWhite,
+          color: boss.grudgeAlertTimer > 0 || isPhase2 ? PALETTE.zxYellow : PALETTE.zxWhite,
           align: 'center',
           baseline: 'middle',
         });
       } else {
-        // Boss 3: Rascal Frenzy
-        const rascalLive = Boolean(
-          snapshot.rascal?.active &&
-            (snapshot.rascal.phase === 'incoming' || snapshot.rascal.phase === 'mischief'),
-        );
-        const label = rascalLive
-          ? '⚠ 熊孩子捣蛋中!'
-          : isPortrait
-            ? `拦截 x${boss.mischiefCleared}`
-            : `捣蛋已拦截 x${boss.mischiefCleared}`;
+        // Boss 3: Rascal Frenzy (tracks BOTH simultaneous rascals in Phase 2!)
+        const activeRascalCount = getSnapshotRascals(snapshot).filter(
+          (r) => r.active && (r.phase === 'incoming' || r.phase === 'mischief'),
+        ).length;
+        const label =
+          activeRascalCount >= 2
+            ? '⚠ 双熊孩子夹击!!'
+            : activeRascalCount === 1
+              ? '⚠ 熊孩子捣蛋中!'
+              : isPortrait
+                ? `拦截 x${boss.mischiefCleared}`
+                : `捣蛋已拦截 x${boss.mischiefCleared}`;
         drawHdText(ctx, label, rCx, bar.y + bar.h / 2, metrics, {
           size: isPortrait ? 9.5 : 7.8,
           minCssSize: 12,
           maxLogicalHeight: bar.h - 4,
           maxWidth: rightW - 4,
-          color: rascalLive
-            ? pulse
-              ? PALETTE.zxYellow
-              : PALETTE.bossRascalPink
-            : PALETTE.zxYellowLight,
+          color:
+            activeRascalCount > 0
+              ? pulse
+                ? PALETTE.zxYellow
+                : activeRascalCount >= 2
+                  ? PALETTE.enrageCrimson
+                  : PALETTE.bossRascalPink
+              : PALETTE.zxYellowLight,
           align: 'center',
           baseline: 'middle',
         });
       }
+    });
+  }
+
+  /**
+   * Dramatic red-gold HD Cut-in Banner when Boss crosses 50% HP into Phase-2 Enrage (`z = 76`).
+   */
+  private queueBossPhase2CutIn(layout: StallLayout, boss: BossState): void {
+    const icon = BOSS_ICONS[boss.id];
+    const isPortrait = layout.orientation === 'portrait';
+    const timer = boss.phase2BannerTimer ?? 0;
+
+    const enterT = Math.max(0, Math.min(1, (2.6 - timer) / 0.22));
+    const exitAlpha = Math.max(0, Math.min(1, timer / 0.35));
+    const slideOffset = (1 - enterT) * (1 - enterT) * (isPortrait ? 95 : 150);
+    const pulse = Math.floor(this.time * 14) % 2 === 0;
+
+    const bandY = isPortrait ? 104 : 74;
+    const bandH = isPortrait ? 78 : 70;
+
+    this.queueHdDraw(76, (ctx, metrics) => {
+      ctx.save();
+      ctx.globalAlpha = exitAlpha;
+
+      const x0 = Math.round(metrics.shakeX * metrics.scaleX);
+      const y0 = Math.round((bandY + metrics.shakeY) * metrics.scaleY);
+      const w0 = Math.round(layout.width * metrics.scaleX);
+      const h0 = Math.round(bandH * metrics.scaleY);
+      const stripeH = Math.max(4, Math.round(5 * metrics.scaleY));
+
+      // Blazing crimson-obsidian cut-in band
+      ctx.fillStyle = rgba('#22040B', 0.96);
+      ctx.fillRect(x0, y0, w0, h0);
+
+      // Fiery crimson diagonal slash
+      ctx.fillStyle = rgba(PALETTE.enrageCrimson, pulse ? 0.42 : 0.3);
+      ctx.beginPath();
+      ctx.moveTo(x0 + w0 * 0.12, y0 + stripeH);
+      ctx.lineTo(x0 + w0 * 0.92, y0 + stripeH);
+      ctx.lineTo(x0 + w0 * 0.78, y0 + h0 - stripeH);
+      ctx.lineTo(x0, y0 + h0 - stripeH);
+      ctx.closePath();
+      ctx.fill();
+
+      // Animated gold/crimson hazard stripes top & bottom
+      const segW = Math.max(10, Math.round(16 * metrics.scaleX));
+      const shift = Math.floor((this.time * 120 * metrics.scaleX) % (segW * 2));
+      for (let sx = -segW * 2 + shift; sx < w0 + segW; sx += segW) {
+        const isGold = Math.floor((sx - shift) / segW) % 2 === 0;
+        ctx.fillStyle = isGold ? PALETTE.enrageGold : PALETTE.enrageCrimson;
+        ctx.fillRect(x0 + sx, y0, segW, stripeH);
+        ctx.fillRect(x0 + sx, y0 + h0 - stripeH, segW, stripeH);
+      }
+
+      const cx = layout.width / 2 + slideOffset;
+      drawHdText(ctx, `🔥 ${icon} BOSS 50% 血量 · 二阶段狂暴觉醒! 🔥`, cx, bandY + 15, metrics, {
+        size: isPortrait ? 10.5 : 8.8,
+        minCssSize: 12.5,
+        maxWidth: layout.width - 20,
+        color: pulse ? PALETTE.zxWhite : PALETTE.enrageGold,
+        outlineColor: '#2B040A',
+        outlineWidth: 2.6,
+        align: 'center',
+        baseline: 'middle',
+      });
+
+      drawHdText(
+        ctx,
+        boss.phase2Title || '⚠️ 二阶段狂暴!',
+        cx - slideOffset * 0.3,
+        bandY + 35,
+        metrics,
+        {
+          size: isPortrait ? 14.5 : 13.5,
+          minCssSize: 16,
+          maxWidth: layout.width - 18,
+          color: PALETTE.zxYellow,
+          outlineColor: '#36040C',
+          outlineWidth: 3.4,
+          align: 'center',
+          baseline: 'middle',
+        },
+      );
+
+      drawHdText(
+        ctx,
+        `💡 ${boss.phase2Hint || ''}`,
+        layout.width / 2,
+        bandY + bandH - 13,
+        metrics,
+        {
+          size: isPortrait ? 9.5 : 7.8,
+          minCssSize: 12,
+          maxWidth: layout.width - 16,
+          color: PALETTE.zxWhite,
+          outlineColor: '#170207',
+          outlineWidth: 2.2,
+          align: 'center',
+          baseline: 'middle',
+        },
+      );
+
+      ctx.restore();
     });
   }
 
@@ -5585,6 +6717,195 @@ export class PixelRenderer {
     }
   }
 
+  /**
+   * 🛵 Draw mini flying pixel takeout bags arcing off to the right edge (`takeout_overflow` FX).
+   */
+  private drawTakeoutArcs(ctx: CanvasRenderingContext2D): void {
+    for (const arc of this.takeoutArcs) {
+      const t = Math.max(0, Math.min(1, arc.progress));
+      const x = arc.startX + (arc.endX - arc.startX) * t;
+      const linearY = arc.startY + (arc.endY - arc.startY) * t;
+      const lift = Math.sin(t * Math.PI) * 34;
+      drawTakeoutScooterBag(ctx, x, linearY - lift, this.time);
+    }
+  }
+
+  /**
+   * 🎬 Cinematic 「超级大爆」 Bullet-Time Slow-Motion full-viewport overlay on Layer 2:
+   *   1. Dark radial vignette framing all 4 edges (`rgba(5, 8, 22, 0.56)` -> transparent center)
+   *   2. Expanding golden radial shockwave ring (`shockwaveProgress: 0 -> 1`)
+   *   3. Flying golden pixel sparkles orbiting the burst center
+   *   4. Bold centered razor-sharp HD Cinema Burst Banner with crimson-gold double border!
+   */
+  private drawBulletTimeCinemaOverlay(
+    ctx: CanvasRenderingContext2D,
+    layout: StallLayout,
+    metrics: HdMetrics,
+    bt: BulletTimeState,
+  ): void {
+    const canvasW = this.canvas.width;
+    const canvasH = this.canvas.height;
+    const cx = canvasW * 0.5;
+    const cy = canvasH * 0.5;
+    const maxRadius = Math.hypot(cx, cy);
+    const p = Math.max(0, Math.min(1, bt.shockwaveProgress ?? 0));
+    const duration = Math.max(0.1, bt.duration || 0.45);
+    const timer = Math.max(0, bt.timer ?? 0);
+    const fadeIn = Math.min(1, (duration - timer) / 0.06);
+    const fadeOut = Math.min(1, timer / 0.12);
+    const masterAlpha = Math.max(0, Math.min(1, Math.min(fadeIn, fadeOut)));
+    const accentCol = bt.color || PALETTE.bulletGold;
+
+    ctx.save();
+
+    // 1. Cinematic Dark Radial Vignette around all 4 screen edges
+    if (typeof ctx.createRadialGradient === 'function') {
+      const vig = ctx.createRadialGradient(cx, cy, maxRadius * 0.28, cx, cy, maxRadius * 1.02);
+      vig.addColorStop(0, 'rgba(5, 8, 22, 0)');
+      vig.addColorStop(0.62, rgba('#050816', 0.24 * masterAlpha));
+      vig.addColorStop(1, rgba('#050816', 0.62 * masterAlpha));
+      ctx.fillStyle = vig;
+      ctx.fillRect(0, 0, canvasW, canvasH);
+    } else {
+      ctx.fillStyle = rgba('#050816', 0.28 * masterAlpha);
+      ctx.fillRect(0, 0, canvasW, canvasH);
+    }
+
+    // 2. Expanding Golden Radial Shockwave Ring sweeping across full viewport!
+    const ringRadius = maxRadius * (0.08 + p * 0.96);
+    const ringAlpha = Math.max(0, (1 - p * 0.92) * masterAlpha);
+    if (ringAlpha > 0.02) {
+      // Soft outer gold halo ring
+      ctx.beginPath();
+      ctx.arc(cx, cy, ringRadius, 0, Math.PI * 2);
+      ctx.strokeStyle = rgba(accentCol, ringAlpha * 0.52);
+      ctx.lineWidth = Math.max(6, 14 * metrics.scale * (1 - p * 0.45));
+      ctx.stroke();
+
+      // Razor-sharp inner blazing white-gold shockwave core
+      ctx.beginPath();
+      ctx.arc(cx, cy, ringRadius, 0, Math.PI * 2);
+      ctx.strokeStyle = rgba(PALETTE.zxWhite, ringAlpha * 0.92);
+      ctx.lineWidth = Math.max(2, 4.2 * metrics.scale * (1 - p * 0.35));
+      ctx.stroke();
+
+      // Secondary trailing crimson-gold echo shockwave
+      if (p > 0.1) {
+        const echoR = Math.max(8, ringRadius * 0.78);
+        ctx.beginPath();
+        ctx.arc(cx, cy, echoR, 0, Math.PI * 2);
+        ctx.strokeStyle = rgba(PALETTE.bulletCrimson, ringAlpha * 0.55);
+        ctx.lineWidth = Math.max(2, 5 * metrics.scale * (1 - p * 0.4));
+        ctx.stroke();
+      }
+    }
+
+    // 3. Flying Golden Pixel Sparkles radiating outward!
+    const sparkCount = 16;
+    const spUnit = Math.max(2, Math.round(2.4 * metrics.scale));
+    for (let i = 0; i < sparkCount; i++) {
+      const ang = (Math.PI * 2 * i) / sparkCount + p * 0.45;
+      const dist = maxRadius * (0.16 + ((p * 0.78 + (i % 4) * 0.11) % 0.84));
+      const sx = Math.round(cx + Math.cos(ang) * dist);
+      const sy = Math.round(cy + Math.sin(ang) * dist);
+      const bright = (Math.floor(this.time * 18) + i) % 2 === 0;
+      ctx.fillStyle = rgba(
+        bright ? PALETTE.zxWhite : i % 3 === 0 ? PALETTE.bulletCrimson : accentCol,
+        masterAlpha * 0.92,
+      );
+      ctx.fillRect(sx - spUnit * 2, sy, spUnit * 4 + 1, spUnit);
+      ctx.fillRect(sx, sy - spUnit * 2, spUnit, spUnit * 4 + 1);
+    }
+
+    // 4. Centered Razor-Sharp HD Cinema Burst Banner with Crimson-Gold Double Border!
+    const isPortrait = layout.orientation === 'portrait';
+    const bannerW = isPortrait ? 308 : 386;
+    const bannerH = isPortrait ? 64 : 60;
+    const popScale = 1 + 0.18 * Math.exp(-p * 8.5) * Math.cos(p * 14);
+    const scaledW = bannerW * Math.min(1.12, popScale);
+    const scaledH = bannerH * Math.min(1.1, popScale);
+    const bx = (layout.width - scaledW) * 0.5;
+    const by = layout.height * (isPortrait ? 0.36 : 0.43) - scaledH * 0.5;
+    const pulse = Math.floor(this.time * 16) % 2 === 0;
+
+    // Screen-space zero-shake metrics so the Cinema Banner stays dead-center razor-sharp!
+    const cleanMetrics: HdMetrics = { ...metrics, shakeX: 0, shakeY: 0 };
+
+    ctx.globalAlpha = masterAlpha;
+
+    // Outer blazing gold frame
+    drawHdBox(
+      ctx,
+      bx - 3,
+      by - 3,
+      scaledW + 6,
+      scaledH + 6,
+      cleanMetrics,
+      rgba('#4A0714', 0.96),
+      pulse ? PALETTE.zxWhite : accentCol,
+      PALETTE.zxYellowLight,
+      1.8,
+    );
+    // Inner obsidian-crimson arcade frame
+    drawHdBox(
+      ctx,
+      bx,
+      by,
+      scaledW,
+      scaledH,
+      cleanMetrics,
+      rgba('#1E040C', 0.97),
+      PALETTE.bulletCrimson,
+      accentCol,
+      1.2,
+    );
+
+    // Subtle diagonal gold kinetic speed slash inside banner
+    const px = Math.round(bx * cleanMetrics.scaleX);
+    const py = Math.round(by * cleanMetrics.scaleY);
+    const pw = Math.round(scaledW * cleanMetrics.scaleX);
+    const ph = Math.round(scaledH * cleanMetrics.scaleY);
+    ctx.fillStyle = rgba(accentCol, 0.14);
+    ctx.beginPath();
+    ctx.moveTo(px + pw * 0.14, py + 4);
+    ctx.lineTo(px + pw * 0.46, py + 4);
+    ctx.lineTo(px + pw * 0.34, py + ph - 4);
+    ctx.lineTo(px + pw * 0.02, py + ph - 4);
+    ctx.closePath();
+    ctx.fill();
+
+    const titleText = bt.bannerTitle || '⚡ 满堂爆金 · 超级大爆!';
+    const subText = bt.bannerSub || '★ 超级大爆 ★';
+
+    drawHdText(ctx, titleText, layout.width * 0.5, by + scaledH * 0.36, cleanMetrics, {
+      size: isPortrait ? 15.5 : 15,
+      minCssSize: 18,
+      maxLogicalHeight: scaledH * 0.46,
+      maxWidth: scaledW - 18,
+      color: pulse ? PALETTE.zxWhite : PALETTE.bulletGold,
+      outlineColor: '#36040C',
+      outlineWidth: 4.0,
+      align: 'center',
+      baseline: 'middle',
+    });
+
+    if (subText) {
+      drawHdText(ctx, subText, layout.width * 0.5, by + scaledH * 0.74, cleanMetrics, {
+        size: isPortrait ? 11.5 : 10.5,
+        minCssSize: 14,
+        maxLogicalHeight: scaledH * 0.34,
+        maxWidth: scaledW - 18,
+        color: PALETTE.neonCyan,
+        outlineColor: '#0A0618',
+        outlineWidth: 2.8,
+        align: 'center',
+        baseline: 'middle',
+      });
+    }
+
+    ctx.restore();
+  }
+
   private drawParticles(ctx: CanvasRenderingContext2D): void {
     for (const p of this.particles) {
       const alpha = Math.max(0, Math.min(1, p.life / p.maxLife));
@@ -5859,31 +7180,31 @@ export class PixelRenderer {
         mono: true,
       });
 
-      // 6. Combo / Fever + Optional Active Event Chip (x: 345..452)
+      // 6. Combo / Fever + Optional Active Event Chip (x: 345..447, clear of hudUlt at 450!)
       const hasCompactEvent = Boolean(snapshot.activeEvent && snapshot.activeEvent.bannerTimer <= 0);
       if (hasCompactEvent && snapshot.activeEvent) {
-        this.drawComboPill(ctx, 345, 3, 55, 22, snapshot, true);
-        drawPixelBox(ctx, 402, 3, 50, 22, '#361229', PALETTE.neonPink);
+        this.drawComboPill(ctx, 345, 3, 53, 22, snapshot, true);
+        drawPixelBox(ctx, 400, 3, 47, 22, '#361229', PALETTE.neonPink);
         this.queueHdText(
           55,
           `${snapshot.activeEvent.name.slice(0, 3)}${Math.ceil(snapshot.activeEvent.remaining)}s`,
-          427,
+          423.5,
           14,
           {
             size: 6.8,
             minCssSize: 11,
             maxLogicalHeight: 15,
-            maxWidth: 46,
+            maxWidth: 43,
             color: PALETTE.zxYellow,
             align: 'center',
             baseline: 'middle',
           },
         );
       } else {
-        this.drawComboPill(ctx, 345, 3, 107, 22, snapshot, false);
+        this.drawComboPill(ctx, 345, 3, 102, 22, snapshot, false);
       }
     } else {
-      // === PORTRAIT 360x44 CLEAN TWO-ROW HUD (left 4..206, right 5 buttons 209..355) ===
+      // === PORTRAIT 360x44 CLEAN TWO-ROW HUD (left 4..206, right 5 buttons 208..357) ===
 
       // Row 1 (y: 3, h: 18): Night/Act + Timer + Hearts + Coins
       drawPixelBox(
@@ -5982,8 +7303,10 @@ export class PixelRenderer {
     }
 
     // 5 Clean Top-Right HUD Buttons (`hud_ult`, `hud_build`, `hud_mute`, `hud_settings`, `hud_pause`)
+    const usedSlots = Math.max(0, snapshot.usedCardSlots ?? Object.keys(snapshot.cards ?? {}).length);
+    const maxSlots = Math.max(1, snapshot.maxCardSlots ?? 6);
     this.drawUltHudButton(ctx, zones.hudUlt, snapshot, this.hoverHitboxId === 'hud_ult');
-    this.drawBuildHudButton(ctx, zones.hudBuild, snapshot.totalCardCount ?? 0, this.hoverHitboxId === 'hud_build');
+    this.drawBuildHudButton(ctx, zones.hudBuild, usedSlots, maxSlots, this.hoverHitboxId === 'hud_build');
     this.drawHudButton(ctx, zones.hudMute, 'sound', this.hoverHitboxId === 'hud_mute');
     this.drawHudButton(ctx, zones.hudSettings, 'settings', this.hoverHitboxId === 'hud_settings');
     this.drawHudButton(
@@ -6085,57 +7408,72 @@ export class PixelRenderer {
   private drawBuildHudButton(
     ctx: CanvasRenderingContext2D,
     rect: Rect,
-    cardCount: number,
+    usedSlots: number,
+    maxSlots: number,
     hovered: boolean,
   ): void {
     const isPortrait = this.orientation === 'portrait';
+    const isFull = usedSlots >= maxSlots;
+    const pulse = isFull && Math.floor(this.time * 6) % 2 === 0;
+
+    if (isFull) {
+      ctx.fillStyle = rgba(PALETTE.ultGold, pulse ? 0.3 : 0.16);
+      ctx.fillRect(rect.x - 1, rect.y - 1, rect.w + 2, rect.h + 2);
+    }
+
     drawPixelBox(
       ctx,
       rect.x,
       rect.y,
       rect.w,
       rect.h,
-      hovered ? '#6E47E6' : PALETTE.buildPurple,
-      hovered ? PALETTE.zxYellow : PALETTE.buildPurpleLight,
-      PALETTE.buildPurpleLight,
+      isFull
+        ? hovered
+          ? '#7D4E0B'
+          : '#593506'
+        : hovered
+          ? '#6E47E6'
+          : PALETTE.buildPurple,
+      isFull
+        ? pulse
+          ? PALETTE.zxWhite
+          : PALETTE.zxYellow
+        : hovered
+          ? PALETTE.zxYellow
+          : PALETTE.buildPurpleLight,
+      isFull ? PALETTE.zxYellowLight : PALETTE.buildPurpleLight,
     );
 
+    const textColor = isFull ? PALETTE.zxYellowLight : PALETTE.zxYellow;
+    const outlineCol = isFull ? '#2E1602' : '#1E0E4D';
+
     if (!isPortrait) {
-      drawHudIcon(ctx, 'build', rect.x + 10, rect.y + rect.h / 2, PALETTE.zxYellow, 1);
-      this.queueHdText(
-        55,
-        cardCount > 0 ? `卡${cardCount}` : '流派',
-        rect.x + 17 + (rect.w - 19) / 2,
-        rect.y + rect.h / 2,
-        {
-          size: 7.5,
-          minCssSize: 12.5,
-          maxLogicalHeight: rect.h - 6,
-          maxWidth: rect.w - 20,
-          color: PALETTE.zxYellow,
-          outlineColor: '#1E0E4D',
-          align: 'center',
-          baseline: 'middle',
-        },
-      );
+      const label = `卡 ${usedSlots}/${maxSlots}`;
+      this.queueHdText(55, label, rect.x + rect.w / 2, rect.y + rect.h / 2, {
+        size: 7.8,
+        minCssSize: 12.5,
+        maxLogicalHeight: rect.h - 6,
+        maxWidth: rect.w - 6,
+        color: textColor,
+        outlineColor: outlineCol,
+        outlineWidth: 2.2,
+        align: 'center',
+        baseline: 'middle',
+      });
     } else {
-      // Portrait 30x28 crisp badge
-      this.queueHdText(
-        55,
-        cardCount > 0 ? `卡${cardCount}` : '流派',
-        rect.x + rect.w / 2,
-        rect.y + rect.h / 2,
-        {
-          size: 10.5,
-          minCssSize: 12.5,
-          maxLogicalHeight: 16,
-          maxWidth: rect.w - 4,
-          color: PALETTE.zxYellow,
-          outlineColor: '#1E0E4D',
-          align: 'center',
-          baseline: 'middle',
-        },
-      );
+      // Portrait 34x28 crisp 6-slot badge
+      const label = `卡${usedSlots}/${maxSlots}`;
+      this.queueHdText(55, label, rect.x + rect.w / 2, rect.y + rect.h / 2, {
+        size: 10,
+        minCssSize: 12,
+        maxLogicalHeight: 16,
+        maxWidth: rect.w - 4,
+        color: textColor,
+        outlineColor: outlineCol,
+        outlineWidth: 2.1,
+        align: 'center',
+        baseline: 'middle',
+      });
     }
   }
 
