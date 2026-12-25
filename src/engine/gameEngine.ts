@@ -2126,14 +2126,6 @@ export class GameEngine {
     this.powerDim = 0;
 
     this.emitAudio({ type: 'wave_clear' });
-    this.emitFx({
-      type: 'floating_text',
-      xNorm: 0.5,
-      yNorm: 0.34,
-      text: '🏮 客潮清场！点击打烊结算',
-      color: '#ffe41e',
-      big: true,
-    });
   }
 
   private getFrenzyHeatRateMult(): number {
@@ -3326,6 +3318,11 @@ export class GameEngine {
     return true;
   }
 
+  private triggerShake(duration: number, intensity: number): void {
+    this.shakeTimer = Math.max(this.shakeTimer, duration);
+    this.shakeIntensity = Math.max(this.shakeIntensity, intensity);
+  }
+
   private launchSpectacle(kind: SpectacleKind): void {
     const def = SPECTACLE_DEFINITIONS[kind];
 
@@ -3376,8 +3373,7 @@ export class GameEngine {
     this.unlockAchievement('spectacle_master');
     this.ultActiveTimer = def.duration + 3.0;
     this.ultAutoServeTimer = 0.2;
-    this.shakeTimer = Math.max(this.shakeTimer, 0.3);
-    this.shakeIntensity = Math.max(this.shakeIntensity, 5);
+    this.triggerShake(0.28, 5.5);
 
     this.emitAudio({ type: 'spectacle_start', kind });
     this.emitAudio({ type: 'ult_activate' });
@@ -3464,16 +3460,20 @@ export class GameEngine {
 
   private applySpectacleStepEffects(spec: SpectacleState): void {
     const step = spec.step;
+    const stepLanes = [0.25, 0.5, 0.75] as const;
+    const stepXNorm = stepLanes[(step - 1) % 3];
+    const stepProgress = spec.maxSteps > 1 ? (step - 1) / (spec.maxSteps - 1) : 1;
+    const stepCoinCount = Math.min(26, Math.max(18, Math.round(18 + stepProgress * 8)));
+
     this.emitAudio({ type: 'spectacle_tick', step, kind: spec.kind });
     this.emitAudio({ type: 'coin_vacuum_ping', step });
     this.emitFx({
       type: 'coin_waterfall',
-      xNorm: 0.28 + ((step - 1) % 3) * 0.22,
-      yNorm: 0.36,
-      count: 12,
+      xNorm: stepXNorm,
+      yNorm: 0.32,
+      count: stepCoinCount,
     });
-    this.shakeTimer = Math.max(this.shakeTimer, 0.12);
-    this.shakeIntensity = Math.max(this.shakeIntensity, 2.5 + Math.min(3.5, step * 0.35));
+    this.triggerShake(0.14, 3.2);
 
     if (spec.kind === 'chili_street_takeover') {
       spec.streetRedness = Number(Math.min(1, step / Math.max(1, spec.maxSteps)).toFixed(4));
@@ -3602,13 +3602,27 @@ export class GameEngine {
 
     this.emitAudio({ type: 'spectacle_climax', kind: spec.kind });
     this.emitAudio({ type: 'bullet_time_boom' });
-    this.emitFx({
-      type: 'coin_waterfall',
-      xNorm: 0.5,
-      yNorm: 0.34,
-      count: 55,
-      valuePerCoin: Math.max(1, Math.round(climaxPayout / 55)),
-    });
+    // Cascading ascending jackpot chimes synced with the 120+ coin flood!
+    for (let k = 0; k < 6; k++) {
+      this.emitAudio({ type: 'coin_vacuum_ping', step: spec.maxSteps + k });
+    }
+    // 3 spread full-screen coin tsunami bursts across left/center/right (40 + 44 + 40 = 124 coins!)
+    const climaxCoinBursts: ReadonlyArray<{ xNorm: number; yNorm: number; count: number }> = [
+      { xNorm: 0.24, yNorm: 0.3, count: 40 },
+      { xNorm: 0.5, yNorm: 0.26, count: 44 },
+      { xNorm: 0.76, yNorm: 0.3, count: 40 },
+    ];
+    const totalClimaxCoins = 124;
+    const climaxCoinValue = Math.max(1, Math.round(climaxPayout / totalClimaxCoins));
+    for (const burst of climaxCoinBursts) {
+      this.emitFx({
+        type: 'coin_waterfall',
+        xNorm: burst.xNorm,
+        yNorm: burst.yNorm,
+        count: burst.count,
+        valuePerCoin: climaxCoinValue,
+      });
+    }
     this.emitFx({
       type: 'multiplier_avalanche',
       xNorm: 0.5,
@@ -3628,8 +3642,7 @@ export class GameEngine {
       color: def.accentColor,
       big: true,
     });
-    this.shakeTimer = Math.max(this.shakeTimer, 0.38);
-    this.shakeIntensity = Math.max(this.shakeIntensity, 7);
+    this.triggerShake(0.42, 7.5);
 
     // Auto-clear all active waiting customers cleanly in ecstatic celebration!
     for (let i = 0; i < this.customers.length; i++) {
@@ -4496,7 +4509,7 @@ export class GameEngine {
       this.emitFx({
         type: 'floating_text',
         xNorm: customerXNorm(slotIndex),
-        yNorm: 0.36,
+        yNorm: 0.21,
         text: hintText,
         color: '#ffb347',
       });
@@ -5128,7 +5141,7 @@ export class GameEngine {
       this.emitFx({
         type: 'floating_text',
         xNorm: customerXNorm(slotIndex),
-        yNorm: 0.36,
+        yNorm: 0.21,
         text: partialText,
         color: warnColor ? '#ff9f43' : '#7ef29d',
       });
@@ -5186,7 +5199,7 @@ export class GameEngine {
       this.emitFx({
         type: 'floating_text',
         xNorm: customerXNorm(slotIndex),
-        yNorm: 0.28,
+        yNorm: 0.21,
         text: '💢 非完美金脆 收益归零！(¥0)',
         color: '#ff3b6b',
         big: true,
@@ -5565,7 +5578,7 @@ export class GameEngine {
       this.emitFx({
         type: 'multiplier_avalanche',
         xNorm: customerXNorm(slotIndex),
-        yNorm: 0.28,
+        yNorm: 0.21,
         base: baseReward,
         factors: displayFactors,
         total: totalDisplayedReward,
@@ -5586,7 +5599,7 @@ export class GameEngine {
       this.emitFx({
         type: 'floating_text',
         xNorm: customerXNorm(slotIndex),
-        yNorm: 0.3,
+        yNorm: 0.21,
         text: `火候差了点! ${formatCNDelta(totalDisplayedReward, true)}`,
         color: '#ff9f43',
       });
@@ -5594,7 +5607,7 @@ export class GameEngine {
       this.emitFx({
         type: 'floating_text',
         xNorm: customerXNorm(slotIndex),
-        yNorm: 0.3,
+        yNorm: 0.21,
         text: `🎓 散单×0.5 ${formatCNDelta(totalDisplayedReward, true)}`,
         color: '#ff9f43',
       });
@@ -5602,7 +5615,7 @@ export class GameEngine {
       this.emitFx({
         type: 'floating_text',
         xNorm: customerXNorm(slotIndex),
-        yNorm: 0.3,
+        yNorm: 0.21,
         text:
           this.combo >= 3
             ? `${formatCNDelta(totalDisplayedReward, true)}  x${this.combo}连击!`
@@ -5619,8 +5632,8 @@ export class GameEngine {
       this.emitAudio({ type: 'fever_start' });
       this.emitFx({
         type: 'floating_text',
-        xNorm: 0.5,
-        yNorm: 0.22,
+        xNorm: customerXNorm(slotIndex),
+        yNorm: 0.21,
         text: '博主爆红! FEVER 12s!',
         color: '#ff4e88',
         big: true,
@@ -5630,8 +5643,8 @@ export class GameEngine {
       this.emitAudio({ type: 'fever_start' });
       this.emitFx({
         type: 'floating_text',
-        xNorm: 0.5,
-        yNorm: 0.22,
+        xNorm: customerXNorm(slotIndex),
+        yNorm: 0.21,
         text: '食神盛赞! FEVER 10s!',
         color: '#ffe41e',
         big: true,
@@ -5650,8 +5663,8 @@ export class GameEngine {
       this.emitFx({ type: 'coin_waterfall', xNorm: 0.5, yNorm: 0.34, count: 16 });
       this.emitFx({
         type: 'floating_text',
-        xNorm: 0.5,
-        yNorm: 0.26,
+        xNorm: customerXNorm(slotIndex),
+        yNorm: 0.21,
         text: `🎯 ${this.combo}连击礼花! ${formatCNDelta(surgeBonus, true)}`,
         color: '#ffe41e',
         big: true,
@@ -5903,7 +5916,7 @@ export class GameEngine {
           this.emitFx({
             type: 'floating_text',
             xNorm: customerXNorm(target.slotIndex),
-            yNorm: 0.26,
+            yNorm: 0.21,
             text: '🌶️ 香气鸡块自动飞袋!',
             color: '#ff3b30',
             big: true,
@@ -5977,8 +5990,8 @@ export class GameEngine {
     this.emitFx({ type: 'coin_waterfall', xNorm: customerXNorm(slotIndex), yNorm: 0.3, count: 22 });
     this.emitFx({
       type: 'multiplier_avalanche',
-      xNorm: 0.5,
-      yNorm: 0.24,
+      xNorm: customerXNorm(slotIndex),
+      yNorm: 0.21,
       base: Math.round(baseFire * Math.max(1, activeCoreMult * 0.5)),
       factors: [comboFactor, Number(chainFactor.toFixed(1))],
       total: fireworkBonus,

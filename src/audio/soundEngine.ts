@@ -521,6 +521,11 @@ export class SoundEngine {
   private lastLeadFilterQ = -1;
   private wasBulletTime = false;
 
+  // Cascade scheduler & density gain management for rapid 100+ coin_vacuum_ping floods
+  private nextCoinVacuumTime = 0;
+  private coinVacuumBurstDepth = 0;
+  private lastCoinVacuumEventTime = 0;
+
   // Custom BGM (<audio>) state
   private customAudio: HTMLAudioElement | null = null;
   private customAudioErrorHandler: (() => void) | null = null;
@@ -994,6 +999,9 @@ export class SoundEngine {
     this.sizzleBuffer = null;
     this.lastLeadFilterQ = -1;
     this.wasBulletTime = false;
+    this.nextCoinVacuumTime = 0;
+    this.coinVacuumBurstDepth = 0;
+    this.lastCoinVacuumEventTime = 0;
   }
 
   // ---------------------------------------------------------------------------
@@ -5724,27 +5732,112 @@ export class SoundEngine {
     });
   }
 
+  private playSpectacleCutInFlash(t: number, kind: SpectacleKind): void {
+    // Crisp 0.12s white-flash anime cut-in impact right at t=0!
+    // 1. High shimmering white-flash noise-burst transient ("SHING!") + rising air strobe
+    this.playNoiseBurst({
+      time: t,
+      dur: 0.12,
+      gain: 0.155,
+      filterType: 'highpass',
+      freqStart: 5400,
+      freqEnd: 2600,
+      attack: 0.001,
+    });
+    this.playNoiseBurst({
+      time: t,
+      dur: 0.095,
+      gain: 0.135,
+      filterType: 'bandpass',
+      freqStart: 2800,
+      freqEnd: 6400,
+      q: 2.0,
+      attack: 0.0015,
+    });
+    // Crisp chest impact punch synced with opening screen shake (0.28s, 5.5)
+    this.playTone({
+      time: t,
+      dur: 0.075,
+      freqStart: 225,
+      freqEnd: 58,
+      type: 'triangle',
+      gain: 0.21,
+      attack: 0.001,
+    });
+
+    // 2. Tight 0.12s octave power-chord cut-in hit tuned to each spectacle's key
+    const cutInChord: readonly number[] =
+      kind === 'golden_oil_tower'
+        ? [72, 79, 84, 96] // C5-G5-C6-C7 golden power octave
+        : kind === 'chili_street_takeover'
+          ? [76, 83, 88, 100] // E5-B5-E6-E7 scorching power octave
+          : kind === 'hundred_pigeon_raid'
+            ? [79, 84, 91, 96] // G5-C6-G6-C7 heroic sky octave
+            : [78, 85, 90, 95]; // F#5-C#6-F#6-B6 luminous aurora crystal octave
+
+    const pulseType: 'pulse25' | 'pulse125' =
+      kind === 'chili_street_takeover' || kind === 'aurora_chip_nuke' ? 'pulse125' : 'pulse25';
+
+    cutInChord.forEach((midi, i) => {
+      const freq = midiToFreq(midi);
+      this.playTone({
+        time: t,
+        dur: 0.12,
+        freqStart: freq,
+        type: pulseType,
+        gain: i < 2 ? 0.078 : 0.062,
+        attack: 0.0015,
+        filterType: 'lowpass',
+        filterFreqStart: 6200,
+        filterFreqEnd: 2800,
+      });
+      this.playTone({
+        time: t,
+        dur: 0.12,
+        freqStart: freq,
+        type: i === cutInChord.length - 1 ? 'sine' : 'triangle',
+        gain: i < 2 ? 0.088 : 0.068,
+        attack: 0.0015,
+      });
+    });
+
+    // Sparkling crystalline cut-in star glint
+    const glintBase = midiToFreq(cutInChord[cutInChord.length - 1]);
+    this.playTone({
+      time: t + 0.008,
+      dur: 0.11,
+      freqStart: Math.min(7600, glintBase * 1.5),
+      type: 'sine',
+      gain: 0.052,
+      attack: 0.001,
+    });
+  }
+
   private sfxSpectacleStart(t: number, kind: SpectacleKind): void {
+    // 0.12s white-flash anime cut-in impact right at t=0, launching seamlessly into the archetype fanfare!
+    this.playSpectacleCutInFlash(t, kind);
+    const ft = t + 0.088;
+
     switch (kind) {
       case 'golden_oil_tower': {
         // 🐉 黄金油龙 · 冲天爆塔: deep brassy dragon roar + rapid rising golden arpeggio!
         // 1. Deep brassy dragon roar (sub chest growl + detuned brass sawtooth pair + fiery breath)
         this.playTone({
-          time: t,
+          time: ft,
           dur: 0.44,
           freqStart: 62,
           freqEnd: 98,
           type: 'triangle',
-          gain: 0.3,
+          gain: 0.28,
           attack: 0.018,
         });
         this.playTone({
-          time: t,
+          time: ft,
           dur: 0.42,
           freqStart: 82.4,
           freqEnd: 138.6,
           type: 'sawtooth',
-          gain: 0.175,
+          gain: 0.165,
           attack: 0.016,
           filterType: 'lowpass',
           filterFreqStart: 380,
@@ -5752,12 +5845,12 @@ export class SoundEngine {
           filterQ: 2.1,
         });
         this.playTone({
-          time: t + 0.01,
+          time: ft + 0.01,
           dur: 0.4,
           freqStart: 123.5,
           freqEnd: 207.7,
           type: 'sawtooth',
-          gain: 0.12,
+          gain: 0.115,
           attack: 0.02,
           filterType: 'lowpass',
           filterFreqStart: 460,
@@ -5765,9 +5858,9 @@ export class SoundEngine {
           filterQ: 1.9,
         });
         this.playNoiseBurst({
-          time: t,
+          time: ft,
           dur: 0.42,
-          gain: 0.23,
+          gain: 0.21,
           filterType: 'bandpass',
           freqStart: 640,
           freqEnd: 2150,
@@ -5779,7 +5872,7 @@ export class SoundEngine {
         // 2. Rapid blazing 9-note rising golden tower arpeggio (C4 -> G6)
         const towerArp = [60, 67, 72, 74, 76, 79, 81, 84, 91];
         towerArp.forEach((midi, i) => {
-          const nt = t + 0.14 + i * 0.036;
+          const nt = ft + 0.13 + i * 0.036;
           const freq = midiToFreq(midi);
           const isLast = i === towerArp.length - 1;
           this.playTone({
@@ -5797,7 +5890,7 @@ export class SoundEngine {
             dur: isLast ? 0.34 : 0.095,
             freqStart: freq,
             type: 'sawtooth',
-            gain: isLast ? 0.09 : 0.068,
+            gain: isLast ? 0.088 : 0.066,
             attack: 0.003,
             filterType: 'lowpass',
             filterFreqStart: 3800,
@@ -5805,7 +5898,7 @@ export class SoundEngine {
         });
 
         // Ringing brassy golden fifth lock-in
-        const lockT = t + 0.44;
+        const lockT = ft + 0.43;
         for (const midi of [72, 79, 84, 91]) {
           this.playTone({
             time: lockT,
@@ -5823,21 +5916,21 @@ export class SoundEngine {
         // 🌶️ 魔鬼辣浪 · 整街沦陷: dark sizzling synth sweep + spicy staccato trill!
         // 1. Dark menacing synth bass drop + scorching resonant sawtooth sweep + wok chili sizzle
         this.playTone({
-          time: t,
+          time: ft,
           dur: 0.32,
           freqStart: 138,
           freqEnd: 46,
           type: 'triangle',
-          gain: 0.28,
+          gain: 0.26,
           attack: 0.004,
         });
         this.playTone({
-          time: t,
+          time: ft,
           dur: 0.42,
           freqStart: 92.5,
           freqEnd: 246.9,
           type: 'sawtooth',
-          gain: 0.155,
+          gain: 0.15,
           attack: 0.015,
           filterType: 'lowpass',
           filterFreqStart: 310,
@@ -5845,12 +5938,12 @@ export class SoundEngine {
           filterQ: 2.5,
         });
         this.playTone({
-          time: t + 0.008,
+          time: ft + 0.008,
           dur: 0.4,
           freqStart: 94.2,
           freqEnd: 250.5,
           type: 'sawtooth',
-          gain: 0.115,
+          gain: 0.11,
           attack: 0.015,
           filterType: 'bandpass',
           filterFreqStart: 520,
@@ -5858,9 +5951,9 @@ export class SoundEngine {
           filterQ: 2.2,
         });
         this.playNoiseBurst({
-          time: t,
+          time: ft,
           dur: 0.44,
-          gain: 0.24,
+          gain: 0.22,
           filterType: 'bandpass',
           freqStart: 1650,
           freqEnd: 5200,
@@ -5868,9 +5961,9 @@ export class SoundEngine {
           attack: 0.012,
         });
         this.playNoiseBurst({
-          time: t + 0.03,
+          time: ft + 0.03,
           dur: 0.36,
-          gain: 0.13,
+          gain: 0.125,
           filterType: 'highpass',
           freqStart: 4500,
           attack: 0.01,
@@ -5879,7 +5972,7 @@ export class SoundEngine {
         // 2. Biting spicy Phrygian staccato trill (E5-F5-E5-F5-G#5-B5-C6-E6!)
         const chiliTrill = [76, 77, 76, 77, 80, 83, 84, 88];
         chiliTrill.forEach((midi, i) => {
-          const nt = t + 0.17 + i * 0.044;
+          const nt = ft + 0.16 + i * 0.044;
           const freq = midiToFreq(midi);
           const isLast = i === chiliTrill.length - 1;
           this.playTone({
@@ -5897,7 +5990,7 @@ export class SoundEngine {
             dur: isLast ? 0.3 : 0.045,
             freqStart: freq,
             type: 'sawtooth',
-            gain: isLast ? 0.095 : 0.075,
+            gain: isLast ? 0.092 : 0.072,
             attack: 0.0015,
             filterType: 'lowpass',
             filterFreqStart: 3600,
@@ -5905,14 +5998,14 @@ export class SoundEngine {
         });
 
         // Fiery Phrygian accent stab
-        const stabT = t + 0.48;
+        const stabT = ft + 0.47;
         for (const midi of [64, 68, 71, 77, 88]) {
           this.playTone({
             time: stabT,
             dur: 0.32,
             freqStart: midiToFreq(midi),
             type: 'sawtooth',
-            gain: 0.068,
+            gain: 0.066,
             attack: 0.004,
             filterType: 'lowpass',
             filterFreqStart: 4200,
@@ -5926,13 +6019,13 @@ export class SoundEngine {
         // 🕊️ 百鸽朝凤 · 狂掠金街: heroic whistling wing-whoosh + triumphant high flute fanfare!
         // 1. Rhythmic layered wing-whoosh gusts + soaring heroic wind whistle
         const flaps = [
-          { off: 0.0, f0: 460, f1: 2200, dur: 0.14, gain: 0.19 },
-          { off: 0.08, f0: 700, f1: 2950, dur: 0.16, gain: 0.21 },
-          { off: 0.16, f0: 980, f1: 3800, dur: 0.2, gain: 0.22 },
+          { off: 0.0, f0: 460, f1: 2200, dur: 0.14, gain: 0.18 },
+          { off: 0.08, f0: 700, f1: 2950, dur: 0.16, gain: 0.2 },
+          { off: 0.16, f0: 980, f1: 3800, dur: 0.2, gain: 0.21 },
         ];
         for (const flap of flaps) {
           this.playNoiseBurst({
-            time: t + flap.off,
+            time: ft + flap.off,
             dur: flap.dur,
             gain: flap.gain,
             filterType: 'bandpass',
@@ -5944,42 +6037,42 @@ export class SoundEngine {
           });
         }
         this.playTone({
-          time: t + 0.02,
+          time: ft + 0.02,
           dur: 0.24,
           freqStart: 540,
           freqEnd: 1620,
           type: 'sine',
-          gain: 0.145,
+          gain: 0.14,
           attack: 0.018,
         });
         this.playTone({
-          time: t + 0.02,
+          time: ft + 0.02,
           dur: 0.22,
           freqStart: 810,
           freqEnd: 2430,
           type: 'triangle',
-          gain: 0.07,
+          gain: 0.068,
           attack: 0.02,
         });
 
         // 2. Triumphant high flute fanfare (G5 -> C6 -> D6 -> E6 -> G6 -> C7!)
         const fluteNotes: ReadonlyArray<{ off: number; midi: number; dur: number }> = [
-          { off: 0.17, midi: 79, dur: 0.085 },
-          { off: 0.24, midi: 84, dur: 0.085 },
-          { off: 0.31, midi: 86, dur: 0.08 },
-          { off: 0.375, midi: 88, dur: 0.09 },
-          { off: 0.45, midi: 91, dur: 0.11 },
-          { off: 0.54, midi: 96, dur: 0.36 },
+          { off: 0.16, midi: 79, dur: 0.085 },
+          { off: 0.23, midi: 84, dur: 0.085 },
+          { off: 0.3, midi: 86, dur: 0.08 },
+          { off: 0.365, midi: 88, dur: 0.09 },
+          { off: 0.44, midi: 91, dur: 0.11 },
+          { off: 0.53, midi: 96, dur: 0.36 },
         ];
         for (const n of fluteNotes) {
-          const nt = t + n.off;
+          const nt = ft + n.off;
           const freq = midiToFreq(n.midi);
           this.playTone({
             time: nt,
             dur: n.dur,
             freqStart: freq,
             type: 'sine',
-            gain: 0.175,
+            gain: 0.17,
             attack: 0.006,
           });
           this.playTone({
@@ -5987,7 +6080,7 @@ export class SoundEngine {
             dur: n.dur * 0.9,
             freqStart: freq,
             type: 'triangle',
-            gain: 0.11,
+            gain: 0.105,
             attack: 0.005,
           });
           this.playTone({
@@ -6003,7 +6096,7 @@ export class SoundEngine {
         }
         // Subtle airy flute breath & heroic wing tail shimmer
         this.playNoiseBurst({
-          time: t + 0.54,
+          time: ft + 0.53,
           dur: 0.24,
           gain: 0.08,
           filterType: 'bandpass',
@@ -6019,18 +6112,18 @@ export class SoundEngine {
         // 🧋 冰火极光 · 芯片核爆: shimmering sci-fi aurora bell chord + crystalline sweep!
         // 1. Luminous crystalline upward sweep + cold sub-bass swell
         this.playTone({
-          time: t,
+          time: ft,
           dur: 0.46,
           freqStart: 65.4,
           freqEnd: 130.8,
           type: 'triangle',
-          gain: 0.22,
+          gain: 0.21,
           attack: 0.025,
         });
         this.playNoiseBurst({
-          time: t,
+          time: ft,
           dur: 0.48,
-          gain: 0.175,
+          gain: 0.165,
           filterType: 'bandpass',
           freqStart: 920,
           freqEnd: 6800,
@@ -6038,7 +6131,7 @@ export class SoundEngine {
           attack: 0.02,
         });
         this.playTone({
-          time: t + 0.015,
+          time: ft + 0.015,
           dur: 0.38,
           freqStart: 440,
           freqEnd: 1760,
@@ -6047,7 +6140,7 @@ export class SoundEngine {
           attack: 0.02,
         });
         this.playTone({
-          time: t + 0.025,
+          time: ft + 0.025,
           dur: 0.36,
           freqStart: 660,
           freqEnd: 2640,
@@ -6059,14 +6152,14 @@ export class SoundEngine {
         // 2. Shimmering sci-fi aurora bell chord cascade (Cmaj9#11: C5 E5 G5 B5 D6 F#6 C7!)
         const auroraChord = [72, 76, 79, 83, 86, 90, 96];
         auroraChord.forEach((midi, i) => {
-          const nt = t + 0.11 + i * 0.044;
+          const nt = ft + 0.1 + i * 0.044;
           const freq = midiToFreq(midi);
           this.playTone({
             time: nt,
             dur: 0.48,
             freqStart: freq,
             type: 'sine',
-            gain: 0.125 - i * 0.007,
+            gain: 0.12 - i * 0.007,
             attack: 0.004,
           });
           this.playTone({
@@ -6074,7 +6167,7 @@ export class SoundEngine {
             dur: 0.34,
             freqStart: freq,
             type: 'triangle',
-            gain: 0.085,
+            gain: 0.082,
             attack: 0.003,
           });
           // Glassy FM-like crystal bell overtone
@@ -6083,7 +6176,7 @@ export class SoundEngine {
             dur: 0.24,
             freqStart: Math.min(7600, freq * 2.756),
             type: 'sine',
-            gain: 0.048,
+            gain: 0.046,
             attack: 0.0015,
           });
           // Digital microchip prism sparkle
@@ -6309,67 +6402,67 @@ export class SoundEngine {
   }
 
   private sfxSpectacleClimax(t: number, kind: SpectacleKind): void {
-    // Massive satisfying sub-bass impact drop + bright golden gong shimmer + ecstatic major-9th chiptune detonation!
-    // 1. Massive chest-thumping sub-bass impact drop + explosive air shockwave
+    // Punchy hyper-beam / nuclear bass-drop sweep + sparkling double-gong shimmer + tailored archetype super-art detonation & rapid ecstatic arpeggio!
+    // 1. Nuclear bass-drop sweep + crisp white-gold shockwave blast
     this.playTone({
       time: t,
-      dur: 0.68,
-      freqStart: 125,
-      freqEnd: 34,
+      dur: 0.72,
+      freqStart: 155,
+      freqEnd: 32,
       type: 'sine',
-      gain: 0.38,
-      attack: 0.003,
-    });
-    this.playTone({
-      time: t,
-      dur: 0.44,
-      freqStart: 190,
-      freqEnd: 42,
-      type: 'triangle',
-      gain: 0.28,
+      gain: 0.34,
       attack: 0.002,
     });
     this.playTone({
       time: t,
-      dur: 0.068,
-      freqStart: 320,
+      dur: 0.44,
+      freqStart: 240,
+      freqEnd: 44,
+      type: 'triangle',
+      gain: 0.23,
+      attack: 0.0015,
+    });
+    this.playTone({
+      time: t,
+      dur: 0.072,
+      freqStart: 360,
       freqEnd: 68,
       type: 'triangle',
-      gain: 0.2,
+      gain: 0.17,
       attack: 0.001,
     });
     this.playNoiseBurst({
       time: t,
       dur: 0.38,
-      gain: 0.24,
+      gain: 0.2,
       filterType: 'lowpass',
-      freqStart: 1400,
-      freqEnd: 200,
+      freqStart: 1500,
+      freqEnd: 190,
       q: 0.9,
       attack: 0.003,
       pink: true,
     });
     this.playNoiseBurst({
-      time: t + 0.008,
-      dur: 0.24,
-      gain: 0.22,
+      time: t + 0.006,
+      dur: 0.18,
+      gain: 0.185,
       filterType: 'bandpass',
-      freqStart: 3800,
-      freqEnd: 1100,
-      q: 1.1,
-      attack: 0.002,
+      freqStart: 4600,
+      freqEnd: 1200,
+      q: 1.15,
+      attack: 0.0015,
     });
 
-    // 2. Bright golden gong shimmer (crisp mallet strike + beating golden-bronze modal partials)
+    // 2. Sparkling double-gong shimmer (primary bronze-gold strike + bright upper-octave echo gong!)
     this.playNoiseBurst({
-      time: t + 0.012,
-      dur: 0.34,
-      gain: 0.135,
+      time: t + 0.01,
+      dur: 0.3,
+      gain: 0.11,
       filterType: 'highpass',
-      freqStart: 4600,
-      attack: 0.006,
+      freqStart: 4800,
+      attack: 0.005,
     });
-    const goldenGongPartials: ReadonlyArray<{
+    const primaryGongPartials: ReadonlyArray<{
       fStart: number;
       fEnd: number;
       dur: number;
@@ -6377,16 +6470,14 @@ export class SoundEngine {
       atk: number;
       type: OscillatorType;
     }> = [
-      { fStart: 196.0, fEnd: 192.5, dur: 0.98, gain: 0.125, atk: 0.006, type: 'triangle' },
-      { fStart: 199.8, fEnd: 196.2, dur: 0.94, gain: 0.105, atk: 0.008, type: 'sine' },
-      { fStart: 298.0, fEnd: 294.5, dur: 0.86, gain: 0.085, atk: 0.011, type: 'sine' },
-      { fStart: 398.5, fEnd: 394.0, dur: 0.8, gain: 0.075, atk: 0.014, type: 'triangle' },
-      { fStart: 542.0, fEnd: 536.0, dur: 0.72, gain: 0.068, atk: 0.016, type: 'sine' },
-      { fStart: 786.0, fEnd: 779.0, dur: 0.64, gain: 0.056, atk: 0.02, type: 'sine' },
-      { fStart: 1240.0, fEnd: 1228.0, dur: 0.54, gain: 0.044, atk: 0.024, type: 'sine' },
-      { fStart: 1860.0, fEnd: 1844.0, dur: 0.46, gain: 0.036, atk: 0.028, type: 'sine' },
+      { fStart: 196.0, fEnd: 192.5, dur: 0.94, gain: 0.105, atk: 0.005, type: 'triangle' },
+      { fStart: 199.8, fEnd: 196.2, dur: 0.9, gain: 0.088, atk: 0.007, type: 'sine' },
+      { fStart: 298.0, fEnd: 294.5, dur: 0.82, gain: 0.072, atk: 0.01, type: 'sine' },
+      { fStart: 398.5, fEnd: 394.0, dur: 0.76, gain: 0.064, atk: 0.012, type: 'triangle' },
+      { fStart: 542.0, fEnd: 536.0, dur: 0.68, gain: 0.056, atk: 0.015, type: 'sine' },
+      { fStart: 1240.0, fEnd: 1228.0, dur: 0.52, gain: 0.038, atk: 0.02, type: 'sine' },
     ];
-    for (const p of goldenGongPartials) {
+    for (const p of primaryGongPartials) {
       this.playTone({
         time: t + 0.006,
         dur: p.dur,
@@ -6400,22 +6491,51 @@ export class SoundEngine {
       });
     }
 
-    // 3. Ecstatic Major-9th Chiptune Detonation Chord (Cmaj9 power blast!)
+    // Second sparkling upper-octave golden gong strike ("SHING!!")
+    const gong2T = t + 0.13;
+    this.playNoiseBurst({
+      time: gong2T,
+      dur: 0.26,
+      gain: 0.085,
+      filterType: 'highpass',
+      freqStart: 5800,
+      attack: 0.004,
+    });
+    const sparkleGongPartials: ReadonlyArray<{ f0: number; f1: number; dur: number; gain: number }> = [
+      { f0: 392.0, f1: 388.5, dur: 0.68, gain: 0.064 },
+      { f0: 588.0, f1: 583.0, dur: 0.62, gain: 0.052 },
+      { f0: 880.0, f1: 873.0, dur: 0.56, gain: 0.044 },
+      { f0: 1324.0, f1: 1312.0, dur: 0.48, gain: 0.034 },
+      { f0: 2120.0, f1: 2102.0, dur: 0.42, gain: 0.026 },
+    ];
+    for (const p of sparkleGongPartials) {
+      this.playTone({
+        time: gong2T,
+        dur: p.dur,
+        freqStart: p.f0,
+        freqEnd: p.f1,
+        type: 'sine',
+        gain: p.gain,
+        attack: 0.006,
+      });
+    }
+
+    // 3. Balanced ecstatic Major-9th power foundation chord
     const chordT = t + 0.052;
     this.playTone({
       time: chordT,
-      dur: 0.78,
+      dur: 0.76,
       freqStart: midiToFreq(48), // C3 power foundation
       type: 'triangle',
-      gain: 0.22,
+      gain: 0.18,
       attack: 0.006,
     });
     this.playTone({
       time: chordT,
-      dur: 0.74,
+      dur: 0.72,
       freqStart: midiToFreq(55), // G3 power fifth
       type: 'triangle',
-      gain: 0.14,
+      gain: 0.115,
       attack: 0.008,
     });
 
@@ -6424,51 +6544,89 @@ export class SoundEngine {
       const freq = midiToFreq(midi);
       this.playTone({
         time: chordT + i * 0.008,
-        dur: 0.74,
+        dur: 0.7,
         freqStart: freq,
         type: i < 5 ? 'triangle' : 'sine',
-        gain: 0.095 - i * 0.004,
+        gain: 0.072 - i * 0.003,
         attack: 0.006,
       });
       if (i % 2 === 0) {
         this.playTone({
           time: chordT + i * 0.008,
-          dur: 0.56,
+          dur: 0.52,
           freqStart: freq,
           type: i < 4 ? 'sawtooth' : 'pulse25',
-          gain: 0.062,
+          gain: 0.048,
           attack: 0.006,
           filterType: 'lowpass',
-          filterFreqStart: 5400,
-          filterFreqEnd: 2200,
+          filterFreqStart: 5200,
+          filterFreqEnd: 2100,
           filterQ: 1.2,
         });
       }
     });
 
-    // 4. Signature spectacle flourish sparkle riding atop the climax detonation
-    const flourishT = t + 0.15;
+    // 4. Tailored archetype super-art detonation + rapid ecstatic arpeggio!
+    const arpT = t + 0.14;
     switch (kind) {
       case 'golden_oil_tower': {
-        [84, 91, 98, 100].forEach((midi, i) => {
-          const nt = flourishT + i * 0.045;
+        // 🐉 Golden Dragon Gong + molten skyscraper brass supernova + rapid golden arpeggio
+        // Deep majestic dragon gong resonance (beating C3 fundamental + brassy fifth flare)
+        this.playTone({
+          time: t + 0.02,
+          dur: 1.05,
+          freqStart: 130.8,
+          freqEnd: 128.4,
+          type: 'triangle',
+          gain: 0.13,
+          attack: 0.01,
+        });
+        this.playTone({
+          time: t + 0.024,
+          dur: 0.98,
+          freqStart: 133.4,
+          freqEnd: 130.9,
+          type: 'sine',
+          gain: 0.105,
+          attack: 0.014,
+        });
+        for (const midi of [60, 67, 72]) {
+          this.playTone({
+            time: t + 0.03,
+            dur: 0.44,
+            freqStart: midiToFreq(midi),
+            type: 'sawtooth',
+            gain: 0.068,
+            attack: 0.012,
+            filterType: 'lowpass',
+            filterFreqStart: 420,
+            filterFreqEnd: 4200,
+            filterQ: 2.0,
+          });
+        }
+
+        // Rapid 8-note ecstatic golden crown arpeggio (C5 -> E7!)
+        const goldenArp = [72, 76, 79, 84, 88, 91, 96, 100];
+        goldenArp.forEach((midi, i) => {
+          const nt = arpT + i * 0.036;
           const freq = midiToFreq(midi);
+          const isLast = i === goldenArp.length - 1;
           this.playTone({
             time: nt,
-            dur: 0.28,
+            dur: isLast ? 0.4 : 0.18,
             freqStart: freq,
             type: 'pulse25',
-            gain: 0.088,
+            gain: isLast ? 0.095 : 0.072,
             attack: 0.002,
             filterType: 'lowpass',
-            filterFreqStart: 5400,
+            filterFreqStart: 5600,
           });
           this.playTone({
             time: nt,
-            dur: 0.3,
+            dur: isLast ? 0.42 : 0.2,
             freqStart: freq,
             type: 'sine',
-            gain: 0.1,
+            gain: isLast ? 0.105 : 0.078,
             attack: 0.002,
           });
         });
@@ -6476,76 +6634,215 @@ export class SoundEngine {
       }
 
       case 'chili_street_takeover': {
+        // 🌶️ Infernal crackling sizzle-drop + rapid scorching Phrygian climax arpeggio
+        // Snarling hellfire sawtooth drop
+        this.playTone({
+          time: t + 0.012,
+          dur: 0.42,
+          freqStart: 260,
+          freqEnd: 48,
+          type: 'sawtooth',
+          gain: 0.135,
+          attack: 0.004,
+          filterType: 'lowpass',
+          filterFreqStart: 3800,
+          filterFreqEnd: 320,
+          filterQ: 2.6,
+        });
+        // 4 rapid infernal chili-oil crackle pops sweeping across the climax!
+        const crackleOffsets = [0.02, 0.075, 0.135, 0.195];
+        crackleOffsets.forEach((off, idx) => {
+          this.playNoiseBurst({
+            time: t + off,
+            dur: 0.095,
+            gain: 0.125 - idx * 0.01,
+            filterType: 'bandpass',
+            freqStart: 5800 - idx * 450,
+            freqEnd: 2100,
+            q: 1.5,
+            attack: 0.002,
+          });
+        });
         this.playNoiseBurst({
-          time: flourishT,
+          time: arpT,
           dur: 0.36,
-          gain: 0.145,
+          gain: 0.115,
           filterType: 'highpass',
-          freqStart: 4200,
+          freqStart: 4400,
           attack: 0.006,
         });
-        [88, 91, 95, 98].forEach((midi, i) => {
-          const nt = flourishT + i * 0.042;
+
+        // Rapid 8-note scorching Phrygian-dominant climax arpeggio (E5 -> E7!)
+        const chiliArp = [76, 80, 83, 88, 91, 95, 98, 100];
+        chiliArp.forEach((midi, i) => {
+          const nt = arpT + i * 0.035;
+          const freq = midiToFreq(midi);
+          const isLast = i === chiliArp.length - 1;
           this.playTone({
             time: nt,
-            dur: 0.24,
-            freqStart: midiToFreq(midi),
+            dur: isLast ? 0.36 : 0.15,
+            freqStart: freq,
             type: 'sawtooth',
-            gain: 0.078,
+            gain: isLast ? 0.085 : 0.064,
             attack: 0.002,
             filterType: 'lowpass',
-            filterFreqStart: 4800,
+            filterFreqStart: 5000,
+          });
+          this.playTone({
+            time: nt,
+            dur: isLast ? 0.32 : 0.11,
+            freqStart: freq,
+            type: 'pulse125',
+            gain: isLast ? 0.072 : 0.056,
+            attack: 0.0015,
+            filterType: 'lowpass',
+            filterFreqStart: 5800,
           });
         });
         break;
       }
 
       case 'hundred_pigeon_raid': {
-        this.playNoiseBurst({
-          time: flourishT,
-          dur: 0.24,
-          gain: 0.12,
-          filterType: 'bandpass',
-          freqStart: 1200,
-          freqEnd: 4200,
-          q: 1.7,
-          attack: 0.01,
-          pink: true,
-        });
-        [91, 93, 95, 96, 98].forEach((midi, i) => {
+        // 🕊️ Sonic-boom wing-slash chord + rapid soaring high-flute climax arpeggio
+        // 3 crisscrossing sonic golden wing-slash whips + metallic slash gleams!
+        const slashes = [
+          { off: 0.015, n0: 950, n1: 5800, s0: 2100, s1: 4400 },
+          { off: 0.078, n0: 1300, n1: 6400, s0: 2600, s1: 5200 },
+          { off: 0.14, n0: 1650, n1: 7000, s0: 3100, s1: 6000 },
+        ];
+        for (const sl of slashes) {
+          this.playNoiseBurst({
+            time: t + sl.off,
+            dur: 0.11,
+            gain: 0.125,
+            filterType: 'bandpass',
+            freqStart: sl.n0,
+            freqEnd: sl.n1,
+            q: 2.1,
+            attack: 0.004,
+            pink: true,
+          });
           this.playTone({
-            time: flourishT + i * 0.036,
-            dur: 0.22,
-            freqStart: midiToFreq(midi),
+            time: t + sl.off,
+            dur: 0.09,
+            freqStart: sl.s0,
+            freqEnd: sl.s1,
             type: 'sine',
-            gain: 0.11,
+            gain: 0.068,
+            attack: 0.002,
+          });
+        }
+        // Heroic sonic wing-slash power chord (G5-C6-E6-G6-C7)
+        for (const midi of [79, 84, 88, 91, 96]) {
+          this.playTone({
+            time: t + 0.082,
+            dur: 0.34,
+            freqStart: midiToFreq(midi),
+            type: 'pulse125',
+            gain: 0.05,
             attack: 0.003,
+            filterType: 'lowpass',
+            filterFreqStart: 5600,
+          });
+        }
+
+        // Rapid 8-note soaring high-flute ecstatic arpeggio (G5 -> D7!)
+        const pigeonArp = [79, 84, 86, 88, 91, 93, 96, 98];
+        pigeonArp.forEach((midi, i) => {
+          const nt = arpT + i * 0.032;
+          const freq = midiToFreq(midi);
+          const isLast = i === pigeonArp.length - 1;
+          this.playTone({
+            time: nt,
+            dur: isLast ? 0.36 : 0.17,
+            freqStart: freq,
+            type: 'sine',
+            gain: isLast ? 0.115 : 0.088,
+            attack: 0.002,
+          });
+          this.playTone({
+            time: nt,
+            dur: isLast ? 0.32 : 0.14,
+            freqStart: freq,
+            type: 'triangle',
+            gain: isLast ? 0.068 : 0.052,
+            attack: 0.002,
           });
         });
         break;
       }
 
       case 'aurora_chip_nuke': {
-        [86, 90, 93, 95, 98, 100].forEach((midi, i) => {
-          const nt = flourishT + i * 0.034;
+        // 🧋 Laser-beam sci-fi synth detonation + rapid prismatic microchip arpeggio
+        // Colossal dual-beam hyper-laser sweep (descending plasma beam + rising harmonic counter-beam!)
+        this.playTone({
+          time: t + 0.01,
+          dur: 0.44,
+          freqStart: 2800,
+          freqEnd: 210,
+          type: 'sawtooth',
+          gain: 0.115,
+          attack: 0.003,
+          filterType: 'bandpass',
+          filterFreqStart: 3600,
+          filterFreqEnd: 460,
+          filterQ: 3.0,
+        });
+        this.playTone({
+          time: t + 0.018,
+          dur: 0.42,
+          freqStart: 340,
+          freqEnd: 3520,
+          type: 'pulse125',
+          gain: 0.088,
+          attack: 0.004,
+          filterType: 'bandpass',
+          filterFreqStart: 680,
+          filterFreqEnd: 5600,
+          filterQ: 2.6,
+        });
+        this.playNoiseBurst({
+          time: t + 0.015,
+          dur: 0.34,
+          gain: 0.135,
+          filterType: 'bandpass',
+          freqStart: 6400,
+          freqEnd: 1400,
+          q: 2.2,
+          attack: 0.003,
+        });
+
+        // Rapid 8-note shimmering Lydian prismatic microchip arpeggio (F#5 -> F#7!)
+        const auroraArp = [78, 83, 86, 90, 93, 95, 98, 102];
+        auroraArp.forEach((midi, i) => {
+          const nt = arpT + i * 0.03;
           const freq = midiToFreq(midi);
+          const isLast = i === auroraArp.length - 1;
           this.playTone({
             time: nt,
-            dur: 0.26,
+            dur: isLast ? 0.38 : 0.2,
             freqStart: freq,
             type: 'sine',
-            gain: 0.095,
-            attack: 0.002,
+            gain: isLast ? 0.096 : 0.076,
+            attack: 0.0015,
           });
           this.playTone({
             time: nt,
-            dur: 0.14,
+            dur: isLast ? 0.24 : 0.12,
             freqStart: Math.min(7600, freq * 2),
             type: 'pulse125',
-            gain: 0.045,
+            gain: isLast ? 0.048 : 0.038,
             attack: 0.0015,
             filterType: 'lowpass',
-            filterFreqStart: 6200,
+            filterFreqStart: 6400,
+          });
+          this.playTone({
+            time: nt + 0.005,
+            dur: 0.14,
+            freqStart: Math.min(7600, freq * 2.756),
+            type: 'sine',
+            gain: 0.026,
+            attack: 0.001,
           });
         });
         break;
@@ -6560,54 +6857,88 @@ export class SoundEngine {
   }
 
   private sfxCoinVacuumPing(t: number, step: number): void {
-    // Crisp, addictive, super-light ascending cash-register coin chime (climbs smoothly with step % 12)
+    // Ultra-musical, sparkling, softly gain-managed ascending jackpot coin fountain chime!
+    // Auto-stagger rapid same-frame / high-density bursts so 100+ coins sparkle cleanly with zero harsh distortion.
+    if (t - this.lastCoinVacuumEventTime > 0.35) {
+      this.coinVacuumBurstDepth = 0;
+    }
+    this.lastCoinVacuumEventTime = t;
+
+    const minSpacing = 0.044;
+    let playT = t;
+    if (t < this.nextCoinVacuumTime) {
+      playT = this.nextCoinVacuumTime;
+      this.coinVacuumBurstDepth = Math.min(18, this.coinVacuumBurstDepth + 1);
+    } else {
+      this.coinVacuumBurstDepth = Math.max(0, this.coinVacuumBurstDepth - 1);
+    }
+
+    // Cap lookahead cascade window so 100+ rapid coin hits never queue indefinitely or distort
+    if (playT > t + 0.52) {
+      return;
+    }
+    this.nextCoinVacuumTime = playT + minSpacing;
+
+    // Smooth dynamic gain attenuation as coin cascade density climbs (1.0 single -> ~0.46 dense fountain)
+    const densityAtten = clamp(1 / (1 + this.coinVacuumBurstDepth * 0.095), 0.46, 1.0);
+
     const rawStep = Number.isFinite(step) ? Math.floor(step) : 0;
-    const idx = ((rawStep % COIN_VACUUM_SCALE_MIDI.length) + COIN_VACUUM_SCALE_MIDI.length) % COIN_VACUUM_SCALE_MIDI.length;
-    // Tiny organic metallic pitch micro-shift (~4 cents) so rapid cascades shimmer instead of sounding robotic
-    const microShift = 1 + ((idx % 3) - 1) * 0.0025;
+    const idx =
+      ((rawStep % COIN_VACUUM_SCALE_MIDI.length) + COIN_VACUUM_SCALE_MIDI.length) %
+      COIN_VACUUM_SCALE_MIDI.length;
+    // Tiny organic metallic pitch micro-shift (~3.5 cents) so dense fountains shimmer musically
+    const microShift = 1 + ((idx % 3) - 1) * 0.0022;
     const freq = midiToFreq(COIN_VACUUM_SCALE_MIDI[idx]) * microShift;
 
-    // Ultra-light metallic clink transient
+    // Whisper-light metallic coin clink transient
     this.playNoiseBurst({
-      time: t,
-      dur: 0.012,
-      gain: 0.026,
+      time: playT,
+      dur: 0.011,
+      gain: 0.024 * densityAtten,
       filterType: 'bandpass',
-      freqStart: 4800,
-      freqEnd: 2600,
-      q: 1.8,
+      freqStart: 5200,
+      freqEnd: 2800,
+      q: 1.9,
       attack: 0.001,
     });
 
-    // Core crisp metallic triangle bell (super light volume so dense coin cascades sparkle smoothly)
+    // Core pure gleaming metallic triangle coin bell
     this.playTone({
-      time: t,
+      time: playT,
       dur: 0.095,
       freqStart: freq,
       type: 'triangle',
-      gain: 0.088,
+      gain: 0.084 * densityAtten,
       attack: 0.0015,
     });
 
-    // Lowpass-tamed square harmonic edge for retro cash-register snap without harshness
+    // Silky lowpass-tamed 25% pulse retro cash-register snap (warmer & cleaner than raw square)
     this.playTone({
-      time: t,
-      dur: 0.056,
+      time: playT,
+      dur: 0.052,
       freqStart: freq,
-      type: 'square',
-      gain: 0.036,
+      type: 'pulse25',
+      gain: 0.032 * densityAtten,
       attack: 0.0015,
       filterType: 'lowpass',
-      filterFreqStart: 4200,
+      filterFreqStart: 3900,
     });
 
-    // Delicate coin bell overtone glint
+    // Crystalline octave sparkle + delicate bell overtone glint
     this.playTone({
-      time: t,
-      dur: 0.054,
-      freqStart: Math.min(7200, freq * 2.756),
+      time: playT,
+      dur: 0.06,
+      freqStart: Math.min(7400, freq * 2),
       type: 'sine',
-      gain: 0.026,
+      gain: 0.028 * densityAtten,
+      attack: 0.001,
+    });
+    this.playTone({
+      time: playT + 0.004,
+      dur: 0.052,
+      freqStart: Math.min(7600, freq * 2.756),
+      type: 'sine',
+      gain: 0.018 * densityAtten,
       attack: 0.001,
     });
   }

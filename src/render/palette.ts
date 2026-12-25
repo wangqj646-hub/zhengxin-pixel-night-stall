@@ -127,6 +127,27 @@ export const PALETTE = {
   lanternRedDeep: '#4F080E',
   lanternGold: '#FFD63B',
 
+  // v5.1 Zero-Occlusion Neon & Full-Screen Arcade Super-Art Tokens
+  dragonGold: '#FFBE1A',
+  dragonAmber: '#FF9500',
+  dragonCrimson: '#FF3B1A',
+  supernovaWhite: '#FFFDF8',
+  hellfireViolet: '#6E0C47',
+  hellfireCrimson: '#FF1F4B',
+  chiliBrightRed: '#FF2E3B',
+  chiliStemGreen: '#4BE37D',
+  slashGold: '#FFE44D',
+  slashWhite: '#FFFFFF',
+  sonicCyan: '#42F5FF',
+  featherCream: '#FFF8DE',
+  galaxyDeep: '#09041C',
+  galaxyIndigo: '#170B3B',
+  meteorGold: '#FFE666',
+  hyperCyan: '#38E2F2',
+  hyperMagenta: '#FF38B8',
+  chromaCyan: '#00F5FF',
+  chromaMagenta: '#FF1E8E',
+
   // Warm Tungsten Stall Lighting & Stainless Counter
   bulbCore: '#FFFBE0',
   bulbGlow: '#FFD05B',
@@ -285,9 +306,22 @@ export interface HdTextOptions {
   /** Optional maxWidth in logical units — prevents overflow outside cards/buttons */
   maxWidth?: number;
   color?: string;
+  /** Optional vertical gradient fill [topColor, bottomColor] for blazing arcade super-art text */
+  gradientColors?: [string, string];
   outlineColor?: string | false;
   /** Outline stroke width in CSS pixels (default 2.4) */
   outlineWidth?: number;
+  /** Optional secondary inner highlight outline between dark outer stroke and fill */
+  innerOutlineColor?: string;
+  innerOutlineWidth?: number;
+  /** Optional neon shadow glow color & blur in CSS pixels (for frameless high-contrast arcade VFX) */
+  glowColor?: string;
+  glowBlur?: number;
+  /** Optional rotation in radians around (logicalX, logicalY) for dynamic comic/arcade tilt */
+  rotation?: number;
+  /** Optional elastic spring scale around (logicalX, logicalY) */
+  scaleX?: number;
+  scaleY?: number;
   align?: CanvasTextAlign;
   baseline?: CanvasTextBaseline;
   bold?: boolean;
@@ -297,7 +331,7 @@ export interface HdTextOptions {
 
 /**
  * Draw razor-sharp HD Chinese & numeric typography directly on the native-DPR
- * display canvas (Layer 2) with crisp dark outline + maxWidth clamping.
+ * display canvas (Layer 2) with crisp dark outline, optional neon glow, elastic scale & maxWidth clamping.
  */
 export function drawHdText(
   ctx: CanvasRenderingContext2D,
@@ -314,8 +348,16 @@ export function drawHdText(
     maxLogicalHeight,
     maxWidth,
     color = PALETTE.uiText,
+    gradientColors,
     outlineColor = '#070A17',
     outlineWidth = 2.4,
+    innerOutlineColor,
+    innerOutlineWidth = 1.6,
+    glowColor,
+    glowBlur = 8,
+    rotation = 0,
+    scaleX = 1,
+    scaleY = 1,
     align = 'left',
     baseline = 'middle',
     bold = true,
@@ -348,23 +390,77 @@ export function drawHdText(
   ctx.textAlign = align;
   ctx.textBaseline = baseline;
 
+  const hasTransform =
+    rotation !== 0 || Math.abs(scaleX - 1) > 0.001 || Math.abs(scaleY - 1) > 0.001;
+  let drawX = px;
+  let drawY = py;
+  if (hasTransform) {
+    ctx.translate(px, py);
+    if (rotation !== 0) {
+      ctx.rotate(rotation);
+    }
+    if (Math.abs(scaleX - 1) > 0.001 || Math.abs(scaleY - 1) > 0.001) {
+      ctx.scale(scaleX, scaleY);
+    }
+    drawX = 0;
+    drawY = 0;
+  }
+
   if (outlineColor !== false) {
     ctx.lineJoin = 'round';
     ctx.miterLimit = 2;
+    if (glowColor) {
+      ctx.shadowColor = glowColor;
+      ctx.shadowBlur = Math.max(2, glowBlur * metrics.dpr);
+      ctx.shadowOffsetX = 0;
+      ctx.shadowOffsetY = 0;
+    }
     ctx.lineWidth = Math.max(1.5, outlineWidth * metrics.dpr);
     ctx.strokeStyle = outlineColor;
     if (physMaxW !== undefined) {
-      ctx.strokeText(text, px, py, physMaxW);
+      ctx.strokeText(text, drawX, drawY, physMaxW);
     } else {
-      ctx.strokeText(text, px, py);
+      ctx.strokeText(text, drawX, drawY);
+    }
+    if (glowColor) {
+      ctx.shadowBlur = 0;
+      ctx.shadowColor = 'transparent';
     }
   }
 
-  ctx.fillStyle = color;
-  if (physMaxW !== undefined) {
-    ctx.fillText(text, px, py, physMaxW);
+  if (innerOutlineColor) {
+    ctx.lineJoin = 'round';
+    ctx.miterLimit = 2;
+    ctx.lineWidth = Math.max(1, innerOutlineWidth * metrics.dpr);
+    ctx.strokeStyle = innerOutlineColor;
+    if (physMaxW !== undefined) {
+      ctx.strokeText(text, drawX, drawY, physMaxW);
+    } else {
+      ctx.strokeText(text, drawX, drawY);
+    }
+  }
+
+  if (glowColor && outlineColor === false) {
+    ctx.shadowColor = glowColor;
+    ctx.shadowBlur = Math.max(2, glowBlur * metrics.dpr);
+    ctx.shadowOffsetX = 0;
+    ctx.shadowOffsetY = 0;
+  }
+
+  if (gradientColors && typeof ctx.createLinearGradient === 'function') {
+    const halfH = Math.max(6, physSize * 0.56);
+    const grad = ctx.createLinearGradient(drawX, drawY - halfH, drawX, drawY + halfH);
+    grad.addColorStop(0, gradientColors[0]);
+    grad.addColorStop(1, gradientColors[1]);
+    ctx.fillStyle = grad;
   } else {
-    ctx.fillText(text, px, py);
+    ctx.fillStyle = color;
+  }
+
+  if (physMaxW !== undefined) {
+    ctx.fillText(text, drawX, drawY, physMaxW);
+  } else {
+    ctx.fillText(text, drawX, drawY);
   }
   ctx.restore();
 }

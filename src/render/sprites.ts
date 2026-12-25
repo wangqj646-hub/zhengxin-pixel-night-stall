@@ -2360,11 +2360,18 @@ export function drawSpinningCoinSprite(
   cy: number,
   frame: number,
   scale = 1,
+  glint = false,
 ): void {
   const s = Math.max(1, Math.floor(scale));
   const ix = Math.floor(cx);
   const iy = Math.floor(cy);
   const f = ((frame % 4) + 4) % 4;
+
+  if (glint) {
+    // Subtle radiant gold aura behind gleaming spectacle coin
+    ctx.fillStyle = rgba(PALETTE.zxYellowLight, 0.32);
+    ctx.fillRect(ix - 4 * s, iy - 4 * s, 9 * s, 9 * s);
+  }
 
   if (f === 0) {
     // Full face (7x7)
@@ -2383,10 +2390,7 @@ export function drawSpinningCoinSprite(
     ctx.fillRect(ix - 1 * s, iy - 1 * s, 1 * s, 1 * s);
     ctx.fillStyle = '#B87206';
     ctx.fillRect(ix, iy - 1 * s, 1 * s, 3 * s);
-    return;
-  }
-
-  if (f === 1 || f === 3) {
+  } else if (f === 1 || f === 3) {
     // 3/4 oblique coin (5x7)
     ctx.fillStyle = '#5C3204';
     ctx.fillRect(ix - 2 * s, iy - 3 * s, 5 * s, 7 * s);
@@ -2397,16 +2401,24 @@ export function drawSpinningCoinSprite(
     ctx.fillRect(brightX, iy - 2 * s, 2 * s, 5 * s);
     ctx.fillStyle = PALETTE.zxWhite;
     ctx.fillRect(brightX, iy - 1 * s, 1 * s, 2 * s);
-    return;
+  } else {
+    // Frame 2: Thin gleaming edge glint (2x7 + sparkle!)
+    ctx.fillStyle = '#6B3D06';
+    ctx.fillRect(ix - 1 * s, iy - 3 * s, 3 * s, 7 * s);
+    ctx.fillStyle = PALETTE.zxYellowLight;
+    ctx.fillRect(ix, iy - 2 * s, 1 * s, 5 * s);
+    ctx.fillStyle = PALETTE.zxWhite;
+    ctx.fillRect(ix, iy - 1 * s, 1 * s, 2 * s);
   }
 
-  // Frame 2: Thin gleaming edge glint (2x7 + sparkle!)
-  ctx.fillStyle = '#6B3D06';
-  ctx.fillRect(ix - 1 * s, iy - 3 * s, 3 * s, 7 * s);
-  ctx.fillStyle = PALETTE.zxYellowLight;
-  ctx.fillRect(ix, iy - 2 * s, 1 * s, 5 * s);
-  ctx.fillStyle = PALETTE.zxWhite;
-  ctx.fillRect(ix, iy - 1 * s, 1 * s, 2 * s);
+  if (glint && (f === 0 || f === 2)) {
+    // Crisp pixel starburst glint sparkle on coin rim
+    const gx = ix - 2 * s;
+    const gy = iy - 2 * s;
+    ctx.fillStyle = PALETTE.zxWhite;
+    ctx.fillRect(gx - 2, gy, 5, 1);
+    ctx.fillRect(gx, gy - 2, 1, 5);
+  }
 }
 
 /**
@@ -2701,3 +2713,256 @@ export function drawMiniLanternSprite(
   ctx.fillStyle = PALETTE.zxRedLight;
   ctx.fillRect(ix - 1 + sway * 2, iy + 6, 2, 3);
 }
+
+// ============================================================================
+// 11. v5.1 FULL-SCREEN ARCADE SUPER-ART PIXEL SPRITES (ZERO TEXT)
+// ============================================================================
+
+/**
+ * Glossy curved pixel-art red chili pepper with green stem & sizzling flame wisp
+ * for 《魔鬼辣浪 · 整街沦陷》 diagonal chili torrent!
+ */
+export function drawPixelChiliSprite(
+  ctx: CanvasRenderingContext2D,
+  cx: number,
+  cy: number,
+  scale = 1,
+  flipX = false,
+  time = 0,
+): void {
+  const s = Math.max(1, Math.floor(scale));
+  const ix = Math.floor(cx);
+  const iy = Math.floor(cy);
+  const d = flipX ? -1 : 1;
+
+  // Faint crimson heat trail behind falling chili
+  ctx.fillStyle = rgba(PALETTE.chiliCrimson, 0.42);
+  ctx.fillRect(ix - d * 5 * s, iy - 6 * s, 3 * s, 3 * s);
+  ctx.fillStyle = rgba(PALETTE.zxYellow, 0.35);
+  ctx.fillRect(ix - d * 7 * s, iy - 8 * s, 2 * s, 2 * s);
+
+  // Dark outline silhouette (curved banana-arc chili)
+  ctx.fillStyle = '#3B040E';
+  ctx.fillRect(ix - 3 * s, iy - 3 * s, 5 * s, 4 * s);
+  ctx.fillRect(ix - 1 * s, iy, 5 * s, 4 * s);
+  ctx.fillRect(ix + d * 2 * s, iy + 3 * s, 3 * s, 3 * s);
+
+  // Green calyx & stem at top-back
+  ctx.fillStyle = PALETTE.lettuceDark;
+  ctx.fillRect(ix - d * 3 * s, iy - 5 * s, 3 * s, 2 * s);
+  ctx.fillStyle = PALETTE.chiliStemGreen;
+  ctx.fillRect(ix - d * 2 * s, iy - 4 * s, 3 * s, 2 * s);
+
+  // Glossy scarlet chili body
+  ctx.fillStyle = PALETTE.zxRed;
+  ctx.fillRect(ix - 2 * s, iy - 2 * s, 4 * s, 3 * s);
+  ctx.fillRect(ix, iy + 1 * s, 4 * s, 3 * s);
+  ctx.fillStyle = PALETTE.chiliBrightRed;
+  ctx.fillRect(ix - 1 * s, iy - 2 * s, 3 * s, 3 * s);
+  ctx.fillRect(ix + d * 1 * s, iy + 1 * s, 3 * s, 3 * s);
+  ctx.fillRect(ix + d * 3 * s, iy + 3 * s, 2 * s, 2 * s);
+
+  // Specular glossy highlight + ember sparkle
+  const spark = Math.floor(time * 16 + ix) % 3 === 0;
+  ctx.fillStyle = spark ? PALETTE.zxWhite : PALETTE.zxYellowLight;
+  ctx.fillRect(ix - 1 * s, iy - 1 * s, 2 * s, 1 * s);
+  ctx.fillRect(ix + d * 1 * s, iy + 2 * s, 1 * s, 1 * s);
+}
+
+/**
+ * Blazing crispy spicy nugget streaking across the screen with a fiery multi-layer
+ * crimson-orange-gold comet flame tail for 《魔鬼辣浪 · 整街沦陷》!
+ */
+export function drawCometNuggetSprite(
+  ctx: CanvasRenderingContext2D,
+  cx: number,
+  cy: number,
+  vx: number,
+  vy: number,
+  time: number,
+): void {
+  const ix = Math.floor(cx);
+  const iy = Math.floor(cy);
+  const mag = Math.hypot(vx, vy) || 1;
+  const nx = -vx / mag;
+  const ny = -vy / mag;
+
+  // 7-step blazing crimson -> orange -> yellow-white comet flame tail
+  for (let i = 6; i >= 1; i--) {
+    const dist = i * 4.5;
+    const tx = Math.floor(ix + nx * dist + Math.sin(time * 24 + i * 1.4) * 1.5);
+    const ty = Math.floor(iy + ny * dist + Math.cos(time * 20 + i * 1.2) * 1.5);
+    const sz = Math.max(2, 9 - i);
+    const half = Math.floor(sz / 2);
+    ctx.fillStyle =
+      i >= 5
+        ? rgba(PALETTE.hellfireViolet, 0.55)
+        : i >= 3
+          ? rgba(PALETTE.chiliCrimson, 0.78)
+          : rgba(PALETTE.dragonAmber, 0.9);
+    ctx.fillRect(tx - half, ty - half, sz, sz);
+    if (i <= 3) {
+      ctx.fillStyle = i === 1 ? PALETTE.zxWhite : PALETTE.zxYellowLight;
+      ctx.fillRect(tx - 1, ty - 1, Math.max(1, sz - 3), Math.max(1, sz - 3));
+    }
+  }
+
+  // Radiant golden-red aura around nugget core
+  ctx.fillStyle = rgba(PALETTE.zxYellow, 0.36);
+  ctx.fillRect(ix - 6, iy - 6, 12, 12);
+
+  // Crisp golden spicy pixel nugget chunk (9x8)
+  ctx.fillStyle = '#4A1205';
+  ctx.fillRect(ix - 4, iy - 4, 8, 8);
+  ctx.fillRect(ix - 5, iy - 2, 10, 5);
+  ctx.fillStyle = PALETTE.cookPerfectDark;
+  ctx.fillRect(ix - 3, iy - 3, 6, 6);
+  ctx.fillStyle = PALETTE.cookPerfectMid;
+  ctx.fillRect(ix - 4, iy - 2, 8, 4);
+  ctx.fillStyle = PALETTE.cookPerfectLight;
+  ctx.fillRect(ix - 3, iy - 2, 5, 2);
+  // Devil chili spice flakes + blazing specular
+  ctx.fillStyle = PALETTE.chiliCrimson;
+  ctx.fillRect(ix + 1, iy - 1, 2, 2);
+  ctx.fillRect(ix - 2, iy + 1, 2, 1);
+  ctx.fillStyle = PALETTE.zxWhite;
+  ctx.fillRect(ix - 2, iy - 2, 2, 1);
+}
+
+/**
+ * Crisp fluttering pixel pigeon feather (white/cream or radiant gold) with 3 discrete
+ * pixel flutter orientations for 《百鸽朝凤 · 狂掠金街》 feather blizzard!
+ */
+export function drawFeatherSprite(
+  ctx: CanvasRenderingContext2D,
+  cx: number,
+  cy: number,
+  phase: number,
+  isGold = false,
+  scale = 1,
+): void {
+  const s = Math.max(1, Math.floor(scale));
+  const ix = Math.floor(cx);
+  const iy = Math.floor(cy);
+  const frame = ((Math.floor(phase) % 3) + 3) % 3;
+  const edgeCol = isGold ? PALETTE.zxYellowDark : PALETTE.pigeonMid;
+  const bodyCol = isGold ? PALETTE.ultGold : PALETTE.zxWhite;
+  const hiCol = isGold ? PALETTE.zxWhite : PALETTE.featherCream;
+
+  if (frame === 0) {
+    // Diagonal sleek gliding feather (7x4)
+    ctx.fillStyle = edgeCol;
+    ctx.fillRect(ix - 3 * s, iy - 1 * s, 6 * s, 3 * s);
+    ctx.fillStyle = bodyCol;
+    ctx.fillRect(ix - 2 * s, iy - 1 * s, 5 * s, 2 * s);
+    ctx.fillRect(ix + 1 * s, iy + 1 * s, 3 * s, 1 * s);
+    ctx.fillStyle = hiCol;
+    ctx.fillRect(ix - 1 * s, iy - 1 * s, 3 * s, 1 * s);
+  } else if (frame === 1) {
+    // Tilted upward flutter (6x5)
+    ctx.fillStyle = edgeCol;
+    ctx.fillRect(ix - 2 * s, iy + 1 * s, 4 * s, 2 * s);
+    ctx.fillRect(ix, iy - 1 * s, 4 * s, 2 * s);
+    ctx.fillStyle = bodyCol;
+    ctx.fillRect(ix - 2 * s, iy, 3 * s, 2 * s);
+    ctx.fillRect(ix, iy - 2 * s, 3 * s, 2 * s);
+    ctx.fillStyle = hiCol;
+    ctx.fillRect(ix + 1 * s, iy - 2 * s, 2 * s, 1 * s);
+  } else {
+    // Broad swooping feather (7x3)
+    ctx.fillStyle = edgeCol;
+    ctx.fillRect(ix - 3 * s, iy, 7 * s, 2 * s);
+    ctx.fillStyle = bodyCol;
+    ctx.fillRect(ix - 3 * s, iy - 1 * s, 6 * s, 2 * s);
+    ctx.fillStyle = hiCol;
+    ctx.fillRect(ix - 2 * s, iy - 1 * s, 3 * s, 1 * s);
+  }
+}
+
+/**
+ * Razor-sharp glowing diagonal anime/arcade slash line (`斩击线`) with tapered tips,
+ * golden outer flare, and pure white-hot core on Layer 1!
+ */
+export function drawGoldenSlashLine(
+  ctx: CanvasRenderingContext2D,
+  x1: number,
+  y1: number,
+  x2: number,
+  y2: number,
+  thickness = 4,
+  primaryColor: string = PALETTE.slashGold,
+  alpha = 1,
+): void {
+  if (alpha <= 0.02) return;
+  const dx = x2 - x1;
+  const dy = y2 - y1;
+  const dist = Math.hypot(dx, dy);
+  if (dist < 4) return;
+  const steps = Math.max(10, Math.min(54, Math.floor(dist / 4)));
+
+  for (let i = 0; i <= steps; i++) {
+    const t = i / steps;
+    const taper = Math.sin(t * Math.PI); // 0 at tips -> 1 at blazing center
+    if (taper < 0.06) continue;
+    const px = Math.floor(x1 + dx * t);
+    const py = Math.floor(y1 + dy * t);
+    const outerW = Math.max(2, Math.round(thickness * 1.9 * taper));
+    const coreW = Math.max(1, Math.round(thickness * 0.72 * taper));
+
+    // Radiant golden outer slash glow
+    ctx.fillStyle = rgba(primaryColor, alpha * 0.42 * taper);
+    ctx.fillRect(px - Math.floor(outerW / 2), py - Math.floor(outerW / 2), outerW, outerW);
+
+    // Mid blazing gold stroke
+    const midW = Math.max(1, Math.round(thickness * 1.15 * taper));
+    ctx.fillStyle = rgba(primaryColor, alpha * 0.92);
+    ctx.fillRect(px - Math.floor(midW / 2), py - Math.floor(midW / 2), midW, midW);
+
+    // Razor-sharp pure white core
+    ctx.fillStyle = rgba(PALETTE.slashWhite, alpha);
+    ctx.fillRect(px - Math.floor(coreW / 2), py - Math.floor(coreW / 2), coreW, coreW);
+  }
+}
+
+/**
+ * Diagonal streaking pixel shooting star / meteor for 《冰火极光 · 芯片核爆》 starfield galaxy!
+ */
+export function drawShootingStarSprite(
+  ctx: CanvasRenderingContext2D,
+  headX: number,
+  headY: number,
+  length = 26,
+  color: string = PALETTE.auroraCyan,
+  alpha = 1,
+  dirX = -0.82,
+  dirY = -0.57,
+): void {
+  if (alpha <= 0.02) return;
+  const hx = Math.floor(headX);
+  const hy = Math.floor(headY);
+  const steps = Math.max(6, Math.min(20, Math.floor(length / 2.5)));
+
+  // Fading stepped pixel meteor tail
+  for (let i = steps; i >= 1; i--) {
+    const frac = i / steps;
+    const tx = Math.floor(hx + dirX * length * frac);
+    const ty = Math.floor(hy + dirY * length * frac);
+    const a = alpha * (1 - frac) * 0.85;
+    const sz = frac < 0.35 ? 3 : frac < 0.7 ? 2 : 1;
+    ctx.fillStyle = rgba(color, a);
+    ctx.fillRect(tx, ty, sz, sz);
+    if (frac < 0.3) {
+      ctx.fillStyle = rgba(PALETTE.zxWhite, a * 0.9);
+      ctx.fillRect(tx, ty, 1, 1);
+    }
+  }
+
+  // Radiant 4-point diamond star head
+  ctx.fillStyle = rgba(color, alpha * 0.55);
+  ctx.fillRect(hx - 3, hy - 3, 7, 7);
+  ctx.fillStyle = rgba(PALETTE.zxWhite, alpha);
+  ctx.fillRect(hx - 4, hy, 9, 1);
+  ctx.fillRect(hx, hy - 4, 1, 9);
+  ctx.fillRect(hx - 1, hy - 1, 3, 3);
+}
+

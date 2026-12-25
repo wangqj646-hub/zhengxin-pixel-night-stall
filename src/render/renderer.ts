@@ -69,20 +69,25 @@ import {
   drawAutoFryerArmSprite,
   drawBluePixelFlames,
   drawChickenKingMascot,
+  drawCometNuggetSprite,
   drawConveyorBeltSprite,
   drawCustomerSprite,
   drawDeliveryBag,
   drawDivingPigeonSprite,
+  drawFeatherSprite,
   drawFlourBowl,
   drawFoodSprite,
   drawGoldenCutletTowerTile,
+  drawGoldenSlashLine,
   drawHudIcon,
   drawMiniLanternSprite,
   drawPigeonSprite,
+  drawPixelChiliSprite,
   drawPurpleGoldLightning,
   drawPurpleGrudgeAura,
   drawRascalMischiefSprite,
   drawSealedTalismanSprite,
+  drawShootingStarSprite,
   drawSpinningCoinSprite,
   drawSwingingLantern,
   drawTakeoutScooterBag,
@@ -120,6 +125,7 @@ interface PhysicsCoin {
   spinRate: number;
   floorY: number;
   scale: number;
+  glint: boolean;
 }
 
 interface FloatingTextItem {
@@ -131,6 +137,11 @@ interface FloatingTextItem {
   big: boolean;
   life: number;
   maxLife: number;
+  arcToWallet?: boolean;
+  startX?: number;
+  startY?: number;
+  targetX?: number;
+  targetY?: number;
 }
 
 interface ServeArcItem {
@@ -138,6 +149,8 @@ interface ServeArcItem {
   startY: number;
   endX: number;
   endY: number;
+  slotCenterX: number;
+  slotTopY: number;
   progress: number;
   duration: number;
   reward: number;
@@ -191,6 +204,10 @@ interface AromaWaveItem {
 interface MultiplierAvalancheItem {
   x: number;
   y: number;
+  startX: number;
+  startY: number;
+  targetX: number;
+  targetY: number;
   lane: 0 | 1;
   base: number;
   factors: number[];
@@ -433,6 +450,11 @@ export class PixelRenderer {
   private time = 0;
   private ambientTimer = 0;
   private walletPulseTimer = 0;
+  private lastSpectacleStep = -1;
+  private spectacleStepPulseTimer = 0;
+  private lastSpectacleClimax = false;
+  private spectacleClimaxFlashTimer = 0;
+  private lastRenderedDay = -1;
 
   private readonly hdOps: HdDrawOp[] = [];
   private hdSeq = 0;
@@ -678,6 +700,16 @@ export class PixelRenderer {
     const hasDrumstickNuggets = (snapshot.upgrades.unlock_drumstick_nuggets ?? 0) >= 1;
     const zones = getStallZones(this.orientation, hasDrumstickNuggets);
 
+    // Clear stale toasts & avalanches across night transitions so prior-shift FX never bleed over
+    if (
+      snapshot.phase === 'title' ||
+      (this.lastRenderedDay !== -1 && snapshot.day !== this.lastRenderedDay)
+    ) {
+      this.avalanches.length = 0;
+      this.floatingTexts.length = 0;
+    }
+    this.lastRenderedDay = snapshot.day;
+
     // Flush queued effect events now that we have current layout coordinates
     this.consumeEffects(layout, zones, snapshot);
     this.updateParticles(safeDt, layout, zones, snapshot);
@@ -688,21 +720,51 @@ export class PixelRenderer {
     pCtx.fillStyle = PALETTE.skyTop;
     pCtx.fillRect(0, 0, width, height);
 
+    const isTitle = snapshot.phase === 'title';
+    const spectacleActive = Boolean(!isTitle && snapshot.spectacle?.active);
+
+    // Track Spectacle step transitions (elastic multiplier bounce) & climax trigger (white-gold nuclear flash!)
+    if (spectacleActive && snapshot.spectacle) {
+      const spec = snapshot.spectacle;
+      if (spec.step !== this.lastSpectacleStep) {
+        this.lastSpectacleStep = spec.step;
+        this.spectacleStepPulseTimer = 0.36;
+      } else if (this.spectacleStepPulseTimer > 0) {
+        this.spectacleStepPulseTimer = Math.max(0, this.spectacleStepPulseTimer - safeDt);
+      }
+      if (spec.climaxFired && !this.lastSpectacleClimax) {
+        this.lastSpectacleClimax = true;
+        this.spectacleClimaxFlashTimer = 0.36;
+      } else if (this.spectacleClimaxFlashTimer > 0) {
+        this.spectacleClimaxFlashTimer = Math.max(0, this.spectacleClimaxFlashTimer - safeDt);
+      }
+    } else {
+      this.lastSpectacleStep = -1;
+      this.spectacleStepPulseTimer = 0;
+      this.lastSpectacleClimax = false;
+      this.spectacleClimaxFlashTimer = 0;
+    }
+
     // Integer screen shake offset (applied cleanly in lockstep to BOTH Layer 1 and Layer 2!)
     let shakeX = 0;
     let shakeY = 0;
+    let shakeMag = 0;
     if (snapshot.shakeTimer > 0 && snapshot.shakeIntensity > 0) {
-      const mag = Math.min(6, Math.max(1, Math.round(snapshot.shakeIntensity)));
-      shakeX = Math.round((Math.random() * 2 - 1) * mag);
-      shakeY = Math.round((Math.random() * 2 - 1) * mag);
+      shakeMag = Math.min(8, Math.max(1, Math.round(snapshot.shakeIntensity)));
+    }
+    if (spectacleActive && snapshot.spectacle && snapshot.spectacle.elapsed < 0.16) {
+      // Vigorous entry shake synced with 0.16s full-screen white cut-in flash!
+      shakeMag = Math.max(shakeMag, 5);
+    }
+    if (shakeMag > 0) {
+      shakeX = Math.round((Math.random() * 2 - 1) * shakeMag);
+      shakeY = Math.round((Math.random() * 2 - 1) * shakeMag);
     }
 
     pCtx.save();
     if (shakeX !== 0 || shakeY !== 0) {
       pCtx.translate(shakeX, shakeY);
     }
-
-    const isTitle = snapshot.phase === 'title';
 
     // === LAYER 1: PURE RETRO PIXEL ART (ZERO TEXT ON pixelCanvas) ===
 
@@ -722,8 +784,6 @@ export class PixelRenderer {
 
     // 4. Stall Backframe, Signboard, Awning, Bulbs, Lanterns & Helper Mascot
     this.drawStallStructureAndSign(pCtx, layout, zones, snapshot, isTitle);
-
-    const spectacleActive = Boolean(!isTitle && snapshot.spectacle?.active);
 
     // 5. Title Showcase OR Active Gameplay Window + Counter + Chain Bar
     if (isTitle) {
@@ -786,14 +846,19 @@ export class PixelRenderer {
     this.drawRainLayer(pCtx, layout, snapshot.rainIntensity, 1);
 
     // 7. Dopamine Chain FX (Aroma Waves, Oil Arcs, Energy Beams), Takeout & Serve Arcs, Particles
+    const bt = snapshot.bulletTime;
+    const btActive = Boolean(bt?.active);
     this.drawAromaWaves(pCtx);
     this.drawOilChainArcs(pCtx);
     this.drawChainBeams(pCtx);
     this.drawServeArcs(pCtx);
     this.drawTakeoutArcs(pCtx);
     this.drawParticles(pCtx);
-    this.queueFloatingTexts();
-    this.queueMultiplierAvalanches();
+    // Skip gameplay floating toasts & avalanches during active Spectacle so Top Title & giant ×NN! stay 100% uncluttered!
+    if (!spectacleActive) {
+      this.queueMultiplierAvalanches(zones);
+      this.queueFloatingTexts(zones, Boolean(snapshot.shiftReadyToClose), btActive);
+    }
 
     // 7B. Full-Screen Pixel Spectacle Ultimate Stage Takeover (Layer 1 Pixel Art + Layer 2 HD Multiplier/Cards!)
     if (spectacleActive && snapshot.spectacle) {
@@ -815,7 +880,15 @@ export class PixelRenderer {
         if ((snapshot.boss.phase2BannerTimer ?? 0) > 0 && !spectacleActive) {
           this.queueBossPhase2CutIn(layout, snapshot.boss);
         }
-      } else if (snapshot.tutorialHint && !hasEventBanner && !hasInspection && !spectacleActive && !snapshot.shiftReadyToClose) {
+      } else if (
+        snapshot.tutorialHint &&
+        !hasEventBanner &&
+        !hasInspection &&
+        !spectacleActive &&
+        !snapshot.shiftReadyToClose &&
+        !btActive &&
+        this.avalanches.length === 0
+      ) {
         this.queueTutorialRibbon(zones.tutorialBar, snapshot.tutorialHint);
       }
 
@@ -874,9 +947,7 @@ export class PixelRenderer {
     const displayCtx = this.ctx;
     const canvasW = this.canvas.width;
     const canvasH = this.canvas.height;
-    const bt = snapshot.bulletTime;
-    const btActive = Boolean(bt?.active);
-    const btZoom = btActive ? Math.max(1, Math.min(1.12, bt.zoom || 1.0)) : 1;
+    const btZoom = btActive ? Math.max(1, Math.min(1.12, bt?.zoom || 1.0)) : 1;
     const applyZoom = btZoom > 1.001;
     const zoomCx = canvasW * 0.5;
     const zoomCy = canvasH * 0.5;
@@ -918,8 +989,9 @@ export class PixelRenderer {
       const op = this.hdOps[i];
       if (op.z >= 95) break;
       // During a Full-Screen Pixel Spectacle takeover, suppress lower-layer station/signboard/customer
-      // HD text (`z < 50`) so the spectacle owns center stage cleanly while Top HUD (`z >= 55`) stays crisp!
-      if (spectacleActive && op.z < 50) continue;
+      // & aroma/chain tag HD text (`z < 55 && z !== 51`) so the spectacle owns center stage cleanly
+      // while radial sunburst rays (`z = 51`), Top HUD (`z = 55`), and Spectacle Layer 2 (`z = 76..78`) stay crisp!
+      if (spectacleActive && op.z < 55 && op.z !== 51) continue;
       op.draw(displayCtx, metrics);
     }
     displayCtx.restore();
@@ -1118,6 +1190,8 @@ export class PixelRenderer {
             startY: startRect.y + 8,
             endX: slot.x + slot.w * 0.35,
             endY: slot.y + slot.h * 0.45,
+            slotCenterX: slot.x + slot.w * 0.5,
+            slotTopY: slot.y - 4,
             progress: 0,
             duration: 0.32,
             reward: ev.reward,
@@ -1128,9 +1202,42 @@ export class PixelRenderer {
         }
 
         case 'floating_text': {
+          const isPortrait = this.orientation === 'portrait';
+          const isServePayout =
+            ev.text.includes('¥') ||
+            ev.text.includes('连击') ||
+            ev.text.includes('暴击') ||
+            ev.text.includes('完美') ||
+            ev.text.includes('套餐');
+          const customerTopY =
+            layout.customerSlots[0]?.y ?? (isPortrait ? 111 : 92);
+          const customerBotY =
+            customerTopY + (layout.customerSlots[0]?.h ?? (isPortrait ? 105 : 87));
           const x = Math.max(36, Math.min(layout.width - 36, ev.xNorm * layout.width));
-          const y = Math.max(44, Math.min(layout.height - 24, ev.yNorm * layout.height));
-          this.pushFloatingText(x, y, ev.text, ev.color, Boolean(ev.big), zones, snapshot.boss !== null, layout);
+          let y = Math.max(44, Math.min(layout.height - 24, ev.yNorm * layout.height));
+          // Keep serve/combo payouts, FEVER/top-alley toasts (`yNorm <= 0.25`), and Portrait
+          // mid-alley bursts that would overlap `备料裹粉` (`prepZone`) cleanly above `customerTopY - 4`!
+          const inCustomerBand = y >= customerTopY - 12 && y <= customerBotY;
+          const inPortraitPrepBand =
+            isPortrait &&
+            y >= zones.prepZone.y - 8 &&
+            y <= zones.prepZone.y + zones.prepZone.h + 8;
+          const arcToWallet =
+            isServePayout && (inCustomerBand || inPortraitPrepBand || ev.yNorm <= 0.34);
+          if (arcToWallet || ev.yNorm <= 0.25 || inPortraitPrepBand) {
+            y = customerTopY - 4;
+          }
+          this.pushFloatingText(
+            x,
+            y,
+            ev.text,
+            ev.color,
+            Boolean(ev.big),
+            zones,
+            snapshot.boss !== null,
+            layout,
+            arcToWallet,
+          );
           break;
         }
 
@@ -1228,8 +1335,8 @@ export class PixelRenderer {
           // Physical bouncing pixel coin fountain + radiant gold stars!
           const cx = Math.max(24, Math.min(layout.width - 24, ev.xNorm * layout.width));
           const cy = Math.max(44, Math.min(layout.counterY - 6, ev.yNorm * layout.height));
-          const count = Math.max(10, Math.min(48, ev.count || 18));
-          this.spawnPhysicsCoins(cx, cy, count, layout);
+          const count = Math.max(10, Math.min(80, ev.count || 18));
+          this.spawnPhysicsCoins(cx, cy, count, layout, Boolean(snapshot.spectacle?.active));
           for (let i = 0; i < Math.min(14, count); i++) {
             const spread = (Math.random() - 0.5) * 120;
             const lift = -58 - Math.random() * 72;
@@ -1578,36 +1685,61 @@ export class PixelRenderer {
         }
 
         case 'multiplier_avalanche': {
-          // Cap simultaneous avalanches to <= 2 (dropping oldest) with distinct non-overlapping vertical lanes!
+          // Cap simultaneous avalanches to <= 2 (dropping oldest), zero customer occlusion!
           while (this.avalanches.length >= 2) {
             this.avalanches.shift();
           }
-          const lane: 0 | 1 = this.avalanches.some((a) => a.lane === 0) ? 1 : 0;
           const isPortrait = this.orientation === 'portrait';
-          const laneY = isPortrait ? (lane === 0 ? 140 : 180) : lane === 0 ? 113 : 151;
-          const ax = layout.width * 0.5;
+          const marginX = isPortrait ? 66 : 86;
+          const rawAx = Number.isFinite(ev.xNorm) ? ev.xNorm * layout.width : layout.width * 0.5;
+          let ax = Math.max(marginX, Math.min(layout.width - marginX, rawAx));
+          const minSepX = isPortrait ? 116 : 138;
+          // If an active avalanche occupies the same horizontal band, shift cleanly or replace it!
+          for (let i = this.avalanches.length - 1; i >= 0; i--) {
+            const prev = this.avalanches[i];
+            if (Math.abs(prev.x - ax) < minSepX) {
+              const tryRight = prev.x + minSepX;
+              const tryLeft = prev.x - minSepX;
+              if (tryRight <= layout.width - marginX) {
+                ax = tryRight;
+              } else if (tryLeft >= marginX) {
+                ax = tryLeft;
+              } else {
+                this.avalanches.splice(i, 1);
+              }
+            }
+          }
+          const lane: 0 | 1 = this.avalanches.some((a) => a.lane === 0) ? 1 : 0;
+          const cardTopY = layout.customerSlots[0]?.y ?? (isPortrait ? 111 : 92);
+          const startY = Math.max(zones.hudBar.h + 18, cardTopY - 6);
+          const targetX = zones.hudWalletRect.x + zones.hudWalletRect.w * 0.5;
+          const targetY = zones.hudWalletRect.y + zones.hudWalletRect.h * 0.5;
 
           this.avalanches.push({
             x: ax,
-            y: laneY,
+            y: startY,
+            startX: ax,
+            startY,
+            targetX,
+            targetY,
             lane,
             base: ev.base,
             factors: [...ev.factors],
             total: ev.total,
             tag: ev.tag || '🔥 暴击雪崩!',
-            life: 1.55,
-            maxLife: 1.55,
+            life: 1.45,
+            maxLife: 1.45,
           });
 
-          // Celebratory burst of crisp golden stars framing the equation popup!
+          // Celebratory burst of crisp golden stars framing the customer top rim!
           for (let i = 0; i < 14; i++) {
             const ang = (Math.PI * 2 * i) / 14;
             const spd = 38 + Math.random() * 52;
             this.particles.push({
               x: ax,
-              y: laneY,
+              y: startY,
               vx: Math.cos(ang) * spd,
-              vy: Math.sin(ang) * spd - 10,
+              vy: Math.sin(ang) * spd - 14,
               life: 0.45 + Math.random() * 0.3,
               maxLife: 0.75,
               size: i % 2 === 0 ? 3 : 2,
@@ -1753,8 +1885,8 @@ export class PixelRenderer {
         case 'coin_waterfall': {
           const cx = Math.max(20, Math.min(layout.width - 20, ev.xNorm * layout.width));
           const cy = Math.max(36, Math.min(layout.counterY - 4, ev.yNorm * layout.height));
-          const count = Math.max(8, Math.min(72, ev.count || 24));
-          this.spawnPhysicsCoins(cx, cy, count, layout);
+          const count = Math.max(8, Math.min(140, ev.count || 24));
+          this.spawnPhysicsCoins(cx, cy, count, layout, Boolean(snapshot.spectacle?.active));
           // Add extra celebratory golden sparkles
           for (let i = 0; i < Math.min(16, Math.ceil(count * 0.45)); i++) {
             const ang = -Math.PI * 0.1 - Math.random() * Math.PI * 0.8;
@@ -1882,43 +2014,55 @@ export class PixelRenderer {
   }
 
   /**
-   * Spawn physical bouncing pixel coins (capped cleanly at 140 active coins for silky 60fps!)
+   * Spawn physical bouncing pixel coins (capped cleanly at 220 active coins for silky 60fps!)
    * that arc upward, bounce 1-2 times off the stainless counter, and then magnetically vacuum
    * straight into the Top HUD wallet badge!
    */
-  private spawnPhysicsCoins(cx: number, cy: number, count: number, layout: StallLayout): void {
-    const MAX_PHYSICS_COINS = 140;
-    const spawnN = Math.max(1, Math.min(80, Math.round(count)));
+  private spawnPhysicsCoins(
+    cx: number,
+    cy: number,
+    count: number,
+    layout: StallLayout,
+    isSpectacle = false,
+  ): void {
+    const MAX_PHYSICS_COINS = 220;
+    const spawnN = Math.max(1, Math.min(140, Math.round(count)));
     if (this.physicsCoins.length + spawnN > MAX_PHYSICS_COINS) {
       const drop = this.physicsCoins.length + spawnN - MAX_PHYSICS_COINS;
       this.physicsCoins.splice(0, Math.min(this.physicsCoins.length, drop));
     }
 
     const baseFloorY = layout.counterY + 2;
+    const spreadSpan = isSpectacle ? 245 : 185;
+    const spawnJitterX = isSpectacle ? 48 : 26;
     for (let i = 0; i < spawnN; i++) {
-      const spreadVx = (Math.random() - 0.5) * 185;
-      const launchVy = -115 - Math.random() * 145;
+      const spreadVx = (Math.random() - 0.5) * spreadSpan;
+      const launchVy = -(isSpectacle ? 130 : 115) - Math.random() * (isSpectacle ? 175 : 145);
+      const isJumbo = isSpectacle && i % 4 === 0;
+      const isGleaming = isSpectacle && (isJumbo || i % 2 === 0);
       this.physicsCoins.push({
-        x: Math.max(12, Math.min(layout.width - 12, cx + (Math.random() - 0.5) * 26)),
-        y: Math.max(32, Math.min(baseFloorY - 4, cy + (Math.random() - 0.5) * 14)),
+        x: Math.max(12, Math.min(layout.width - 12, cx + (Math.random() - 0.5) * spawnJitterX)),
+        y: Math.max(32, Math.min(baseFloorY - 4, cy + (Math.random() - 0.5) * 18)),
         vx: spreadVx,
         vy: launchVy,
         bounces: 0,
-        maxBounces: Math.random() < 0.58 ? 2 : 1,
+        maxBounces: Math.random() < 0.62 ? 2 : 1,
         age: 0,
-        vacuumDelay: 0.55 + Math.random() * 0.3,
-        vacuumSpeed: 120,
+        vacuumDelay: (isSpectacle ? 0.62 : 0.55) + Math.random() * 0.34,
+        vacuumSpeed: isSpectacle ? 140 : 120,
         spinPhase: Math.random() * 4,
-        spinRate: 13 + Math.random() * 10,
-        floorY: baseFloorY + (Math.random() - 0.5) * 8,
-        scale: 1,
+        spinRate: (isSpectacle ? 16 : 13) + Math.random() * 10,
+        floorY: baseFloorY + (Math.random() - 0.5) * 10,
+        scale: isJumbo ? 2 : 1,
+        glint: isGleaming,
       });
     }
   }
 
   /**
    * Push a floating text with Boss-bar clearance, duplicate/prefix suppression, wide Chinese
-   * collision checking, and a strict 4-toast cap so mobile viewports never pile up overlapping bursts.
+   * collision checking, optional upward wallet-arc trajectory (zero customer occlusion!), and
+   * a strict 4-toast cap so mobile viewports never pile up overlapping bursts.
    */
   private pushFloatingText(
     rawX: number,
@@ -1929,15 +2073,17 @@ export class PixelRenderer {
     zones: StallZoneBoxes,
     hasBoss: boolean,
     layout: StallLayout,
+    arcToWallet = false,
   ): void {
     if (!text) return;
     const isPortrait = this.orientation === 'portrait';
-    const marginX = Math.min(84, Math.floor(layout.width * 0.24));
-    const x = Math.max(marginX, Math.min(layout.width - marginX, rawX));
-    let y = Math.max(48, Math.min(layout.height - 24, rawY));
+    const marginX = Math.min(76, Math.floor(layout.width * 0.2));
+    let x = Math.max(marginX, Math.min(layout.width - marginX, rawX));
+    let y = Math.max(zones.hudBar.h + 12, Math.min(layout.height - 24, rawY));
 
-    // Keep floating text strictly clear of Boss progress bar!
-    if (hasBoss) {
+    // Keep general floating texts strictly clear of Boss progress bar; serve pops start cleanly
+    // at customer top rim and arc immediately upward so they never cross customer faces!
+    if (hasBoss && !arcToWallet) {
       const bTop = zones.bossBar.y - 6;
       const bBot = zones.bossBar.y + zones.bossBar.h + 6;
       if (y >= bTop && y <= bBot) {
@@ -1953,7 +2099,7 @@ export class PixelRenderer {
       if (ft.text === text && elapsed < 0.35) {
         return;
       }
-      if (prefix.length >= 3 && ft.text.startsWith(prefix) && elapsed < 0.38) {
+      if (!arcToWallet && prefix.length >= 3 && ft.text.startsWith(prefix) && elapsed < 0.38) {
         ft.text = text;
         ft.color = color;
         ft.big = ft.big || big;
@@ -1964,17 +2110,25 @@ export class PixelRenderer {
     }
 
     // Wide horizontal collision check & generous vertical de-stacking for Chinese toasts!
-    const horizThreshold = isPortrait ? 155 : 195;
-    const step = isPortrait ? 18 : 16;
-    const minY = hasBoss ? zones.bossBar.y + zones.bossBar.h + 10 : 50;
+    const horizThreshold = arcToWallet ? (isPortrait ? 78 : 108) : isPortrait ? 155 : 195;
+    const step = isPortrait ? 16 : 15;
+    const minY = arcToWallet
+      ? zones.hudBar.h + 12
+      : hasBoss
+        ? zones.bossBar.y + zones.bossBar.h + 10
+        : 50;
     const maxY = layout.height - 22;
-    for (let attempt = 0; attempt < 8; attempt++) {
+    for (let attempt = 0; attempt < 6; attempt++) {
       const collides = this.floatingTexts.some(
         (ft) => Math.abs(ft.x - x) < horizThreshold && Math.abs(ft.y - y) < step,
       );
       if (!collides) break;
       if (y - step >= minY) {
         y -= step;
+      } else if (arcToWallet) {
+        // Never push serve payouts downward into customer cards — stagger horizontally instead!
+        const shift = attempt % 2 === 0 ? 22 : -22;
+        x = Math.max(marginX, Math.min(layout.width - marginX, x + shift));
       } else {
         y = Math.min(maxY, y + step);
       }
@@ -1987,7 +2141,9 @@ export class PixelRenderer {
       this.floatingTexts.splice(nonBigIdx >= 0 ? nonBigIdx : 0, 1);
     }
 
-    const life = big ? 1.15 : 0.92;
+    const life = big ? 1.12 : 0.92;
+    const targetX = zones.hudWalletRect.x + zones.hudWalletRect.w * 0.5;
+    const targetY = zones.hudWalletRect.y + zones.hudWalletRect.h * 0.5;
     this.floatingTexts.push({
       x,
       y,
@@ -1997,6 +2153,11 @@ export class PixelRenderer {
       big,
       life,
       maxLife: life,
+      arcToWallet,
+      startX: x,
+      startY: y,
+      targetX,
+      targetY,
     });
   }
 
@@ -2189,17 +2350,24 @@ export class PixelRenderer {
       arc.progress += dt / arc.duration;
       if (arc.progress >= 1) {
         const coinCount = arc.perfect ? 8 : 5;
-        this.spawnPhysicsCoins(arc.endX, arc.endY, coinCount, layout);
+        this.spawnPhysicsCoins(
+          arc.endX,
+          arc.endY,
+          coinCount,
+          layout,
+          Boolean(snapshot.spectacle?.active),
+        );
         if (arc.reward > 0) {
           this.pushFloatingText(
-            arc.endX,
-            arc.endY - 8,
+            arc.slotCenterX,
+            arc.slotTopY,
             `${formatCNDelta(arc.reward, true)}${arc.perfect ? ' ★' : ''}`,
             arc.perfect ? PALETTE.zxYellow : PALETTE.neonGreen,
             arc.perfect || arc.combo >= 3,
             zones,
             snapshot.boss !== null,
             layout,
+            true,
           );
         }
         this.serveArcs.splice(i, 1);
@@ -2438,7 +2606,7 @@ export class PixelRenderer {
       this.particles.splice(0, this.particles.length - 380);
     }
 
-    // Update floating texts
+    // Update floating texts (with smooth upward wallet arc for serve/combo payouts!)
     for (let i = this.floatingTexts.length - 1; i >= 0; i--) {
       const ft = this.floatingTexts[i];
       ft.life -= dt;
@@ -2446,14 +2614,40 @@ export class PixelRenderer {
         this.floatingTexts.splice(i, 1);
         continue;
       }
-      ft.y += ft.vy * dt;
-      ft.vy *= Math.pow(0.94, dt * 60);
+      if (
+        ft.arcToWallet &&
+        ft.startX !== undefined &&
+        ft.startY !== undefined &&
+        ft.targetX !== undefined &&
+        ft.targetY !== undefined
+      ) {
+        const elapsed = ft.maxLife - ft.life;
+        const t = Math.max(0, Math.min(1, elapsed / ft.maxLife));
+        // Briefly pop above customer top rim (0..0.22), then smoothly glide up toward top wallet!
+        if (t < 0.22) {
+          const lift = (t / 0.22) * 5;
+          ft.x = ft.startX;
+          ft.y = ft.startY - lift;
+        } else {
+          const g = (t - 0.22) / 0.78;
+          const ease = g * g * (3 - 2 * g);
+          const arcLift = Math.sin(g * Math.PI) * 10;
+          ft.x = ft.startX + (ft.targetX - ft.startX) * ease * 0.78;
+          ft.y = Math.min(
+            ft.startY - 4,
+            ft.startY - 5 + (ft.targetY + 12 - (ft.startY - 5)) * ease - arcLift,
+          );
+        }
+      } else {
+        ft.y += ft.vy * dt;
+        ft.vy *= Math.pow(0.94, dt * 60);
+      }
     }
   }
 
   // ==========================================================================
   // 1. NIGHT SKY, DITHERED HORIZON, PIXEL SKYLINE & NEON STREET SIGNS
-  //    (with v5.0 Chili Street Takeover Redness & Aurora Curtains!)
+  //    (with v5.1 Chili Street Takeover Redness & Tri-Color Aurora Galaxy!)
   // ==========================================================================
 
   private drawNightSkyAndCity(
@@ -2472,10 +2666,42 @@ export class PixelRenderer {
     // Banded midnight indigo pixel sky gradient with subtle pixel dithering
     const skyH = counterY;
     const bands = [
-      { y: 0, h: Math.floor(skyH * 0.28), color: chiliRedness > 0.2 ? lerpColor(PALETTE.skyTop, '#2B0414', chiliRedness * 0.85) : PALETTE.skyTop },
-      { y: Math.floor(skyH * 0.28), h: Math.floor(skyH * 0.26), color: chiliRedness > 0.2 ? lerpColor(PALETTE.skyUpper, '#470820', chiliRedness * 0.85) : PALETTE.skyUpper },
-      { y: Math.floor(skyH * 0.54), h: Math.floor(skyH * 0.24), color: chiliRedness > 0.2 ? lerpColor(PALETTE.skyMid, '#690D29', chiliRedness * 0.85) : PALETTE.skyMid },
-      { y: Math.floor(skyH * 0.78), h: skyH - Math.floor(skyH * 0.78), color: chiliRedness > 0.2 ? lerpColor(PALETTE.skyHorizon, '#961538', chiliRedness * 0.85) : PALETTE.skyHorizon },
+      {
+        y: 0,
+        h: Math.floor(skyH * 0.28),
+        color: auroraActive
+          ? PALETTE.galaxyDeep
+          : chiliRedness > 0.2
+            ? lerpColor(PALETTE.skyTop, '#2B0414', chiliRedness * 0.85)
+            : PALETTE.skyTop,
+      },
+      {
+        y: Math.floor(skyH * 0.28),
+        h: Math.floor(skyH * 0.26),
+        color: auroraActive
+          ? PALETTE.galaxyIndigo
+          : chiliRedness > 0.2
+            ? lerpColor(PALETTE.skyUpper, '#470820', chiliRedness * 0.85)
+            : PALETTE.skyUpper,
+      },
+      {
+        y: Math.floor(skyH * 0.54),
+        h: Math.floor(skyH * 0.24),
+        color: auroraActive
+          ? '#200D4A'
+          : chiliRedness > 0.2
+            ? lerpColor(PALETTE.skyMid, '#690D29', chiliRedness * 0.85)
+            : PALETTE.skyMid,
+      },
+      {
+        y: Math.floor(skyH * 0.78),
+        h: skyH - Math.floor(skyH * 0.78),
+        color: auroraActive
+          ? '#2C1463'
+          : chiliRedness > 0.2
+            ? lerpColor(PALETTE.skyHorizon, '#961538', chiliRedness * 0.85)
+            : PALETTE.skyHorizon,
+      },
     ];
     for (let b = 0; b < bands.length; b++) {
       ctx.fillStyle = bands[b].color;
@@ -2489,26 +2715,32 @@ export class PixelRenderer {
       }
     }
 
-    // Rippling Plum-Purple & Iced-Lemon-Cyan Pixel Aurora Curtains across upper night sky (`aurora_chip_nuke`)!
+    // Flowing Violet (#C25BFF) + Cyan (#38E2F2) + Gold (#FFE41E) Tri-Color Pixel Aurora Curtains (`aurora_chip_nuke`)!
     if (auroraActive) {
       const colW = 4;
       for (let x = 0; x < width; x += colW) {
-        const wave1 = Math.sin(x * 0.032 + this.time * 3.8);
-        const wave2 = Math.cos(x * 0.018 - this.time * 2.4);
-        const ribbonTop = Math.floor(18 + (wave1 * 0.5 + 0.5) * 26);
-        const ribbonH = Math.floor(38 + (wave2 * 0.5 + 0.5) * 58);
-        const useCyan = wave1 + wave2 > 0;
-        const primary = useCyan ? PALETTE.auroraCyan : PALETTE.auroraPurple;
-        const secondary = useCyan ? PALETTE.auroraPurple : PALETTE.auroraCyan;
+        const wave1 = Math.sin(x * 0.028 + this.time * 4.2);
+        const wave2 = Math.cos(x * 0.017 - this.time * 2.8);
+        const wave3 = Math.sin(x * 0.044 + this.time * 5.6);
+        const ribbonTop = Math.floor(14 + (wave1 * 0.5 + 0.5) * 28);
+        const ribbonH = Math.floor(54 + (wave2 * 0.5 + 0.5) * (skyH * 0.52));
+        const bandChoice = wave1 + wave2;
+        const primary =
+          bandChoice > 0.65
+            ? PALETTE.auroraCyan
+            : bandChoice < -0.55
+              ? PALETTE.auroraPurple
+              : PALETTE.zxYellow;
+        const secondary = bandChoice > 0 ? PALETTE.auroraPurple : PALETTE.auroraCyan;
 
-        ctx.fillStyle = rgba(primary, 0.32 + (wave2 * 0.5 + 0.5) * 0.26);
+        ctx.fillStyle = rgba(primary, 0.34 + (wave2 * 0.5 + 0.5) * 0.26);
         ctx.fillRect(x, ribbonTop, colW, ribbonH);
-        ctx.fillStyle = rgba(secondary, 0.24);
-        ctx.fillRect(x, ribbonTop + Math.floor(ribbonH * 0.45), colW, Math.floor(ribbonH * 0.55));
-        // Shimmering white-cyan pixel aurora crest
-        if (((x / colW) + Math.floor(this.time * 12)) % 3 === 0) {
-          ctx.fillStyle = rgba(PALETTE.zxWhite, 0.78);
-          ctx.fillRect(x, ribbonTop + 2, 2, 4);
+        ctx.fillStyle = rgba(secondary, 0.28 + (wave3 * 0.5 + 0.5) * 0.16);
+        ctx.fillRect(x, ribbonTop + Math.floor(ribbonH * 0.38), colW, Math.floor(ribbonH * 0.62));
+        // Shimmering white-gold/cyan pixel aurora crest
+        if (((x / colW) + Math.floor(this.time * 14)) % 3 === 0) {
+          ctx.fillStyle = rgba(wave3 > 0 ? PALETTE.zxWhite : PALETTE.zxYellowLight, 0.85);
+          ctx.fillRect(x, ribbonTop + 2, 2, 5);
         }
       }
     }
@@ -6454,12 +6686,13 @@ export class PixelRenderer {
         const speed = Math.hypot(c.vx, c.vy) || 1;
         const nx = c.vx / speed;
         const ny = c.vy / speed;
-        ctx.fillStyle = rgba(PALETTE.zxYellowLight, 0.72);
-        ctx.fillRect(Math.floor(c.x - nx * 5) - 1, Math.floor(c.y - ny * 5) - 1, 2, 2);
-        ctx.fillStyle = rgba(PALETTE.ultAmber, 0.45);
-        ctx.fillRect(Math.floor(c.x - nx * 9), Math.floor(c.y - ny * 9), 2, 2);
+        const trailSz = c.scale > 1 ? 3 : 2;
+        ctx.fillStyle = rgba(c.glint ? PALETTE.zxWhite : PALETTE.zxYellowLight, c.glint ? 0.85 : 0.72);
+        ctx.fillRect(Math.floor(c.x - nx * 5) - 1, Math.floor(c.y - ny * 5) - 1, trailSz, trailSz);
+        ctx.fillStyle = rgba(PALETTE.ultAmber, c.glint ? 0.62 : 0.45);
+        ctx.fillRect(Math.floor(c.x - nx * 9), Math.floor(c.y - ny * 9), trailSz, trailSz);
       }
-      drawSpinningCoinSprite(ctx, c.x, c.y, Math.floor(c.spinPhase) & 3, c.scale);
+      drawSpinningCoinSprite(ctx, c.x, c.y, Math.floor(c.spinPhase) & 3, c.scale, c.glint);
     }
   }
 
@@ -6566,8 +6799,8 @@ export class PixelRenderer {
   }
 
   /**
-   * 🎆 Layer 1 Full-Screen Pixel Art Stage for ALL 4 Signature Spectacle Ultimates!
-   * ZERO text drawn here — 100% pure crisp integer-grid pixel art!
+   * 🎆 Layer 1 Full-Screen Arcade Super-Art Pixel Stage for ALL 4 Signature Spectacle Ultimates!
+   * ZERO text drawn here — 100% pure crisp integer-grid pixel art spanning the ENTIRE viewport!
    */
   private drawSpectacleLayer1(
     ctx: CanvasRenderingContext2D,
@@ -6576,100 +6809,184 @@ export class PixelRenderer {
     _snapshot: HudSnapshot,
     spec: SpectacleState,
   ): void {
-    const { width, height, counterY } = layout;
+    const { width, height } = layout;
+    const isPortrait = layout.orientation === 'portrait';
     const progress = Math.max(0, Math.min(1, spec.elapsed / Math.max(0.1, spec.duration)));
-    const fadeIn = Math.min(1, spec.elapsed / 0.18);
-    const fadeOut = Math.min(1, (spec.duration - spec.elapsed) / 0.25);
+    const fadeIn = Math.min(1, spec.elapsed / 0.14);
+    const fadeOut = Math.min(1, (spec.duration - spec.elapsed) / 0.24);
     const alpha = Math.max(0, Math.min(1, Math.min(fadeIn, fadeOut)));
     const topSafeY = zones.hudBar.h;
 
     if (spec.kind === 'golden_oil_tower') {
-      // Translucent cinematic obsidian-amber veil over stage so golden tower blazes!
-      ctx.fillStyle = rgba('#0B0714', 0.48 * alpha);
+      // 1. Full-Screen Molten Golden-Orange Radiance + Warm Golden Light Wash across 100% viewport!
+      ctx.fillStyle = rgba(PALETTE.dragonAmber, 0.24 * alpha);
+      ctx.fillRect(0, 0, width, height);
+      ctx.fillStyle = rgba('#3A1502', 0.22 * alpha);
       ctx.fillRect(0, topSafeY, width, height - topSafeY);
+      // Horizontal molten glow bands (warm sunrise bottom -> sunlit gold top)
+      ctx.fillStyle = rgba(PALETTE.dragonGold, 0.16 * alpha);
+      ctx.fillRect(0, Math.floor(height * 0.55), width, Math.ceil(height * 0.45));
+      ctx.fillStyle = rgba(PALETTE.zxYellowLight, 0.12 * alpha);
+      ctx.fillRect(0, topSafeY, width, Math.floor((height - topSafeY) * 0.35));
 
-      // 1. All 3 oil vats erupt blazing vertical Golden Oil Geyser Columns straight to the top!
+      // 2. Full-Screen-Height Center Golden Holy Light Pillar beaming down from sky (y=0..height)!
+      const towerCx = Math.floor(width * 0.5);
+      const pillarPulse = 0.85 + 0.15 * Math.sin(this.time * 16);
+      const pillarOuterW = Math.floor((isPortrait ? 132 : 172) * pillarPulse);
+      const pillarMidW = Math.floor(pillarOuterW * 0.62);
+      const pillarCoreW = Math.floor(pillarOuterW * 0.26);
+      ctx.fillStyle = rgba(PALETTE.dragonAmber, 0.28 * alpha);
+      ctx.fillRect(towerCx - Math.floor(pillarOuterW / 2), 0, pillarOuterW, height);
+      ctx.fillStyle = rgba(PALETTE.ultGold, 0.34 * alpha);
+      ctx.fillRect(towerCx - Math.floor(pillarMidW / 2), 0, pillarMidW, height);
+      ctx.fillStyle = rgba(PALETTE.supernovaWhite, 0.42 * alpha);
+      ctx.fillRect(towerCx - Math.floor(pillarCoreW / 2), 0, pillarCoreW, height);
+
+      // 3. Three Giant Spiralling Golden Dragon Oil Columns erupting from fryers THROUGH the TOP edge!
+      const riseFrac = Math.min(1, progress * 3.8);
       for (let i = 0; i < layout.fryerRects.length; i++) {
         const fRect = layout.fryerRects[i];
         const gx = Math.floor(fRect.x + fRect.w * 0.5);
-        const colW = Math.max(14, Math.floor(fRect.w * 0.42));
-        const geyserH = Math.floor((fRect.y + 16 - topSafeY) * Math.min(1, progress * 3.2));
-        const gTop = Math.max(topSafeY, fRect.y + 16 - geyserH);
+        const colW = Math.max(18, Math.floor(fRect.w * 0.52));
+        const geyserBottom = fRect.y + fRect.h * 0.5;
+        const geyserH = Math.floor(geyserBottom * riseFrac);
+        const gTop = Math.max(0, Math.floor(geyserBottom - geyserH));
 
-        // Outer amber geyser aura
-        ctx.fillStyle = rgba(PALETTE.frenzyOrange, 0.42 * alpha);
-        ctx.fillRect(gx - Math.floor(colW * 0.65), gTop, Math.floor(colW * 1.3), geyserH);
+        // Outer molten orange dragon-oil aura
+        ctx.fillStyle = rgba(PALETTE.dragonAmber, 0.46 * alpha);
+        ctx.fillRect(gx - Math.floor(colW * 0.82), gTop, Math.floor(colW * 1.64), geyserH);
         // Inner molten gold column
-        ctx.fillStyle = rgba(PALETTE.oilBright, 0.72 * alpha);
-        ctx.fillRect(gx - Math.floor(colW * 0.5), gTop, colW, geyserH);
-        // Blazing white-gold core stream
-        ctx.fillStyle = rgba(PALETTE.oilHighlight, 0.85 * alpha);
-        ctx.fillRect(gx - Math.floor(colW * 0.22), gTop, Math.max(4, Math.floor(colW * 0.44)), geyserH);
+        ctx.fillStyle = rgba(PALETTE.oilBright, 0.78 * alpha);
+        ctx.fillRect(gx - Math.floor(colW * 0.52), gTop, colW, geyserH);
+        // White-hot blazing core stream
+        ctx.fillStyle = rgba(PALETTE.oilHighlight, 0.9 * alpha);
+        ctx.fillRect(
+          gx - Math.floor(colW * 0.22),
+          gTop,
+          Math.max(4, Math.floor(colW * 0.44)),
+          geyserH,
+        );
 
-        // Rapidly rising sizzling pixel oil bubbles inside every column!
-        for (let b = 0; b < 10; b++) {
+        // Twisting Golden-Crimson Dragon-Scale Energy Spirals wrapping each column!
+        const spiralSteps = 22;
+        for (let s = 0; s < spiralSteps; s++) {
+          const frac = s / Math.max(1, spiralSteps - 1);
+          const sy = Math.floor(geyserBottom - frac * geyserH);
+          if (sy < gTop) continue;
+          const ang = frac * Math.PI * 6 - this.time * 12 + i * 2.1;
+          const ox = Math.round(Math.cos(ang) * (colW * 0.68));
+          const isFront = Math.sin(ang) >= 0;
+          ctx.fillStyle = isFront
+            ? s % 2 === 0
+              ? PALETTE.dragonCrimson
+              : PALETTE.zxYellowLight
+            : rgba(PALETTE.frenzyOrange, 0.75 * alpha);
+          ctx.fillRect(gx + ox - 3, sy - 2, 6, 4);
+          if (isFront) {
+            ctx.fillStyle = PALETTE.zxWhite;
+            ctx.fillRect(gx + ox - 1, sy - 1, 2, 2);
+          }
+        }
+
+        // Dense rapidly rising boiling oil bubbles inside every column!
+        for (let b = 0; b < 14; b++) {
           const by =
-            fRect.y +
-            10 -
-            Math.floor(((this.time * 170 + b * 29 + i * 19) % Math.max(20, geyserH)));
+            Math.floor(geyserBottom) -
+            Math.floor((this.time * 210 + b * 27 + i * 23) % Math.max(24, geyserH));
           if (by < gTop) continue;
-          const bx = gx + Math.round(Math.sin(this.time * 12 + b + i) * (colW * 0.35));
-          ctx.fillStyle = b % 2 === 0 ? PALETTE.zxWhite : PALETTE.zxYellow;
-          ctx.fillRect(bx, by, b % 3 === 0 ? 4 : 3, b % 3 === 0 ? 4 : 3);
+          const bx = gx + Math.round(Math.sin(this.time * 14 + b + i) * (colW * 0.42));
+          ctx.fillStyle = b % 3 === 0 ? PALETTE.zxWhite : PALETTE.zxYellow;
+          const bSz = b % 3 === 0 ? 4 : 3;
+          ctx.fillRect(bx, by, bSz, bSz);
         }
       }
 
-      // 2. Center Spiraling Golden Crispy Cutlet Skyscraper (`1..spec.step+1` huge glowing pixel cutlets!)
-      const towerCx = Math.floor(width * 0.5);
-      const towerBaseY = layout.orientation === 'portrait' ? height * 0.66 : height * 0.78;
-      const layerCount = Math.max(1, Math.min(10, (spec.step || 0) + 1));
-      const layerSpacing = layout.orientation === 'portrait' ? 20 : 16;
+      // 4. Colossal Golden Crispy Cutlet Skyscraper with Glowing Golden Halo Rings around each slab!
+      const towerBaseY = isPortrait ? height * 0.72 : height * 0.84;
+      const layerCount = Math.max(2, Math.min(10, (spec.step || 0) + 2));
+      const layerSpacing = isPortrait ? 22 : 17;
 
       for (let l = 0; l < layerCount; l++) {
         const ly = Math.floor(towerBaseY - l * layerSpacing);
-        if (ly < topSafeY + 26) break;
-        const swayX = Math.round(Math.sin(l * 0.85 + this.time * 5.2) * (6 + l * 0.4));
-        const slabW = Math.max(46, (layout.orientation === 'portrait' ? 96 : 108) - l * 4);
-        const slabH = layout.orientation === 'portrait' ? 18 : 15;
-        drawGoldenCutletTowerTile(ctx, towerCx + swayX, ly, slabW, slabH, l, this.time);
+        if (ly < topSafeY + 24) break;
+        const swayX = Math.round(Math.sin(l * 0.8 + this.time * 5.6) * (6 + l * 0.45));
+        const slabCx = towerCx + swayX;
+        const slabW = Math.max(52, (isPortrait ? 104 : 118) - l * 4);
+        const slabH = isPortrait ? 19 : 16;
+
+        // Glowing golden halo ring encircling each crispy cutlet slab!
+        const haloW = slabW + 22 + Math.round(Math.sin(this.time * 12 + l) * 4);
+        const haloH = slabH + 8;
+        ctx.fillStyle = rgba(PALETTE.zxYellowLight, 0.28 * alpha);
+        ctx.fillRect(slabCx - Math.floor(haloW / 2), ly - Math.floor(haloH / 2), haloW, 2);
+        ctx.fillRect(slabCx - Math.floor(haloW / 2), ly + Math.floor(haloH / 2) - 2, haloW, 2);
+        ctx.fillStyle = rgba(PALETTE.zxWhite, 0.72 * alpha);
+        ctx.fillRect(slabCx - Math.floor(haloW / 2) - 2, ly - 1, 4, 2);
+        ctx.fillRect(slabCx + Math.floor(haloW / 2) - 2, ly - 1, 4, 2);
+
+        drawGoldenCutletTowerTile(ctx, slabCx, ly, slabW, slabH, l, this.time);
       }
 
-      // 3. Coiling Golden Dragon Spark Ribbons spiraling up around the skyscraper!
-      const towerTopY = Math.max(topSafeY + 34, Math.floor(towerBaseY - (layerCount - 1) * layerSpacing));
+      // 5. Coiling Golden-Crimson Dragon Energy Strands spiraling up around the skyscraper!
+      const towerTopY = Math.max(
+        topSafeY + 28,
+        Math.floor(towerBaseY - (layerCount - 1) * layerSpacing),
+      );
       for (let strand = 0; strand < 2; strand++) {
-        for (let p = 0; p < 22; p++) {
-          const t = p / 21;
-          const py = Math.floor(towerBaseY - t * Math.max(40, towerBaseY - towerTopY + 18));
-          const ang = t * Math.PI * 5 - this.time * 9 + strand * Math.PI;
-          const px = Math.floor(towerCx + Math.cos(ang) * (44 - t * 14));
-          const isHead = p === 21;
+        for (let p = 0; p < 26; p++) {
+          const t = p / 25;
+          const py = Math.floor(towerBaseY - t * Math.max(56, towerBaseY - towerTopY + 28));
+          const ang = t * Math.PI * 5.5 - this.time * 11 + strand * Math.PI;
+          const px = Math.floor(towerCx + Math.cos(ang) * (54 - t * 16));
+          const isHead = p === 25;
           ctx.fillStyle = isHead
             ? PALETTE.zxWhite
             : p % 3 === 0
               ? PALETTE.zxYellowLight
               : strand === 0
-                ? PALETTE.ultGold
-                : PALETTE.frenzyOrange;
-          const sz = isHead ? 7 : p > 17 ? 5 : 3;
+                ? PALETTE.dragonGold
+                : PALETTE.dragonCrimson;
+          const sz = isHead ? 9 : p > 20 ? 6 : 4;
           ctx.fillRect(px - Math.floor(sz / 2), py - Math.floor(sz / 2), sz, sz);
         }
       }
 
-      // 4. Climax Summit Golden Starburst Shockwave!
+      // 6. Full-Screen Rising Glowing Embers & Sparks covering 100% of the viewport!
+      for (let e = 0; e < 48; e++) {
+        const ex = Math.floor(
+          ((e * 67 + Math.sin(this.time * 3.8 + e * 1.3) * 18) % width + width) % width,
+        );
+        const ey = Math.floor(
+          height - ((this.time * (95 + (e % 5) * 32) + e * 41) % (height + 16)),
+        );
+        const isSpark = e % 3 === 0;
+        ctx.fillStyle =
+          e % 4 === 0
+            ? PALETTE.zxWhite
+            : e % 3 === 0
+              ? PALETTE.zxYellowLight
+              : e % 2 === 0
+                ? PALETTE.dragonGold
+                : PALETTE.dragonCrimson;
+        if (isSpark) {
+          ctx.fillRect(ex - 2, ey, 5, 1);
+          ctx.fillRect(ex, ey - 2, 1, 5);
+        } else {
+          ctx.fillRect(ex, ey, e % 5 === 0 ? 3 : 2, e % 5 === 0 ? 3 : 2);
+        }
+      }
+
+      // 7. Climax Summit Supernova Starburst Explosion!
       if (spec.climaxFired) {
-        const climaxT = Math.min(1, Math.max(0, (progress - 0.72) / 0.28));
-        const radius = Math.floor(24 + climaxT * (width * 0.55));
-        ctx.strokeStyle = rgba(PALETTE.zxYellowLight, (1 - climaxT * 0.65) * alpha);
-        ctx.lineWidth = 4;
-        ctx.strokeRect(towerCx - radius, towerTopY - Math.floor(radius * 0.6), radius * 2, Math.floor(radius * 1.2));
-        // Radiating golden pixel sunbeams from summit!
-        for (let ray = 0; ray < 12; ray++) {
-          const ang = (Math.PI * 2 * ray) / 12 + this.time * 1.6;
+        const climaxT = Math.min(1, Math.max(0, (progress - 0.74) / 0.26));
+        const radius = Math.floor(28 + climaxT * Math.max(width, height) * 0.72);
+        for (let ray = 0; ray < 16; ray++) {
+          const ang = (Math.PI * 2 * ray) / 16 + this.time * 2.2;
           for (let d = 10; d < radius; d += 12) {
             const rx = Math.floor(towerCx + Math.cos(ang) * d);
-            const ry = Math.floor(towerTopY + Math.sin(ang) * d * 0.75);
+            const ry = Math.floor(towerTopY + Math.sin(ang) * d * 0.8);
             ctx.fillStyle = ray % 2 === 0 ? PALETTE.zxWhite : PALETTE.ultGold;
-            ctx.fillRect(rx - 2, ry - 2, 4, 4);
+            ctx.fillRect(rx - 2, ry - 2, 5, 5);
           }
         }
       }
@@ -6677,127 +6994,269 @@ export class PixelRenderer {
     }
 
     if (spec.kind === 'chili_street_takeover') {
-      // Leave upper skyline clear so the player watches the buildings & neon signs dye chili-red!
-      // Lower translucent crimson-violet tint over counter
-      ctx.fillStyle = rgba('#290512', 0.36 * alpha);
-      ctx.fillRect(0, counterY - 12, width, height - counterY + 12);
+      // 1. Massive Surging Violet-Crimson Pixel Hellfire Waves rising from VERY BOTTOM EDGE across entire screen!
+      const waveReach = Math.min(1.05, 0.34 + progress * 0.82);
+      const waveLayers: ReadonlyArray<{
+        heightFrac: number;
+        amp: number;
+        freq: number;
+        speed: number;
+        color: string;
+        crestColor: string;
+        layerAlpha: number;
+      }> = [
+        {
+          heightFrac: 0.78 * waveReach,
+          amp: 14,
+          freq: 0.024,
+          speed: 7.5,
+          color: PALETTE.hellfireViolet,
+          crestColor: PALETTE.chiliMagenta,
+          layerAlpha: 0.42,
+        },
+        {
+          heightFrac: 0.56 * waveReach,
+          amp: 12,
+          freq: 0.035,
+          speed: -9.2,
+          color: PALETTE.chiliMagenta,
+          crestColor: PALETTE.chiliCrimson,
+          layerAlpha: 0.46,
+        },
+        {
+          heightFrac: 0.35 * waveReach,
+          amp: 10,
+          freq: 0.048,
+          speed: 11.4,
+          color: PALETTE.hellfireCrimson,
+          crestColor: PALETTE.zxYellow,
+          layerAlpha: 0.54,
+        },
+      ];
 
-      // 1. Massive billowing violet-crimson pixel chili mist clouds sweeping from seasoning counter across the alley!
-      const originX = zones.platingZone.x + zones.platingZone.w * 0.5;
-      const originY = zones.platingZone.y + zones.platingZone.h * 0.5;
-      const cloudCount = 24;
-      for (let c = 0; c < cloudCount; c++) {
-        const ang = (c / cloudCount) * Math.PI * 2 + Math.sin(this.time * 2 + c) * 0.15;
-        const spread = (0.15 + ((progress * 1.35 + (c % 5) * 0.16) % 1.0)) * Math.max(width, height) * 0.55;
-        const cx = Math.floor(originX + Math.cos(ang) * spread);
-        const cy = Math.floor(originY + Math.sin(ang) * spread * 0.65 - progress * 55);
-        const sz = 16 + (c % 4) * 8;
-        ctx.fillStyle = rgba(
-          c % 3 === 0 ? PALETTE.chiliCrimson : c % 3 === 1 ? PALETTE.chiliMagenta : PALETTE.auroraPurple,
-          0.34 * alpha,
-        );
-        ctx.fillRect(cx - Math.floor(sz / 2), cy - Math.floor(sz / 2), sz, Math.floor(sz * 0.75));
-        ctx.fillStyle = rgba(PALETTE.zxYellow, 0.25 * alpha);
-        ctx.fillRect(cx - 2, cy - 2, 4, 3);
-      }
-
-      // 2. Neon magenta lightning arcs connecting ALL 3 customer slots!
-      for (let s = 0; s < layout.customerSlots.length - 1; s++) {
-        const a = layout.customerSlots[s];
-        const b = layout.customerSlots[s + 1];
-        const ax = a.x + a.w * 0.5;
-        const ay = a.y + 18;
-        const bx = b.x + b.w * 0.5;
-        const by = b.y + 18;
-        const steps = 12;
-        for (let k = 0; k < steps; k++) {
-          const t = k / steps;
-          const px = Math.floor(ax + (bx - ax) * t);
-          const py = Math.floor(ay + (by - ay) * t + Math.sin(t * Math.PI * 4 + this.time * 22 + s) * 8);
-          ctx.fillStyle = k % 2 === 0 ? PALETTE.neonPink : PALETTE.auroraPurple;
-          ctx.fillRect(px - 2, py - 2, 6, 4);
-          ctx.fillStyle = PALETTE.zxWhite;
-          ctx.fillRect(px, py - 1, 3, 2);
+      const stripW = 8;
+      for (let wIdx = 0; wIdx < waveLayers.length; wIdx++) {
+        const wl = waveLayers[wIdx];
+        const baseTop = Math.floor(height - height * wl.heightFrac);
+        for (let x = 0; x < width; x += stripW) {
+          const offset = Math.round(
+            Math.sin(x * wl.freq + this.time * wl.speed + wIdx * 1.7) * wl.amp +
+              Math.cos(x * wl.freq * 1.9 - this.time * wl.speed * 0.6) * (wl.amp * 0.45),
+          );
+          const wy = Math.max(topSafeY, baseTop + offset);
+          ctx.fillStyle = rgba(wl.color, wl.layerAlpha * alpha);
+          ctx.fillRect(x, wy, stripW, height - wy);
+          // Roaring fiery foam crest
+          ctx.fillStyle = rgba(wl.crestColor, 0.78 * alpha);
+          ctx.fillRect(x, wy, stripW, 3);
+          if (((x / stripW + Math.floor(this.time * 16)) & 3) === 0) {
+            ctx.fillStyle = rgba(PALETTE.zxWhite, 0.85 * alpha);
+            ctx.fillRect(x + 2, wy - 2, 3, 3);
+          }
         }
       }
 
-      // 3. Raining crispy spicy pixel nuggets tumbling across the whole screen!
-      const nuggetCount = 20;
-      for (let n = 0; n < nuggetCount; n++) {
-        const nx = Math.floor(((n * 73 + this.time * (55 + (n % 3) * 18)) % (width + 24)) - 12);
-        const ny = Math.floor(
-          topSafeY + ((n * 47 + this.time * (120 + (n % 4) * 28)) % Math.max(80, height - topSafeY)),
+      // 2. Jagged Glowing Scarlet-Magenta Pixel Lightning Cracks splitting across the FULL viewport!
+      const boltCount = 7;
+      const boltTick = Math.floor(this.time * 14);
+      for (let b = 0; b < boltCount; b++) {
+        const startX = Math.floor(((b + 0.5) / boltCount) * width + Math.sin(boltTick + b * 3) * 18);
+        let curX = startX;
+        let curY = topSafeY;
+        const segments = 10;
+        const segH = Math.ceil((height - topSafeY) / segments);
+        const boltVisible = ((boltTick + b) % 3) !== 0 || spec.climaxFired;
+        if (!boltVisible) continue;
+
+        for (let s = 0; s < segments; s++) {
+          const jitter = (((boltTick * 17 + b * 31 + s * 13) % 29) - 14) * (isPortrait ? 1.1 : 1.5);
+          const nextX = Math.max(6, Math.min(width - 6, Math.floor(curX + jitter)));
+          const nextY = Math.min(height, curY + segH);
+          const steps = 6;
+          for (let k = 0; k < steps; k++) {
+            const t = k / steps;
+            const px = Math.floor(curX + (nextX - curX) * t);
+            const py = Math.floor(curY + (nextY - curY) * t);
+            ctx.fillStyle = rgba(PALETTE.chiliMagenta, 0.45 * alpha);
+            ctx.fillRect(px - 3, py - 2, 7, 5);
+            ctx.fillStyle = rgba(PALETTE.chiliCrimson, 0.9 * alpha);
+            ctx.fillRect(px - 2, py - 1, 5, 3);
+            ctx.fillStyle = rgba(PALETTE.zxWhite, 0.95 * alpha);
+            ctx.fillRect(px, py, 2, 2);
+          }
+          curX = nextX;
+          curY = nextY;
+        }
+      }
+
+      // 3. Dense Diagonal Torrent of Falling Pixel Chili Peppers (`drawPixelChiliSprite`) across 100% viewport!
+      const chiliCount = 28;
+      for (let c = 0; c < chiliCount; c++) {
+        const speedX = 72 + (c % 4) * 24;
+        const speedY = 148 + (c % 5) * 32;
+        const cx = Math.floor(((c * 59 + this.time * speedX) % (width + 32)) - 16);
+        const cy = Math.floor(
+          topSafeY - 8 + ((c * 43 + this.time * speedY) % (height - topSafeY + 24)),
         );
-        // Fiery spice trail behind falling nugget
-        ctx.fillStyle = rgba(PALETTE.chiliCrimson, 0.65 * alpha);
-        ctx.fillRect(nx - 4, ny - 6, 3, 5);
-        drawFoodSprite(ctx, 'nuggets', nx, ny, {
-          quality: 'perfect',
-          seasoning: 'devil_chili',
-          scale: 1,
-          sparkleTime: this.time,
-        });
+        drawPixelChiliSprite(ctx, cx, cy, c % 4 === 0 ? 2 : 1, c % 2 === 0, this.time + c * 0.2);
+      }
+
+      // 4. Blazing Crispy Nuggets Trailing Bright Crimson-Orange Comet Flame Tails streaking across whole screen!
+      const cometCount = 16;
+      for (let n = 0; n < cometCount; n++) {
+        const fromLeft = n % 2 === 0;
+        const loopT = (this.time * (0.95 + (n % 4) * 0.22) + n * 0.27) % 1.2;
+        const startX = fromLeft ? -18 : width + 18;
+        const endX = fromLeft ? width + 24 : -24;
+        const startY = height - 10 - (n % 5) * Math.floor(height * 0.14);
+        const endY = topSafeY + 18 + ((n * 37) % Math.max(60, Math.floor(height * 0.55)));
+        const nx = startX + (endX - startX) * loopT;
+        const ny = startY + (endY - startY) * loopT - Math.sin(loopT * Math.PI) * 38;
+        const vx = endX - startX;
+        const vy = endY - startY;
+        drawCometNuggetSprite(ctx, nx, ny, vx, vy, this.time + n * 0.17);
+
+        // Periodic fiery starburst detonation ring along trajectory!
+        if (loopT > 0.72 && loopT < 0.96) {
+          const ringT = (loopT - 0.72) / 0.24;
+          const rr = Math.floor(8 + ringT * 28);
+          ctx.strokeStyle = rgba(n % 2 === 0 ? PALETTE.zxYellow : PALETTE.chiliCrimson, (1 - ringT) * 0.9 * alpha);
+          ctx.lineWidth = 2;
+          ctx.strokeRect(Math.floor(nx) - rr, Math.floor(ny) - rr, rr * 2, rr * 2);
+        }
       }
 
       if (spec.climaxFired) {
-        const flashPulse = Math.floor(this.time * 18) % 2 === 0;
-        ctx.fillStyle = rgba(flashPulse ? PALETTE.chiliCrimson : PALETTE.auroraPurple, 0.16 * alpha);
-        ctx.fillRect(0, topSafeY, width, height - topSafeY);
+        const flashPulse = Math.floor(this.time * 20) % 2 === 0;
+        ctx.fillStyle = rgba(flashPulse ? PALETTE.chiliCrimson : PALETTE.auroraPurple, 0.22 * alpha);
+        ctx.fillRect(0, 0, width, height);
       }
       return;
     }
 
     if (spec.kind === 'hundred_pigeon_raid') {
-      // Subtle heroic midnight-gold cinematic stage wash
-      ctx.fillStyle = rgba('#090C24', 0.38 * alpha);
-      ctx.fillRect(0, topSafeY, width, height - topSafeY);
+      // 1. Dynamic High-Contrast Midnight-Gold Hero Backdrop Wash
+      ctx.fillStyle = rgba('#0B102E', 0.34 * alpha);
+      ctx.fillRect(0, 0, width, height);
 
-      // 1. Swirling white & gold pixel feathers across the entire alley!
-      for (let f = 0; f < 34; f++) {
-        const fx = Math.floor(((f * 53 + this.time * 95 + Math.sin(this.time * 4 + f) * 18) % (width + 20)) - 10);
-        const fy = Math.floor(topSafeY + ((f * 37 + this.time * 62) % Math.max(60, height - topSafeY - 12)));
-        ctx.fillStyle = f % 3 === 0 ? PALETTE.ultGold : PALETTE.zxWhite;
-        ctx.fillRect(fx, fy, 4, 1);
-        ctx.fillRect(fx + 1, fy + 1, 3, 1);
-      }
-
-      // 2. Crimson-gold impact flashes & expanding crit pixel rings over ALL 3 customer slots!
-      for (let s = 0; s < layout.customerSlots.length; s++) {
-        const slot = layout.customerSlots[s];
-        const scx = Math.floor(slot.x + slot.w * 0.5);
-        const scy = Math.floor(slot.y + slot.h * 0.45);
-        const impactPhase = (this.time * 4.5 + s * 0.33) % 1;
-        const r = Math.floor(10 + impactPhase * 34);
-        ctx.strokeStyle = rgba(s % 2 === 0 ? PALETTE.ultGold : PALETTE.zxRedLight, (1 - impactPhase) * 0.88 * alpha);
-        ctx.lineWidth = 2;
-        ctx.strokeRect(scx - r, scy - Math.floor(r * 0.7), r * 2, Math.floor(r * 1.4));
-        if (impactPhase < 0.25) {
-          ctx.fillStyle = rgba(PALETTE.zxYellowLight, 0.35 * alpha);
-          ctx.fillRect(scx - 14, scy - 10, 28, 20);
+      // 2. Full-Screen High-Velocity Diagonal Anime/Arcade Speed-Lines (white + gold + cyan!)
+      const lineCount = 38;
+      for (let l = 0; l < lineCount; l++) {
+        const speed = 380 + (l % 5) * 110;
+        const offset = (this.time * speed + l * 89) % (width + height + 120);
+        const lx = Math.floor(width + 40 - offset);
+        const ly = Math.floor(((l * 47) % (height + 80)) - 40);
+        const len = 36 + (l % 4) * 26;
+        const col =
+          l % 3 === 0 ? PALETTE.zxWhite : l % 3 === 1 ? PALETTE.ultGold : PALETTE.sonicCyan;
+        const steps = 6;
+        for (let k = 0; k < steps; k++) {
+          const sx = lx + k * Math.floor(len / steps);
+          const sy = ly + k * Math.floor((len * 0.32) / steps);
+          ctx.fillStyle = rgba(col, (l % 2 === 0 ? 0.65 : 0.42) * alpha);
+          ctx.fillRect(sx, sy, Math.ceil(len / steps) + 1, l % 4 === 0 ? 2 : 1);
         }
       }
 
-      // 3. 30 Animated Diving Pixel Pigeons streaking across the screen in sweeping diagonal V-formations!
+      // 3. Razor-Sharp Glowing Golden Diagonal Slash Lines (`斩击线`) slicing across entire screen!
+      const slashCount = 10;
+      for (let sl = 0; sl < slashCount; sl++) {
+        const cycle = (this.time * 2.4 + sl * 0.31) % 1.0;
+        if (cycle > 0.55) continue;
+        const slAlpha = Math.sin((cycle / 0.55) * Math.PI) * alpha;
+        const dirDown = sl % 2 === 0;
+        const anchorX = Math.floor(((sl * 97 + 45) % Math.max(80, width - 40)) + 20);
+        const anchorY = Math.floor(topSafeY + 24 + ((sl * 61) % Math.max(60, height - topSafeY - 48)));
+        const spanX = isPortrait ? 130 : 210;
+        const spanY = isPortrait ? 95 : 105;
+        const x1 = anchorX - Math.floor(spanX * 0.5);
+        const y1 = dirDown ? anchorY - Math.floor(spanY * 0.5) : anchorY + Math.floor(spanY * 0.5);
+        const x2 = anchorX + Math.floor(spanX * 0.5);
+        const y2 = dirDown ? anchorY + Math.floor(spanY * 0.5) : anchorY - Math.floor(spanY * 0.5);
+        drawGoldenSlashLine(
+          ctx,
+          x1,
+          y1,
+          x2,
+          y2,
+          sl % 3 === 0 ? 5 : 4,
+          sl % 3 === 0 ? PALETTE.sonicCyan : PALETTE.slashGold,
+          slAlpha,
+        );
+      }
+
+      // 4. Giant Luminous Golden Crown Pigeon King Hero Close-Up (scaled 3.2x!) with Radiant Wing-Aura & Lens-Flare!
+      const kingT = Math.max(-0.08, Math.min(1.12, progress * 1.18 - 0.06));
+      const kingX = Math.floor(-28 + kingT * (width + 64));
+      const kingY = Math.floor(
+        topSafeY + (isPortrait ? height * 0.24 : height * 0.36) + Math.sin(this.time * 6.5) * 14,
+      );
+      const auraPulse = 1 + 0.14 * Math.sin(this.time * 16);
+
+      // Sweeping golden jetstream banner behind the Pigeon King
+      ctx.fillStyle = rgba(PALETTE.ultGold, 0.26 * alpha);
+      ctx.fillRect(Math.max(0, kingX - 160), kingY - 24, 160, 48);
+      ctx.fillStyle = rgba(PALETTE.zxYellowLight, 0.38 * alpha);
+      ctx.fillRect(Math.max(0, kingX - 120), kingY - 12, 120, 24);
+
+      // Radiant golden wing-aura halo behind the 3.2x King
+      const auraR = Math.floor(42 * auraPulse);
+      ctx.fillStyle = rgba(PALETTE.ultGold, 0.32 * alpha);
+      ctx.fillRect(kingX - auraR, kingY - Math.floor(auraR * 0.72), auraR * 2, Math.floor(auraR * 1.44));
+      ctx.fillStyle = rgba(PALETTE.zxWhite, 0.44 * alpha);
+      ctx.fillRect(kingX - Math.floor(auraR * 0.65), kingY - Math.floor(auraR * 0.45), Math.floor(auraR * 1.3), Math.floor(auraR * 0.9));
+
+      ctx.save();
+      ctx.imageSmoothingEnabled = false;
+      ctx.translate(kingX, kingY);
+      ctx.scale(3.2, 3.2);
+      drawDivingPigeonSprite(ctx, 0, 0, this.time, true, 'cutlet', 1, true);
+      ctx.restore();
+
+      // Dazzling 4-point Golden-White Lens-Flare Glint on King's Golden Crown!
+      const crownX = kingX + 12;
+      const crownY = kingY - 22;
+      const flareLen = Math.floor(26 * auraPulse);
+      ctx.fillStyle = rgba(PALETTE.zxYellowLight, 0.85 * alpha);
+      ctx.fillRect(crownX - flareLen, crownY - 1, flareLen * 2 + 1, 3);
+      ctx.fillRect(crownX - 1, crownY - flareLen, 3, flareLen * 2 + 1);
+      ctx.fillStyle = rgba(PALETTE.zxWhite, alpha);
+      ctx.fillRect(crownX - Math.floor(flareLen * 0.65), crownY, Math.floor(flareLen * 1.3), 1);
+      ctx.fillRect(crownX, crownY - Math.floor(flareLen * 0.65), 1, Math.floor(flareLen * 1.3));
+      ctx.fillRect(crownX - 3, crownY - 3, 7, 7);
+
+      // 5. 36 Sonic Pixel Worker Pigeons with 3-Step Translucent White/Cyan Afterimage Trails diving from ALL edges!
       const carryItems: ReadonlyArray<'cutlet' | 'sausage' | 'coin'> = ['sausage', 'cutlet', 'coin'];
-      for (let p = 0; p < 30; p++) {
-        const waveGroup = p % 3;
-        const idxInWave = Math.floor(p / 3); // 0..9 in V-formation
-        const vRank = idxInWave - 4.5;
-        const dirRight = waveGroup % 2 === 0;
-        const loopT = ((progress * 1.9 + waveGroup * 0.33 + idxInWave * 0.04) % 1.25) - 0.12;
+      const pigeonCount = 36;
+      for (let p = 0; p < pigeonCount; p++) {
+        const lane = p % 4;
+        const idxInLane = Math.floor(p / 4);
+        const dirRight = lane % 2 === 0;
+        const fromTop = lane >= 2;
+        const loopT = ((progress * 2.15 + lane * 0.24 + idxInLane * 0.095) % 1.32) - 0.14;
+        const dxSign = dirRight ? 1 : -1;
         const px = dirRight
-          ? -30 + loopT * (width + 80) - Math.abs(vRank) * 14
-          : width + 30 - loopT * (width + 80) + Math.abs(vRank) * 14;
-        const py =
-          topSafeY +
-          24 +
-          loopT * (height - topSafeY - 70) * 0.58 +
-          vRank * (layout.orientation === 'portrait' ? 22 : 16);
+          ? -32 + loopT * (width + 88)
+          : width + 32 - loopT * (width + 88);
+        const baseY = fromTop
+          ? topSafeY + 14 + idxInLane * ((height - topSafeY) / 9)
+          : height - 18 - idxInLane * ((height - topSafeY) / 9);
+        const py = baseY + (fromTop ? 1 : -1) * loopT * (isPortrait ? 130 : 72);
+
+        // 3-step translucent white/cyan pixel afterimage trails behind each sonic pigeon!
+        for (let g = 3; g >= 1; g--) {
+          const gx = Math.floor(px - dxSign * g * 10);
+          const gy = Math.floor(py - (fromTop ? 1 : -1) * g * 4);
+          ctx.fillStyle = rgba(g === 1 ? PALETTE.zxWhite : PALETTE.sonicCyan, (0.48 - g * 0.12) * alpha);
+          ctx.fillRect(gx - 7, gy - 3, 14, 6);
+          ctx.fillRect(gx - 4, gy - 6, 8, 3);
+        }
+
         drawDivingPigeonSprite(
           ctx,
           px,
           py,
-          this.time + p * 0.13,
+          this.time + p * 0.11,
           false,
           carryItems[p % 3],
           1,
@@ -6805,73 +7264,122 @@ export class PixelRenderer {
         );
       }
 
-      // 4. Giant Shining Golden Crown Pigeon King leading the raid!
-      const kingT = Math.max(-0.08, Math.min(1.12, progress * 1.15 - 0.05));
-      const kingX = Math.floor(-24 + kingT * (width + 52));
-      const kingY = Math.floor(topSafeY + (layout.orientation === 'portrait' ? 110 : 78) + Math.sin(this.time * 6) * 12);
-      // Giant golden sunbeam trail behind the King
-      ctx.fillStyle = rgba(PALETTE.ultGold, 0.28 * alpha);
-      ctx.fillRect(Math.max(0, kingX - 96), kingY - 14, 96, 28);
-      drawDivingPigeonSprite(
-        ctx,
-        kingX,
-        kingY,
-        this.time,
-        true,
-        'cutlet',
-        layout.orientation === 'portrait' ? 2 : 3,
-        true,
-      );
+      // 6. Dense Swirling Pixel White-Feather Blizzard (`drawFeatherSprite`, 56 feathers across 100% screen!)
+      for (let f = 0; f < 56; f++) {
+        const fx = Math.floor(
+          ((f * 53 + this.time * (120 + (f % 4) * 28) + Math.sin(this.time * 4.5 + f) * 22) %
+            (width + 24)) -
+            12,
+        );
+        const fy = Math.floor(
+          topSafeY + ((f * 37 + this.time * (74 + (f % 3) * 22)) % Math.max(60, height - topSafeY)),
+        );
+        drawFeatherSprite(ctx, fx, fy, this.time * 7 + f, f % 4 === 0, f % 7 === 0 ? 2 : 1);
+      }
       return;
     }
 
     // 4. `aurora_chip_nuke` — 🌌《冰火极光 · 芯片核爆》
-    // Deep cosmic veil over middle/lower stage (upper night sky keeps rippling aurora curtains visible!)
-    ctx.fillStyle = rgba('#0B0520', 0.54 * alpha);
-    ctx.fillRect(0, topSafeY + 42, width, height - topSafeY - 42);
+    // 1. Full-Screen Luminous Violet (#C25BFF) + Cyan (#38E2F2) + Gold (#FFE41E) Tri-Color Aurora Starfield Galaxy!
+    ctx.fillStyle = rgba(PALETTE.galaxyDeep, 0.72 * alpha);
+    ctx.fillRect(0, topSafeY, width, height - topSafeY);
 
-    // Floating cosmic aurora stardust particles across the whole screen
-    for (let s = 0; s < 26; s++) {
-      const sx = Math.floor((s * 41 + Math.sin(this.time * 2.5 + s) * 16 + width) % width);
-      const sy = Math.floor(topSafeY + 12 + ((s * 29 + this.time * 24) % Math.max(60, height - topSafeY - 20)));
-      const bright = (Math.floor(this.time * 12) + s) % 2 === 0;
-      ctx.fillStyle = bright ? PALETTE.zxWhite : s % 2 === 0 ? PALETTE.auroraCyan : PALETTE.auroraPurple;
-      ctx.fillRect(sx, sy, s % 3 === 0 ? 3 : 2, s % 3 === 0 ? 3 : 2);
+    // Sweeping full-height flowing tri-color aurora ribbons across ENTIRE viewport!
+    const colW = 6;
+    for (let x = 0; x < width; x += colW) {
+      const w1 = Math.sin(x * 0.022 + this.time * 3.6);
+      const w2 = Math.cos(x * 0.015 - this.time * 2.5);
+      const w3 = Math.sin(x * 0.036 + this.time * 4.8);
+      const bandTop = Math.floor(topSafeY + (w1 * 0.5 + 0.5) * (height * 0.24));
+      const bandH = Math.floor((height - topSafeY) * (0.48 + (w2 * 0.5 + 0.5) * 0.36));
+
+      ctx.fillStyle = rgba(PALETTE.auroraPurple, (0.22 + (w1 * 0.5 + 0.5) * 0.2) * alpha);
+      ctx.fillRect(x, bandTop, colW, bandH);
+      ctx.fillStyle = rgba(PALETTE.auroraCyan, (0.2 + (w2 * 0.5 + 0.5) * 0.2) * alpha);
+      ctx.fillRect(x, bandTop + Math.floor(bandH * 0.28), colW, Math.floor(bandH * 0.52));
+      if (w3 > 0.25) {
+        ctx.fillStyle = rgba(PALETTE.zxYellow, 0.22 * w3 * alpha);
+        ctx.fillRect(x, bandTop + Math.floor(bandH * 0.14), colW, Math.floor(bandH * 0.24));
+      }
     }
 
-    // At climax: blazing vertical purple-gold plasma beam blasts straight UP into the Top Revenue Bar!
+    // 64 Twinkling Cosmic Galaxy Starfield Pixels across 100% of screen!
+    for (let s = 0; s < 64; s++) {
+      const sx = Math.floor((s * 71 + Math.sin(this.time * 1.4 + s) * 8 + width) % width);
+      const sy = Math.floor(
+        topSafeY + 4 + ((s * 53 + this.time * (14 + (s % 4) * 6)) % Math.max(60, height - topSafeY - 8)),
+      );
+      const twinkle = (Math.floor(this.time * 10) + s) % 3 === 0;
+      ctx.fillStyle = twinkle
+        ? PALETTE.zxWhite
+        : s % 3 === 0
+          ? PALETTE.auroraCyan
+          : s % 3 === 1
+            ? PALETTE.auroraPurple
+            : PALETTE.meteorGold;
+      if (twinkle && s % 4 === 0) {
+        ctx.fillRect(sx - 2, sy, 5, 1);
+        ctx.fillRect(sx, sy - 2, 1, 5);
+      } else {
+        ctx.fillRect(sx, sy, s % 5 === 0 ? 3 : 2, s % 5 === 0 ? 3 : 2);
+      }
+    }
+
+    // 14 Diagonal Streaking Pixel Shooting Stars / Meteors (`drawShootingStarSprite`) across entire galaxy!
+    for (let m = 0; m < 14; m++) {
+      const loopT = (this.time * (0.75 + (m % 4) * 0.22) + m * 0.29) % 1.3;
+      const mx = Math.floor(-24 + loopT * (width + 80));
+      const my = Math.floor(
+        topSafeY - 12 + ((m * 57) % Math.max(80, Math.floor(height * 0.65))) + loopT * (height * 0.52),
+      );
+      const mCol =
+        m % 3 === 0 ? PALETTE.auroraCyan : m % 3 === 1 ? PALETTE.auroraPurple : PALETTE.meteorGold;
+      drawShootingStarSprite(ctx, mx, my, 24 + (m % 3) * 10, mCol, alpha * 0.92, -0.82, -0.57);
+    }
+
+    // Climax: Colossal Full-Height Violet-Cyan-Gold Pixel Super Hyper-Beam slamming into Wallet & Revenue HUD!
     if (spec.climaxFired) {
-      const targetX = Math.floor(zones.hudRevenueRect.x + zones.hudRevenueRect.w * 0.5);
-      const targetY = Math.floor(zones.hudRevenueRect.y + zones.hudRevenueRect.h * 0.5);
+      const targetX = Math.floor(
+        (zones.hudRevenueRect.x +
+          zones.hudRevenueRect.w * 0.5 +
+          zones.hudWalletRect.x +
+          zones.hudWalletRect.w * 0.5) *
+          0.5,
+      );
+      const targetY = Math.floor(zones.hudWalletRect.y + zones.hudWalletRect.h * 0.5);
       const coreX = Math.floor(width * 0.5);
-      const coreY = Math.floor(height * (layout.orientation === 'portrait' ? 0.52 : 0.62));
-      const beamSteps = 28;
-      const pulse = Math.floor(this.time * 22) % 2 === 0;
+      const beamPulse = Math.floor(this.time * 24) % 2 === 0;
+      const beamSteps = 32;
 
       for (let i = 0; i <= beamSteps; i++) {
         const t = i / beamSteps;
         const bx = Math.floor(coreX + (targetX - coreX) * t);
-        const by = Math.floor(coreY + (targetY - coreY) * t);
-        const bw = Math.floor((1 - t * 0.35) * (pulse ? 26 : 20));
+        const by = Math.floor(height - t * (height - targetY));
+        const bw = Math.floor((1.15 - t * 0.2) * (beamPulse ? 56 : 44));
         ctx.fillStyle = rgba(PALETTE.auroraPurple, 0.55 * alpha);
-        ctx.fillRect(bx - Math.floor(bw * 0.7), by - 5, Math.floor(bw * 1.4), 10);
-        ctx.fillStyle = rgba(pulse ? PALETTE.lightningGold : PALETTE.auroraCyan, 0.85 * alpha);
-        ctx.fillRect(bx - Math.floor(bw * 0.4), by - 4, Math.floor(bw * 0.8), 8);
+        ctx.fillRect(bx - Math.floor(bw * 0.75), by - 6, Math.floor(bw * 1.5), 12);
+        ctx.fillStyle = rgba(PALETTE.auroraCyan, 0.78 * alpha);
+        ctx.fillRect(bx - Math.floor(bw * 0.45), by - 5, Math.floor(bw * 0.9), 10);
+        ctx.fillStyle = rgba(PALETTE.lightningGold, 0.88 * alpha);
+        ctx.fillRect(bx - Math.floor(bw * 0.24), by - 4, Math.floor(bw * 0.48), 8);
         ctx.fillStyle = PALETTE.zxWhite;
-        ctx.fillRect(bx - 3, by - 3, 6, 6);
+        ctx.fillRect(bx - 5, by - 4, 10, 8);
       }
 
-      // Impact plasma starburst right on the Top HUD Revenue Bar!
-      ctx.fillStyle = rgba(PALETTE.lightningGold, 0.72 * alpha);
-      ctx.fillRect(targetX - 24, Math.max(0, targetY - 12), 48, 24);
+      // Massive Supernova Impact Starburst on Top HUD Revenue/Wallet Bar!
+      ctx.fillStyle = rgba(PALETTE.auroraCyan, 0.7 * alpha);
+      ctx.fillRect(targetX - 42, Math.max(0, targetY - 14), 84, 28);
+      ctx.fillStyle = rgba(PALETTE.lightningGold, 0.88 * alpha);
+      ctx.fillRect(targetX - 28, Math.max(0, targetY - 10), 56, 20);
       ctx.fillStyle = PALETTE.zxWhite;
-      ctx.fillRect(targetX - 12, Math.max(0, targetY - 6), 24, 12);
+      ctx.fillRect(targetX - 16, Math.max(0, targetY - 6), 32, 12);
     }
   }
 
   /**
-   * 🎆 Layer 2 Crisp HD Banner, Multipliers, Contagion Tags & Featured Tarot Chip Row (`z = 74..78`)!
-   * Every element has an opaque/tinted Layer-2 backing box so ZERO lower-z text bleeds through.
+   * 🎆 Layer 2 Full-Screen Arcade Super-Art VFX & Frameless Elastic Typography (`z = 51, 76..78, 96`)!
+   * ZERO clunky dark rectangular boxes — pure rotating sunburst rays, 0.16s white cut-in flash,
+   * massive elastic-bouncing frameless multipliers, crystalline aurora chip lasers & climax RGB detonation!
    */
   private queueSpectacleLayer2(
     layout: StallLayout,
@@ -6881,105 +7389,197 @@ export class PixelRenderer {
   ): void {
     const def = SPECTACLE_DEFINITIONS[spec.kind] ?? SPECTACLE_DEFINITIONS.golden_oil_tower;
     const isPortrait = layout.orientation === 'portrait';
-    const fadeIn = Math.min(1, spec.elapsed / 0.16);
+    const progress = Math.max(0, Math.min(1, spec.elapsed / Math.max(0.1, spec.duration)));
+    const fadeIn = Math.min(1, spec.elapsed / 0.12);
     const fadeOut = Math.min(1, (spec.duration - spec.elapsed) / 0.24);
     const masterAlpha = Math.max(0, Math.min(1, Math.min(fadeIn, fadeOut)));
-    const pulse = Math.floor(this.time * 14) % 2 === 0;
-    const topBannerY = zones.hudBar.h + 4;
+    const pulse = Math.floor(this.time * 16) % 2 === 0;
+    const climaxActive = Boolean(spec.climaxFired || progress >= 0.78);
 
-    // 1. Top Opaque Spectacle Signature Banner (`z = 76`)
-    const bannerW = isPortrait ? 336 : 400;
-    const bannerH = isPortrait ? 36 : 32;
-    const bannerX = Math.floor((layout.width - bannerW) / 2);
+    // ------------------------------------------------------------------------
+    // A. Universal Full-Screen Rotating Radial Arcade Speed-Lines / Sunburst Rays (`z = 51`, below HUD `z = 55`)
+    // ------------------------------------------------------------------------
+    const rayPrimary =
+      spec.kind === 'golden_oil_tower'
+        ? PALETTE.dragonGold
+        : spec.kind === 'chili_street_takeover'
+          ? PALETTE.chiliCrimson
+          : spec.kind === 'hundred_pigeon_raid'
+            ? PALETTE.slashGold
+            : PALETTE.auroraCyan;
+    const raySecondary =
+      spec.kind === 'golden_oil_tower'
+        ? PALETTE.supernovaWhite
+        : spec.kind === 'chili_street_takeover'
+          ? PALETTE.auroraPurple
+          : spec.kind === 'hundred_pigeon_raid'
+            ? PALETTE.sonicCyan
+            : PALETTE.auroraPurple;
+
+    this.queueHdDraw(51, (hdCtx, metrics) => {
+      const cw = this.canvas.width;
+      const ch = this.canvas.height;
+      const focalX = cw * 0.5;
+      const focalY =
+        spec.kind === 'golden_oil_tower'
+          ? ch * 0.44
+          : spec.kind === 'aurora_chip_nuke'
+            ? ch * (isPortrait ? 0.36 : 0.42)
+            : ch * 0.5;
+      const outerR = Math.hypot(cw, ch) * 1.05;
+      const rayCount = 28;
+      const baseRot = this.time * (climaxActive ? 1.45 : 0.82);
+
+      hdCtx.save();
+      // Batch 1: 28 broad rotating arcade holy sunburst wedges across 100% viewport
+      hdCtx.beginPath();
+      for (let i = 0; i < rayCount; i++) {
+        const a0 = baseRot + (i * Math.PI * 2) / rayCount;
+        const halfW = (Math.PI / rayCount) * (i % 2 === 0 ? 0.42 : 0.24);
+        hdCtx.moveTo(focalX, focalY);
+        hdCtx.lineTo(focalX + Math.cos(a0 - halfW) * outerR, focalY + Math.sin(a0 - halfW) * outerR);
+        hdCtx.lineTo(focalX + Math.cos(a0 + halfW) * outerR, focalY + Math.sin(a0 + halfW) * outerR);
+        hdCtx.closePath();
+      }
+      hdCtx.fillStyle = rgba(rayPrimary, (climaxActive ? 0.2 : 0.13) * masterAlpha);
+      hdCtx.fill();
+
+      // Batch 2: Razor-sharp high-energy speed-line spikes radiating from outer edge inward
+      hdCtx.beginPath();
+      const speedCount = 32;
+      const innerStart = Math.min(cw, ch) * (climaxActive ? 0.14 : 0.26);
+      for (let i = 0; i < speedCount; i++) {
+        const a = -baseRot * 1.35 + (i * Math.PI * 2) / speedCount;
+        const jitter = ((i * 19) % 7) * 0.03;
+        const rIn = innerStart * (0.75 + jitter * 4);
+        const halfW = 0.011 + (i % 3) * 0.004;
+        hdCtx.moveTo(focalX + Math.cos(a) * rIn, focalY + Math.sin(a) * rIn);
+        hdCtx.lineTo(focalX + Math.cos(a - halfW) * outerR, focalY + Math.sin(a - halfW) * outerR);
+        hdCtx.lineTo(focalX + Math.cos(a + halfW) * outerR, focalY + Math.sin(a + halfW) * outerR);
+        hdCtx.closePath();
+      }
+      hdCtx.fillStyle = rgba(raySecondary, (climaxActive ? 0.22 : 0.14) * masterAlpha);
+      hdCtx.fill();
+
+      // Subtle central radial starburst glow
+      if (typeof hdCtx.createRadialGradient === 'function') {
+        const glowR = Math.min(cw, ch) * (climaxActive ? 0.62 : 0.44);
+        const rg = hdCtx.createRadialGradient(focalX, focalY, 0, focalX, focalY, glowR);
+        rg.addColorStop(0, rgba(PALETTE.supernovaWhite, (climaxActive ? 0.28 : 0.14) * masterAlpha));
+        rg.addColorStop(0.45, rgba(rayPrimary, (climaxActive ? 0.16 : 0.09) * masterAlpha));
+        rg.addColorStop(1, 'rgba(0, 0, 0, 0)');
+        hdCtx.fillStyle = rg;
+        hdCtx.fillRect(0, 0, cw, ch);
+      }
+
+      // Extra razor-sharp HD diagonal motion slash streaks for `hundred_pigeon_raid`!
+      if (spec.kind === 'hundred_pigeon_raid') {
+        hdCtx.lineWidth = Math.max(1.5, 1.8 * metrics.dpr);
+        for (let k = 0; k < 14; k++) {
+          const t = (this.time * (2.6 + (k % 3) * 0.8) + k * 0.19) % 1.25;
+          const x0 = cw * (1.1 - t * 1.35);
+          const y0 = ch * (((k * 37) % 100) / 100);
+          const len = cw * (0.16 + (k % 3) * 0.08);
+          hdCtx.strokeStyle = rgba(
+            k % 2 === 0 ? PALETTE.zxWhite : PALETTE.sonicCyan,
+            0.48 * masterAlpha,
+          );
+          hdCtx.beginPath();
+          hdCtx.moveTo(x0, y0);
+          hdCtx.lineTo(x0 + len, y0 + len * 0.24);
+          hdCtx.stroke();
+        }
+      }
+      hdCtx.restore();
+    });
+
+    // ------------------------------------------------------------------------
+    // B. Frameless Glowing Top Spectacle Super-Art Title (`z = 76`, NO Black Box!)
+    // ------------------------------------------------------------------------
+    const titleY = zones.hudBar.h + (isPortrait ? 20 : 17);
+    const titleStr = `${def.icon} ${spec.title || def.name}`;
 
     this.queueHdDraw(76, (hdCtx, metrics) => {
       hdCtx.save();
       hdCtx.globalAlpha = masterAlpha;
-      drawHdBox(
-        hdCtx,
-        bannerX,
-        topBannerY,
-        bannerW,
-        bannerH,
-        metrics,
-        '#130824',
-        pulse ? PALETTE.zxWhite : def.accentColor,
-        def.secondaryColor,
-        1.6,
-      );
-      drawHdText(
-        hdCtx,
-        `${def.icon} 《${spec.title || def.name}》 ${def.icon}`,
-        layout.width * 0.5,
-        topBannerY + bannerH * 0.36,
-        metrics,
-        {
-          size: isPortrait ? 12.2 : 11.2,
-          minCssSize: 14.5,
-          maxLogicalHeight: bannerH * 0.48,
-          maxWidth: bannerW - 14,
-          color: pulse ? PALETTE.zxWhite : def.accentColor,
-          outlineColor: '#1A0412',
-          outlineWidth: 3.0,
-          align: 'center',
-          baseline: 'middle',
-        },
-      );
-      drawHdText(
-        hdCtx,
-        spec.tagline || def.tagline,
-        layout.width * 0.5,
-        topBannerY + bannerH * 0.76,
-        metrics,
-        {
-          size: isPortrait ? 8.8 : 7.5,
-          minCssSize: 11.5,
-          maxLogicalHeight: bannerH * 0.34,
-          maxWidth: bannerW - 14,
-          color: PALETTE.zxCream,
-          outlineColor: '#0A0514',
-          outlineWidth: 2.0,
-          align: 'center',
-          baseline: 'middle',
-        },
-      );
+
+      // Soft horizontal luminous neon flare streak behind frameless title (zero hard box!)
+      const cxPx = (layout.width * 0.5 + metrics.shakeX) * metrics.scaleX;
+      const cyPx = (titleY + metrics.shakeY) * metrics.scaleY;
+      const flareHalfW = Math.round((isPortrait ? 168 : 240) * metrics.scaleX);
+      const flareH = Math.round((isPortrait ? 20 : 18) * metrics.scaleY);
+
+      if (typeof hdCtx.createLinearGradient === 'function') {
+        const streak = hdCtx.createLinearGradient(cxPx - flareHalfW, cyPx, cxPx + flareHalfW, cyPx);
+        streak.addColorStop(0, rgba(def.accentColor, 0));
+        streak.addColorStop(0.24, rgba(def.secondaryColor, 0.28));
+        streak.addColorStop(0.5, rgba(def.accentColor, 0.44));
+        streak.addColorStop(0.76, rgba(def.secondaryColor, 0.28));
+        streak.addColorStop(1, rgba(def.accentColor, 0));
+        hdCtx.fillStyle = streak;
+        hdCtx.fillRect(cxPx - flareHalfW, cyPx - flareH * 0.5, flareHalfW * 2, flareH);
+
+        // Razor-thin shimmering white-gold horizontal light-ray core
+        const coreGrad = hdCtx.createLinearGradient(cxPx - flareHalfW, cyPx, cxPx + flareHalfW, cyPx);
+        coreGrad.addColorStop(0, 'rgba(255, 255, 255, 0)');
+        coreGrad.addColorStop(0.5, rgba(PALETTE.zxWhite, 0.85));
+        coreGrad.addColorStop(1, 'rgba(255, 255, 255, 0)');
+        hdCtx.fillStyle = coreGrad;
+        hdCtx.fillRect(cxPx - flareHalfW, cyPx + flareH * 0.42, flareHalfW * 2, Math.max(1.5, 1.5 * metrics.dpr));
+      }
+
+      const entrySlide = spec.elapsed < 0.22 ? 1 + (1 - spec.elapsed / 0.22) * 0.22 : 1;
+      drawHdText(hdCtx, titleStr, layout.width * 0.5, titleY, metrics, {
+        size: isPortrait ? 16 : 15.5,
+        minCssSize: 17.5,
+        maxWidth: layout.width - 20,
+        gradientColors: [PALETTE.supernovaWhite, pulse ? PALETTE.zxYellowLight : def.accentColor],
+        outlineColor: '#14030E',
+        outlineWidth: 5.5,
+        innerOutlineColor: def.secondaryColor,
+        innerOutlineWidth: 1.5,
+        glowColor: def.accentColor,
+        glowBlur: 14,
+        scaleX: entrySlide,
+        scaleY: entrySlide,
+        align: 'center',
+        baseline: 'middle',
+      });
       hdCtx.restore();
     });
 
-    // 2. Spectacle-Specific HD Elements (`z = 77..78`)
+    // ------------------------------------------------------------------------
+    // C. Spectacle-Specific Frameless / Crystalline Layer 2 Super-Art (`z = 77`)
+    // ------------------------------------------------------------------------
     if (spec.kind === 'chili_street_takeover') {
-      // Proliferating glowing `🌶️×1 -> 🌶️×3 -> 🌶️×8` chain tags above ALL 3 customer slots & queue!
+      // Frameless neon-glowing `🌶️×8` chain pops (NO dark rectangular boxes!)
       const chainVal = Math.max(1, Math.min(8, 1 + spec.step));
       this.queueHdDraw(77, (hdCtx, metrics) => {
         hdCtx.save();
         hdCtx.globalAlpha = masterAlpha;
         for (let s = 0; s < layout.customerSlots.length; s++) {
           const slot = layout.customerSlots[s];
-          const tagW = isPortrait ? 68 : 82;
-          const tagH = 22;
-          const tx = slot.x + (slot.w - tagW) * 0.5;
-          const ty = slot.y + 8 + Math.sin(this.time * 10 + s * 1.4) * 3;
+          const tx = slot.x + slot.w * 0.5;
+          const ty =
+            slot.y + (isPortrait ? 16 : 14) + Math.sin(this.time * 11 + s * 1.6) * 5;
           const slotMult = Math.min(8, chainVal + (s % 2));
-          drawHdBox(
-            hdCtx,
-            tx,
-            ty,
-            tagW,
-            tagH,
-            metrics,
-            '#4F0822',
-            pulse ? PALETTE.zxYellow : PALETTE.chiliCrimson,
-            PALETTE.neonPink,
-            1.3,
-          );
-          drawHdText(hdCtx, `🌶️×${slotMult}`, tx + tagW * 0.5, ty + tagH * 0.5, metrics, {
-            size: isPortrait ? 12 : 11,
-            minCssSize: 14,
-            maxLogicalHeight: tagH - 3,
-            maxWidth: tagW - 8,
-            color: pulse ? PALETTE.zxYellowLight : PALETTE.zxWhite,
-            outlineColor: '#2B0410',
-            outlineWidth: 2.6,
+          const popScale = 1 + 0.14 * Math.abs(Math.sin(this.time * 9 + s));
+          const tilt = (s === 0 ? -0.08 : s === 2 ? 0.08 : 0.04) * Math.cos(this.time * 6 + s);
+
+          drawHdText(hdCtx, `🌶️×${slotMult}!`, tx, ty, metrics, {
+            size: isPortrait ? 17.5 : 16.5,
+            minCssSize: 18,
+            maxWidth: slot.w,
+            gradientColors: [PALETTE.zxWhite, pulse ? PALETTE.zxYellow : PALETTE.chiliCrimson],
+            outlineColor: '#2B030F',
+            outlineWidth: 4.8,
+            innerOutlineColor: PALETTE.chiliCrimson,
+            innerOutlineWidth: 1.5,
+            glowColor: PALETTE.chiliCrimson,
+            glowBlur: 13,
+            rotation: tilt,
+            scaleX: popScale,
+            scaleY: popScale,
             align: 'center',
             baseline: 'middle',
           });
@@ -6987,37 +7587,33 @@ export class PixelRenderer {
         hdCtx.restore();
       });
     } else if (spec.kind === 'hundred_pigeon_raid') {
-      // Crisp comic crit bursts over the 3 customer slots during pigeon dives!
-      const labels = ['💥暴击!', '👑金街掠金!', '🦅精准空投!'];
+      // Frameless glowing comic crit bursts (`💥暴击!` / `👑掠金!` / `⚡音速斩!`) — NO dark boxes!
+      const labels = ['💥暴击!', '👑掠金!', '⚡音速斩!'];
       this.queueHdDraw(77, (hdCtx, metrics) => {
         hdCtx.save();
         hdCtx.globalAlpha = masterAlpha;
         for (let s = 0; s < layout.customerSlots.length; s++) {
           const slot = layout.customerSlots[s];
-          const bw = isPortrait ? 78 : 96;
-          const bh = 22;
-          const bx = slot.x + (slot.w - bw) * 0.5;
-          const by = slot.y + 12 + Math.sin(this.time * 12 + s * 2) * 4;
-          drawHdBox(
-            hdCtx,
-            bx,
-            by,
-            bw,
-            bh,
-            metrics,
-            '#3B1206',
-            pulse ? PALETTE.zxWhite : PALETTE.ultGold,
-            PALETTE.zxRedLight,
-            1.3,
-          );
-          drawHdText(hdCtx, labels[s % labels.length], bx + bw * 0.5, by + bh * 0.5, metrics, {
-            size: isPortrait ? 10.5 : 9.2,
-            minCssSize: 13,
-            maxLogicalHeight: bh - 3,
-            maxWidth: bw - 8,
-            color: PALETTE.zxYellowLight,
-            outlineColor: '#290504',
-            outlineWidth: 2.4,
+          const bx = slot.x + slot.w * 0.5;
+          const by =
+            slot.y + (isPortrait ? 18 : 16) + Math.sin(this.time * 13 + s * 2.1) * 6;
+          const popScale = 1 + 0.16 * Math.abs(Math.sin(this.time * 10 + s * 1.4));
+          const tilt = s === 0 ? -0.09 : s === 2 ? 0.09 : -0.03;
+
+          drawHdText(hdCtx, labels[s % labels.length], bx, by, metrics, {
+            size: isPortrait ? 15.5 : 15,
+            minCssSize: 16,
+            maxWidth: slot.w + 16,
+            gradientColors: [PALETTE.zxWhite, s % 2 === 0 ? PALETTE.ultGold : PALETTE.sonicCyan],
+            outlineColor: '#260405',
+            outlineWidth: 4.6,
+            innerOutlineColor: PALETTE.zxRedLight,
+            innerOutlineWidth: 1.4,
+            glowColor: s % 2 === 0 ? PALETTE.ultGold : PALETTE.sonicCyan,
+            glowBlur: 12,
+            rotation: tilt,
+            scaleX: popScale,
+            scaleY: popScale,
             align: 'center',
             baseline: 'middle',
           });
@@ -7025,7 +7621,8 @@ export class PixelRenderer {
         hdCtx.restore();
       });
     } else if (spec.kind === 'aurora_chip_nuke') {
-      // Grand Centered Horizontal Row of Gleaming Pixel Tarot/Chip Frames (`featuredCards`)!
+      // 6 Glowing Build Chips in a Majestic Radiant Curved Arc + Multi-Color Intersecting Laser Beams
+      // + Expanding Step Shockwave + Colossal Climax Super Hyper-Beam into hudWalletRect / hudRevenueRect!
       const cards =
         spec.featuredCards && spec.featuredCards.length > 0
           ? spec.featuredCards.slice(0, 6)
@@ -7035,70 +7632,246 @@ export class PixelRenderer {
               { id: 'side_iced_combo' as const, level: 3, multContribution: 4.0 },
             ];
       const count = cards.length;
-      const gap = isPortrait ? 5 : 8;
+      const gap = isPortrait ? 6 : 12;
       const cardW = isPortrait
-        ? Math.min(54, Math.floor((layout.width - 18 - (count - 1) * gap) / count))
-        : Math.min(78, Math.floor((layout.width - 40 - (count - 1) * gap) / count));
-      const cardH = isPortrait ? 76 : 74;
+        ? Math.min(54, Math.floor((layout.width - 20 - (count - 1) * gap) / count))
+        : Math.min(78, Math.floor((layout.width - 52 - (count - 1) * gap) / count));
+      const cardH = isPortrait ? 74 : 72;
       const totalW = count * cardW + (count - 1) * gap;
       const startX = Math.floor((layout.width - totalW) * 0.5);
-      const rowY = Math.floor(layout.height * (isPortrait ? 0.3 : 0.34));
+      const baseRowY = Math.floor(layout.height * (isPortrait ? 0.28 : 0.31));
       const activeIdx = Math.min(count - 1, Math.max(0, spec.step));
+
+      // Compute curved radiant arc positions for each chip
+      const chipCenters: Array<{ x: number; y: number; cx: number; cy: number; cw: number; ch: number; slamming: boolean; charged: boolean }> = [];
+      for (let i = 0; i < count; i++) {
+        const frac = count > 1 ? i / (count - 1) : 0.5;
+        const arcLift = -Math.sin(frac * Math.PI) * (isPortrait ? 14 : 18);
+        const isSlamming = i === activeIdx && !climaxActive;
+        const isCharged = i < activeIdx || climaxActive;
+        const hoverBob = Math.sin(this.time * 5.2 + i * 0.9) * 2.5;
+        const slamLift = isSlamming ? -9 : isCharged ? -3 : 0;
+        const extra = isSlamming ? 5 : 0;
+        const cx = startX + i * (cardW + gap) - extra * 0.5;
+        const cy = baseRowY + arcLift + slamLift + hoverBob - extra * 0.5;
+        const cw = cardW + extra;
+        const ch = cardH + extra;
+        chipCenters.push({
+          x: cx + cw * 0.5,
+          y: cy + ch * 0.5,
+          cx,
+          cy,
+          cw,
+          ch,
+          slamming: isSlamming,
+          charged: isCharged,
+        });
+      }
+
+      const laserColors = [PALETTE.auroraPurple, PALETTE.auroraCyan, PALETTE.zxYellow];
+      const nexusX = layout.width * 0.5;
+      const nexusY = layout.height * (isPortrait ? 0.52 : 0.62);
+      const hudTargetX =
+        (zones.hudWalletRect.x +
+          zones.hudWalletRect.w * 0.5 +
+          zones.hudRevenueRect.x +
+          zones.hudRevenueRect.w * 0.5) *
+        0.5;
+      const hudTargetY = zones.hudWalletRect.y + zones.hudWalletRect.h * 0.5;
+      const stepPulseFrac = this.spectacleStepPulseTimer / 0.36;
 
       this.queueHdDraw(77, (hdCtx, metrics) => {
         hdCtx.save();
         hdCtx.globalAlpha = masterAlpha;
+
+        const toPxX = (lx: number) => (lx + metrics.shakeX) * metrics.scaleX;
+        const toPxY = (ly: number) => (ly + metrics.shakeY) * metrics.scaleY;
+
+        // 1) High-Energy Multi-Color Intersecting Laser Beams crisscrossing between active chips & across full screen!
+        const drawLaserBeam = (
+          x1: number,
+          y1: number,
+          x2: number,
+          y2: number,
+          col: string,
+          widthLogical: number,
+          beamAlpha = 0.92,
+        ) => {
+          const px1 = toPxX(x1);
+          const py1 = toPxY(y1);
+          const px2 = toPxX(x2);
+          const py2 = toPxY(y2);
+          hdCtx.save();
+          hdCtx.lineCap = 'round';
+          // Outer neon plasma bloom
+          hdCtx.strokeStyle = rgba(col, 0.36 * beamAlpha);
+          hdCtx.lineWidth = Math.max(4, widthLogical * 2.8 * metrics.scale);
+          hdCtx.beginPath();
+          hdCtx.moveTo(px1, py1);
+          hdCtx.lineTo(px2, py2);
+          hdCtx.stroke();
+          // Mid vivid laser hue
+          hdCtx.strokeStyle = rgba(col, 0.88 * beamAlpha);
+          hdCtx.lineWidth = Math.max(2, widthLogical * 1.4 * metrics.scale);
+          hdCtx.beginPath();
+          hdCtx.moveTo(px1, py1);
+          hdCtx.lineTo(px2, py2);
+          hdCtx.stroke();
+          // Blazing white-hot laser core
+          hdCtx.strokeStyle = rgba(PALETTE.zxWhite, 0.96 * beamAlpha);
+          hdCtx.lineWidth = Math.max(1.2, widthLogical * 0.52 * metrics.scale);
+          hdCtx.beginPath();
+          hdCtx.moveTo(px1, py1);
+          hdCtx.lineTo(px2, py2);
+          hdCtx.stroke();
+          hdCtx.restore();
+        };
+
+        // Inter-chip crisscrossing laser network
+        const litCount = climaxActive ? count : Math.max(1, activeIdx + 1);
+        for (let i = 0; i < litCount; i++) {
+          const a = chipCenters[i];
+          const col = laserColors[i % laserColors.length];
+          // Connect every active chip to the next active chip AND diagonal cross-links!
+          if (i + 1 < litCount) {
+            const b = chipCenters[i + 1];
+            drawLaserBeam(a.x, a.y, b.x, b.y, col, 2.2, 0.9);
+          }
+          if (i + 2 < litCount) {
+            const c = chipCenters[i + 2];
+            drawLaserBeam(a.x, a.y, c.x, c.y, laserColors[(i + 1) % 3], 1.6, 0.68);
+          }
+          // Fire diagonal full-screen energy beams from each charged chip through the nexus!
+          const beamEndX = climaxActive
+            ? nexusX
+            : a.x + (nexusX - a.x) * 1.9 + Math.sin(this.time * 8 + i) * 24;
+          const beamEndY = climaxActive ? nexusY : layout.height + 16;
+          drawLaserBeam(a.x, a.y, beamEndX, beamEndY, col, climaxActive ? 3.0 : 2.1, climaxActive ? 1 : 0.72);
+        }
+
+        // 2) Step Collision Expanding Neon Ring Shockwave around the active slamming chip!
+        const slamChip = chipCenters[activeIdx];
+        if (slamChip && (stepPulseFrac > 0.02 || !climaxActive)) {
+          const ringT = stepPulseFrac > 0.02 ? 1 - stepPulseFrac : (this.time * 2.4) % 1;
+          const rPx = (14 + ringT * 92) * metrics.scale;
+          const rAlpha = Math.max(0, (1 - ringT) * 0.92);
+          const scx = toPxX(slamChip.x);
+          const scy = toPxY(slamChip.y);
+          hdCtx.strokeStyle = rgba(laserColors[activeIdx % 3], rAlpha);
+          hdCtx.lineWidth = Math.max(2, 4.5 * metrics.scale * (1 - ringT * 0.4));
+          hdCtx.beginPath();
+          hdCtx.arc(scx, scy, rPx, 0, Math.PI * 2);
+          hdCtx.stroke();
+          hdCtx.strokeStyle = rgba(PALETTE.zxWhite, rAlpha * 0.9);
+          hdCtx.lineWidth = Math.max(1.2, 1.8 * metrics.scale);
+          hdCtx.beginPath();
+          hdCtx.arc(scx, scy, rPx * 0.78, 0, Math.PI * 2);
+          hdCtx.stroke();
+        }
+
+        // 3) Climax Colossal Full-Height Violet-Cyan-Gold Super Hyper-Beam slamming into HUD Wallet & Revenue!
+        if (climaxActive) {
+          const pulseW = pulse ? 18 : 14;
+          drawLaserBeam(nexusX, layout.height, hudTargetX, hudTargetY, PALETTE.auroraPurple, pulseW, 0.95);
+          drawLaserBeam(nexusX, layout.height, hudTargetX, hudTargetY, PALETTE.auroraCyan, pulseW * 0.62, 0.98);
+          drawLaserBeam(nexusX, layout.height, hudTargetX, hudTargetY, PALETTE.lightningGold, pulseW * 0.34, 1);
+
+          // Glowing Singularity Convergence Orb & HUD Impact Nova
+          if (typeof hdCtx.createRadialGradient === 'function') {
+            const hpx = toPxX(hudTargetX);
+            const hpy = toPxY(hudTargetY);
+            const novaR = 46 * metrics.scale;
+            const nova = hdCtx.createRadialGradient(hpx, hpy, 0, hpx, hpy, novaR);
+            nova.addColorStop(0, rgba(PALETTE.zxWhite, 0.95));
+            nova.addColorStop(0.38, rgba(PALETTE.lightningGold, 0.65));
+            nova.addColorStop(0.75, rgba(PALETTE.auroraCyan, 0.35));
+            nova.addColorStop(1, 'rgba(0, 0, 0, 0)');
+            hdCtx.fillStyle = nova;
+            hdCtx.fillRect(hpx - novaR, hpy - novaR, novaR * 2, novaR * 2);
+          }
+        }
+
+        // 4) Gleaming Translucent Crystalline Neon Chip Frames (ZERO muddy dark slate!)
         for (let i = 0; i < count; i++) {
           const item = cards[i];
+          const pos = chipCenters[i];
           const cardDef = ROGUE_CARD_MAP[item.id];
-          const isSlamming = i === activeIdx && !spec.climaxFired;
-          const isCharged = i < activeIdx || spec.climaxFired;
-          const zoomLift = isSlamming ? -10 : isCharged ? -3 : 0;
-          const extra = isSlamming ? 4 : 0;
-          const cx = startX + i * (cardW + gap) - extra * 0.5;
-          const cy = rowY + zoomLift - extra * 0.5;
-          const cw = cardW + extra;
-          const ch = cardH + extra;
+          const chipCol = laserColors[i % laserColors.length];
+          const px = Math.round(toPxX(pos.cx));
+          const py = Math.round(toPxY(pos.cy));
+          const pw = Math.round(pos.cw * metrics.scaleX);
+          const ph = Math.round(pos.ch * metrics.scaleY);
 
-          drawHdBox(
-            hdCtx,
-            cx,
-            cy,
-            cw,
-            ch,
-            metrics,
-            isSlamming ? '#4D1B6E' : isCharged ? '#2B164A' : '#140D29',
-            isSlamming
-              ? PALETTE.zxWhite
-              : isCharged
-                ? PALETTE.lightningGold
-                : PALETTE.auroraCyan,
-            isSlamming ? PALETTE.lightningGold : PALETTE.auroraPurple,
-            isSlamming ? 2.0 : 1.4,
-          );
+          hdCtx.save();
+          // Outer neon crystalline surge halo
+          hdCtx.shadowColor = pos.slamming ? PALETTE.zxWhite : chipCol;
+          hdCtx.shadowBlur = Math.max(6, (pos.slamming ? 20 : pos.charged ? 14 : 8) * metrics.dpr);
+
+          // Translucent crystalline gradient body (luminous glass, zero muddy slate!)
+          if (typeof hdCtx.createLinearGradient === 'function') {
+            const cg = hdCtx.createLinearGradient(px, py, px + pw, py + ph);
+            if (pos.slamming) {
+              cg.addColorStop(0, rgba(PALETTE.auroraCyan, 0.62));
+              cg.addColorStop(0.5, rgba(PALETTE.auroraPurple, 0.72));
+              cg.addColorStop(1, rgba(PALETTE.lightningGold, 0.62));
+            } else if (pos.charged) {
+              cg.addColorStop(0, rgba(PALETTE.auroraPurple, 0.56));
+              cg.addColorStop(1, rgba(PALETTE.auroraCyan, 0.44));
+            } else {
+              cg.addColorStop(0, rgba('#401A7A', 0.46));
+              cg.addColorStop(1, rgba('#154566', 0.4));
+            }
+            hdCtx.fillStyle = cg;
+          } else {
+            hdCtx.fillStyle = rgba(pos.slamming ? PALETTE.auroraPurple : '#351866', 0.58);
+          }
+          hdCtx.fillRect(px, py, pw, ph);
+
+          // Diagonal translucent crystal specular sheen
+          hdCtx.shadowBlur = 0;
+          hdCtx.fillStyle = rgba(PALETTE.zxWhite, pos.slamming ? 0.28 : 0.16);
+          hdCtx.beginPath();
+          hdCtx.moveTo(px + pw * 0.12, py);
+          hdCtx.lineTo(px + pw * 0.52, py);
+          hdCtx.lineTo(px + pw * 0.18, py + ph);
+          hdCtx.lineTo(px, py + ph);
+          hdCtx.closePath();
+          hdCtx.fill();
+
+          // Luminous crystalline double neon border
+          hdCtx.strokeStyle = pos.slamming
+            ? PALETTE.zxWhite
+            : pos.charged
+              ? PALETTE.lightningGold
+              : PALETTE.auroraCyan;
+          hdCtx.lineWidth = Math.max(1.5, (pos.slamming ? 2.6 : 1.8) * metrics.dpr);
+          hdCtx.strokeRect(px, py, pw, ph);
+          hdCtx.restore();
 
           // Card Icon
-          drawHdText(hdCtx, cardDef?.icon ?? '✨', cx + cw * 0.5, cy + ch * 0.26, metrics, {
-            size: isPortrait ? 15 : 15,
+          drawHdText(hdCtx, cardDef?.icon ?? '✨', pos.cx + pos.cw * 0.5, pos.cy + pos.ch * 0.27, metrics, {
+            size: 16,
             minCssSize: 16,
-            maxLogicalHeight: ch * 0.32,
+            maxLogicalHeight: pos.ch * 0.34,
             color: PALETTE.zxWhite,
             outlineColor: '#120624',
-            outlineWidth: 2.2,
+            outlineWidth: 2.6,
+            glowColor: chipCol,
+            glowBlur: 8,
             align: 'center',
             baseline: 'middle',
           });
 
           // Stars (`★`/`★★`/`★★★`)
           const stars = '★'.repeat(Math.max(1, Math.min(3, item.level || 1)));
-          drawHdText(hdCtx, stars, cx + cw * 0.5, cy + ch * 0.52, metrics, {
-            size: isPortrait ? 8.5 : 7.8,
+          drawHdText(hdCtx, stars, pos.cx + pos.cw * 0.5, pos.cy + pos.ch * 0.54, metrics, {
+            size: isPortrait ? 8.5 : 8,
             minCssSize: 11,
             maxLogicalHeight: 11,
-            maxWidth: cw - 6,
-            color: PALETTE.zxYellow,
-            outlineColor: '#1E0810',
-            outlineWidth: 1.8,
+            maxWidth: pos.cw - 6,
+            color: PALETTE.zxYellowLight,
+            outlineColor: '#260814',
+            outlineWidth: 2.0,
             align: 'center',
             baseline: 'middle',
           });
@@ -7107,17 +7880,19 @@ export class PixelRenderer {
           drawHdText(
             hdCtx,
             formatMult(Math.max(1.2, item.multContribution || 2)),
-            cx + cw * 0.5,
-            cy + ch * 0.78,
+            pos.cx + pos.cw * 0.5,
+            pos.cy + pos.ch * 0.8,
             metrics,
             {
-              size: isPortrait ? 11 : 10,
-              minCssSize: 13,
-              maxLogicalHeight: 14,
-              maxWidth: cw - 6,
-              color: isSlamming ? PALETTE.zxWhite : PALETTE.auroraCyan,
+              size: isPortrait ? 11.5 : 10.5,
+              minCssSize: 13.5,
+              maxLogicalHeight: 15,
+              maxWidth: pos.cw - 6,
+              color: pos.slamming ? PALETTE.zxWhite : PALETTE.zxYellowLight,
               outlineColor: '#0A0618',
-              outlineWidth: 2.4,
+              outlineWidth: 2.8,
+              glowColor: PALETTE.auroraCyan,
+              glowBlur: 7,
               align: 'center',
               baseline: 'middle',
             },
@@ -7127,76 +7902,242 @@ export class PixelRenderer {
       });
     }
 
-    // 3. Giant Pulsing Central/Side Opaque Multiplier & Payout Core (`z = 78`) — shared across all 4 spectacles!
-    const multBoxW = isPortrait ? 238 : 254;
-    const multBoxH = isPortrait ? 58 : 54;
-    const multBoxX =
+    // ------------------------------------------------------------------------
+    // D. MASSIVE Frameless Elastic-Bouncing Central Multiplier (`z = 78`, NO Black Box!)
+    // ------------------------------------------------------------------------
+    const multCenterX =
       spec.kind === 'golden_oil_tower' && !isPortrait
-        ? Math.min(layout.width - multBoxW - 14, Math.floor(layout.width * 0.58))
-        : Math.floor((layout.width - multBoxW) * 0.5);
-    const multBoxY =
+        ? layout.width * 0.74
+        : layout.width * 0.5;
+    const multCenterY =
       spec.kind === 'aurora_chip_nuke'
-        ? Math.floor(layout.height * (isPortrait ? 0.49 : 0.62))
+        ? layout.height * (isPortrait ? 0.56 : 0.68)
         : spec.kind === 'golden_oil_tower' && !isPortrait
-          ? Math.floor(layout.height * 0.36)
-          : Math.floor(layout.height * (isPortrait ? 0.44 : 0.48));
+          ? layout.height * 0.46
+          : layout.height * (isPortrait ? 0.47 : 0.52);
 
     const multStr = `${formatMult(Math.max(1, spec.currentMult || 1))}!`;
     const payoutStr =
       spec.accumulatedPayout > 0
-        ? `奇观暴赚 ${formatCNDelta(spec.accumulatedPayout, true)}`
-        : spec.climaxFired
-          ? '★ 终极核爆引爆! ★'
+        ? `${formatCNDelta(spec.accumulatedPayout, true)}!`
+        : climaxActive
+          ? '★ 终极核爆! ★'
           : `连段蓄力 ${spec.step}/${Math.max(1, spec.maxSteps)}`;
+
+    // Elastic spring bounce on every `spectacle.step` increment + rhythmic climax pulse!
+    let elasticScale = 1 + (climaxActive ? 0.08 : 0.04) * Math.abs(Math.sin(this.time * 12));
+    if (this.spectacleStepPulseTimer > 0) {
+      const st = 1 - this.spectacleStepPulseTimer / 0.36;
+      elasticScale *= 1 + 0.38 * Math.exp(-st * 6.5) * Math.cos(st * Math.PI * 3);
+    }
+    const comicTilt = Math.sin(this.time * 7.2) * 0.064; // subtle ±3.7° comic tilt!
 
     this.queueHdDraw(78, (hdCtx, metrics) => {
       hdCtx.save();
       hdCtx.globalAlpha = masterAlpha;
-      const bounce = 1 + (spec.climaxFired ? 0.08 : 0.04) * Math.abs(Math.sin(this.time * 12));
-      const bw = multBoxW * bounce;
-      const bh = multBoxH * bounce;
-      const bx = multBoxX + (multBoxW - bw) * 0.5;
-      const by = multBoxY + (multBoxH - bh) * 0.5;
 
-      drawHdBox(
-        hdCtx,
-        bx,
-        by,
-        bw,
-        bh,
-        metrics,
-        '#1A071E',
-        pulse || spec.climaxFired ? PALETTE.zxWhite : def.accentColor,
-        def.secondaryColor,
-        1.8,
-      );
+      const mPxX = (multCenterX + metrics.shakeX) * metrics.scaleX;
+      const mPxY = (multCenterY + metrics.shakeY) * metrics.scaleY;
 
-      drawHdText(hdCtx, multStr, bx + bw * 0.5, by + bh * 0.4, metrics, {
-        size: isPortrait ? 24 : 22,
-        minCssSize: 24,
-        maxLogicalHeight: bh * 0.56,
-        maxWidth: bw - 14,
-        color: pulse ? PALETTE.zxYellowLight : def.accentColor,
-        outlineColor: '#2B0414',
-        outlineWidth: 4.2,
+      // Radiant frameless sunburst halo glow behind the massive multiplier (ZERO black rectangle!)
+      if (typeof hdCtx.createRadialGradient === 'function') {
+        const haloR = (isPortrait ? 96 : 112) * metrics.scale * Math.min(1.25, elasticScale);
+        const halo = hdCtx.createRadialGradient(mPxX, mPxY, 0, mPxX, mPxY, haloR);
+        halo.addColorStop(0, rgba(PALETTE.supernovaWhite, 0.38));
+        halo.addColorStop(0.32, rgba(def.accentColor, 0.34));
+        halo.addColorStop(0.68, rgba(def.secondaryColor, 0.14));
+        halo.addColorStop(1, 'rgba(0, 0, 0, 0)');
+        hdCtx.fillStyle = halo;
+        hdCtx.fillRect(mPxX - haloR, mPxY - haloR, haloR * 2, haloR * 2);
+      }
+
+      // Rotating radiant flare spikes behind the massive multiplier
+      const spikeCount = 12;
+      const spikeR = (isPortrait ? 72 : 84) * metrics.scale * Math.min(1.2, elasticScale);
+      hdCtx.beginPath();
+      for (let i = 0; i < spikeCount; i++) {
+        const a = this.time * 2.4 + (i * Math.PI * 2) / spikeCount;
+        const rTip = i % 2 === 0 ? spikeR : spikeR * 0.68;
+        hdCtx.moveTo(mPxX, mPxY);
+        hdCtx.lineTo(mPxX + Math.cos(a - 0.06) * rTip, mPxY + Math.sin(a - 0.06) * rTip);
+        hdCtx.lineTo(mPxX + Math.cos(a + 0.06) * rTip, mPxY + Math.sin(a + 0.06) * rTip);
+        hdCtx.closePath();
+      }
+      hdCtx.fillStyle = rgba(pulse ? PALETTE.zxYellowLight : def.accentColor, 0.28);
+      hdCtx.fill();
+
+      // MASSIVE Frameless Arcade Multiplier (`38–42` logical px, ultra-thick dark outline, inner highlight, glow & tilt!)
+      const multMaxW = isPortrait
+        ? layout.width - 42
+        : spec.kind === 'golden_oil_tower'
+          ? layout.width * 0.36
+          : layout.width * 0.48;
+      drawHdText(hdCtx, multStr, multCenterX, multCenterY, metrics, {
+        size: isPortrait ? 38 : 42,
+        minCssSize: 38,
+        maxWidth: multMaxW,
+        gradientColors: [
+          PALETTE.supernovaWhite,
+          spec.kind === 'aurora_chip_nuke'
+            ? pulse
+              ? PALETTE.auroraCyan
+              : PALETTE.zxYellow
+            : pulse
+              ? PALETTE.zxYellowLight
+              : def.accentColor,
+        ],
+        outlineColor: '#1A020C',
+        outlineWidth: 7.5,
+        innerOutlineColor: def.secondaryColor,
+        innerOutlineWidth: 2.2,
+        glowColor: def.accentColor,
+        glowBlur: 18,
+        rotation: comicTilt,
+        scaleX: elasticScale,
+        scaleY: elasticScale,
         align: 'center',
         baseline: 'middle',
       });
 
-      drawHdText(hdCtx, payoutStr, bx + bw * 0.5, by + bh * 0.78, metrics, {
-        size: isPortrait ? 11.5 : 10.5,
-        minCssSize: 13.5,
-        maxLogicalHeight: bh * 0.32,
-        maxWidth: bw - 14,
-        color: PALETTE.zxWhite,
-        outlineColor: '#0E0414',
-        outlineWidth: 2.6,
+      // Concise frameless glowing payout / climax tag tucked cleanly beneath multiplier
+      const subOffsetY = isPortrait ? 30 : 32;
+      drawHdText(hdCtx, payoutStr, multCenterX, multCenterY + subOffsetY, metrics, {
+        size: isPortrait ? 15 : 14.5,
+        minCssSize: 16,
+        maxWidth: multMaxW,
+        gradientColors: [PALETTE.zxWhite, PALETTE.zxYellow],
+        outlineColor: '#14030E',
+        outlineWidth: 4.5,
+        glowColor: PALETTE.ultGold,
+        glowBlur: 12,
+        scaleX: Math.min(1.18, 0.96 + (elasticScale - 1) * 0.5),
+        scaleY: Math.min(1.18, 0.96 + (elasticScale - 1) * 0.5),
         align: 'center',
         baseline: 'middle',
       });
 
       hdCtx.restore();
     });
+
+    // ------------------------------------------------------------------------
+    // E. Universal 0.16s Full-Screen White Cut-In Flash & Climax Nuclear Detonation (`z = 96`)
+    // ------------------------------------------------------------------------
+    const inEntryFlash = spec.elapsed < 0.16;
+    if (inEntryFlash || climaxActive) {
+      this.queueHdDraw(96, (hdCtx, metrics) => {
+        const cw = this.canvas.width;
+        const ch = this.canvas.height;
+        const cx = cw * 0.5;
+        const cy = ch * 0.5;
+        const maxR = Math.hypot(cx, cy);
+
+        hdCtx.save();
+
+        // 1) 0.16s Full-Screen White-Gold Cut-In Flash + Diagonal Anime Impact Rays!
+        if (inEntryFlash) {
+          const entryAlpha = Math.max(0, (1 - spec.elapsed / 0.16) * 0.88);
+          hdCtx.fillStyle = rgba(lerpColor('#FFFFFF', def.accentColor, 0.2), entryAlpha);
+          hdCtx.fillRect(0, 0, cw, ch);
+
+          // Crisp diagonal anime cut-in impact shards across full viewport!
+          hdCtx.beginPath();
+          for (let r = 0; r < 12; r++) {
+            const a = (r * Math.PI * 2) / 12 + 0.28;
+            const halfW = r % 2 === 0 ? 0.045 : 0.022;
+            hdCtx.moveTo(cx, cy);
+            hdCtx.lineTo(cx + Math.cos(a - halfW) * maxR * 1.1, cy + Math.sin(a - halfW) * maxR * 1.1);
+            hdCtx.lineTo(cx + Math.cos(a + halfW) * maxR * 1.1, cy + Math.sin(a + halfW) * maxR * 1.1);
+            hdCtx.closePath();
+          }
+          hdCtx.fillStyle = rgba(PALETTE.zxWhite, Math.min(1, entryAlpha * 1.15));
+          hdCtx.fill();
+        }
+
+        // 2) Climax Nuclear Detonation: Expanding Double Shockwave Ring + 0.16s White-Gold Blast Flash + RGB Chromatic Aberration!
+        if (climaxActive) {
+          const climaxStart = spec.duration * 0.78;
+          const climaxAge = Math.max(
+            0,
+            this.spectacleClimaxFlashTimer > 0
+              ? 0.36 - this.spectacleClimaxFlashTimer
+              : spec.elapsed - climaxStart,
+          );
+          const climaxP = Math.max(0, Math.min(1, (progress - 0.76) / 0.24));
+
+          // 2a. Full-Screen Expanding Double Shockwave Ring
+          const ringR1 = maxR * (0.06 + climaxP * 1.12);
+          const ringAlpha = Math.max(0, (1 - climaxP * 0.85) * masterAlpha);
+          if (ringAlpha > 0.02) {
+            // Primary outer white-gold shockwave ring
+            hdCtx.beginPath();
+            hdCtx.arc(cx, cy, ringR1, 0, Math.PI * 2);
+            hdCtx.strokeStyle = rgba(def.accentColor, ringAlpha * 0.65);
+            hdCtx.lineWidth = Math.max(8, 22 * metrics.scale * (1 - climaxP * 0.45));
+            hdCtx.stroke();
+
+            hdCtx.beginPath();
+            hdCtx.arc(cx, cy, ringR1, 0, Math.PI * 2);
+            hdCtx.strokeStyle = rgba(PALETTE.zxWhite, ringAlpha * 0.96);
+            hdCtx.lineWidth = Math.max(3, 6 * metrics.scale * (1 - climaxP * 0.3));
+            hdCtx.stroke();
+
+            // Secondary trailing inner shockwave ring
+            const ringR2 = Math.max(12, ringR1 * 0.72);
+            hdCtx.beginPath();
+            hdCtx.arc(cx, cy, ringR2, 0, Math.PI * 2);
+            hdCtx.strokeStyle = rgba(def.secondaryColor, ringAlpha * 0.78);
+            hdCtx.lineWidth = Math.max(4, 11 * metrics.scale * (1 - climaxP * 0.4));
+            hdCtx.stroke();
+          }
+
+          // 2b. 0.16s White-Gold Supernova Blast Flash!
+          if (climaxAge < 0.16) {
+            const blastAlpha = Math.max(0, (1 - climaxAge / 0.16) * 0.86);
+            hdCtx.fillStyle = rgba(lerpColor('#FFFFFF', PALETTE.zxYellowLight, 0.25), blastAlpha);
+            hdCtx.fillRect(0, 0, cw, ch);
+          }
+
+          // 2c. Neon Chromatic Aberration Flash (RGB split strobe: offset Cyan -3px & Magenta +3px!)
+          const chromaStrength =
+            climaxAge < 0.36
+              ? (1 - climaxAge / 0.36) * 0.85
+              : (0.28 + 0.16 * Math.sin(this.time * 36)) * (1 - climaxP * 0.6);
+          if (chromaStrength > 0.05) {
+            const shiftPx = Math.max(2, Math.round(3 * metrics.scale));
+
+            // Offset Cyan (-3px) & Magenta (+3px) shockwave echo rings
+            hdCtx.lineWidth = Math.max(2.5, 5.5 * metrics.scale);
+            hdCtx.strokeStyle = rgba(PALETTE.chromaCyan, chromaStrength * 0.78);
+            hdCtx.beginPath();
+            hdCtx.arc(cx - shiftPx, cy, ringR1 * 0.98, 0, Math.PI * 2);
+            hdCtx.stroke();
+
+            hdCtx.strokeStyle = rgba(PALETTE.chromaMagenta, chromaStrength * 0.78);
+            hdCtx.beginPath();
+            hdCtx.arc(cx + shiftPx, cy, ringR1 * 1.02, 0, Math.PI * 2);
+            hdCtx.stroke();
+
+            // Offset Cyan & Magenta horizontal kinetic strobe streaks + screen-edge RGB bars!
+            const edgeW = Math.max(4, Math.round(5 * metrics.scale));
+            hdCtx.fillStyle = rgba(PALETTE.chromaCyan, chromaStrength * 0.42);
+            hdCtx.fillRect(0, 0, edgeW, ch);
+            hdCtx.fillStyle = rgba(PALETTE.chromaMagenta, chromaStrength * 0.42);
+            hdCtx.fillRect(cw - edgeW, 0, edgeW, ch);
+
+            for (let s = 0; s < 5; s++) {
+              const sy = ch * (0.14 + s * 0.18) + Math.sin(this.time * 42 + s) * 8 * metrics.scale;
+              const sh = Math.max(2, 3 * metrics.scale);
+              hdCtx.fillStyle = rgba(PALETTE.chromaCyan, chromaStrength * 0.32);
+              hdCtx.fillRect(0, sy - shiftPx * 0.5, cw, sh);
+              hdCtx.fillStyle = rgba(PALETTE.chromaMagenta, chromaStrength * 0.32);
+              hdCtx.fillRect(0, sy + shiftPx * 0.5, cw, sh);
+            }
+          }
+        }
+
+        hdCtx.restore();
+      });
+    }
   }
 
   // ==========================================================================
@@ -7406,90 +8347,106 @@ export class PixelRenderer {
   }
 
   /**
-   * Render bold, bouncy Progressive Scaling Multiplier Avalanche HD Equation Popups (`z = 88`)
-   * in 2 strictly non-overlapping vertical lanes inside the customer alley!
-   * e.g. Top tag `🎆 冰火雪崩!` + Main blazing gold formula `¥24 × 2.2 × 1.8 = +¥95!`
+   * Render frameless, zero-occlusion neon-glowing arcade Multiplier Avalanche numbers (`z = 88`)!
+   * ZERO dark backing rectangle — spawns strictly at the top rim of the served customer's card
+   * and glides along a smooth upward arc directly toward `zones.hudWalletRect`!
    */
-  private queueMultiplierAvalanches(): void {
+  private queueMultiplierAvalanches(zones: StallZoneBoxes): void {
     const isPortrait = this.orientation === 'portrait';
     const { width } = getLogicalDimensions(this.orientation);
-    const baseH = isPortrait ? 31 : 29;
-    const laneSpacing = baseH + 7; // guaranteed >= 6px gap between Lane 0 and Lane 1!
-    const lane0BaseY = isPortrait ? 138 : 114;
+    const walletX = zones.hudWalletRect.x + zones.hudWalletRect.w * 0.5;
+    const walletY = zones.hudWalletRect.y + zones.hudWalletRect.h * 0.5;
+    const marginX = isPortrait ? 52 : 66;
 
     for (const av of this.avalanches) {
-      const elapsed = av.maxLife - av.life;
-      const alpha = Math.min(1, Math.min(elapsed / 0.08, av.life / 0.35));
+      const elapsed = Math.max(0, av.maxLife - av.life);
+      const t = Math.max(0, Math.min(1, elapsed / Math.max(0.1, av.maxLife)));
+      const fadeIn = Math.min(1, elapsed / 0.07);
+      const fadeOut = Math.min(1, av.life / 0.28);
+      const alpha = Math.max(0, Math.min(1, Math.min(fadeIn, fadeOut)));
 
-      // Punchy bouncy scale: starts ~1.30x on arrival and settles smoothly to 1.04x!
+      // Smooth upward arc from customer card top edge toward Top Wallet (NEVER dips into customer cards!)
+      const holdFrac = 0.28;
+      let curX = av.startX;
+      let curY = av.startY;
+      let glideShrink = 1;
+      if (t < holdFrac) {
+        const p = t / holdFrac;
+        curX = av.startX;
+        curY = av.startY - p * 5;
+      } else {
+        const g = (t - holdFrac) / (1 - holdFrac);
+        const ease = g * g * (3 - 2 * g);
+        const targetX = Number.isFinite(av.targetX) ? av.targetX : walletX;
+        const targetY = Number.isFinite(av.targetY) ? av.targetY : walletY;
+        const archLift = Math.sin(g * Math.PI) * 12;
+        curX = av.startX + (targetX - av.startX) * ease;
+        curY = Math.min(av.startY - 4, av.startY - 5 + (targetY + 8 - (av.startY - 5)) * ease - archLift);
+        glideShrink = 1 - ease * 0.24;
+      }
+      curX = Math.max(marginX, Math.min(width - marginX, curX));
+      curY = Math.max(zones.hudBar.h + 10, curY);
+      av.x = curX;
+      av.y = curY;
+
+      // Punchy elastic pop on spawn settling cleanly during flight
       const bounceScale =
-        elapsed < 0.26
-          ? 1.04 + 0.26 * Math.exp(-elapsed * 13) * Math.cos(elapsed * 20)
-          : 1.04;
+        (elapsed < 0.24
+          ? 1.04 + 0.28 * Math.exp(-elapsed * 14) * Math.cos(elapsed * 22)
+          : 1.02) * glideShrink;
 
-      // Subtle vertical float capped at 4px so Lane 0 & Lane 1 NEVER collide!
-      const laneCenterY = lane0BaseY + av.lane * laneSpacing - Math.min(4, elapsed * 3.5);
       const validFactors = av.factors.filter((f) => Number.isFinite(f) && f > 1.01);
-      const factorPart = validFactors.map((f) => formatMult(f)).join(' ');
-      const formulaText = factorPart
-        ? `${formatCNMoney(av.base, true)} ${factorPart} = ${formatCNDelta(av.total, true)}!`
-        : `${formatCNMoney(av.base, true)} → ${formatCNDelta(av.total, true)}!`;
-
-      const boxW = Math.min(
-        width - 24,
-        Math.max(
-          isPortrait ? 186 : 204,
-          Math.round((formulaText.length * 7.2 + 24) * Math.min(1.08, bounceScale)),
-        ),
-      );
-      const boxH = Math.round(baseH * Math.min(1.06, bounceScale));
-      const cx = width * 0.5;
-      const bx = cx - boxW / 2;
-      const by = laneCenterY - boxH / 2;
-      const flash = Math.floor(this.time * 14) % 2 === 0;
+      const combinedMult = validFactors.reduce((acc, f) => acc * f, 1);
+      const tagChars = Array.from(av.tag || '');
+      const leadingIcon =
+        tagChars.length > 0 && /[^\u4e00-\u9fa5A-Za-z0-9\s]/.test(tagChars[0])
+          ? tagChars[0]
+          : '🔥';
+      const miniMultTag =
+        combinedMult > 1.05 ? `${leadingIcon} ${formatMult(combinedMult)}` : av.tag;
+      const payoutText = `${formatCNDelta(av.total, true)}!`;
+      const flash = Math.floor(this.time * 16) % 2 === 0;
+      const maxTextW = isPortrait ? 136 : 168;
+      const tagGapY = (isPortrait ? 12.5 : 11.5) * Math.max(0.82, glideShrink);
 
       this.queueHdDraw(88, (hdCtx, metrics) => {
         hdCtx.save();
-        hdCtx.globalAlpha = Math.max(0, Math.min(1, alpha));
+        hdCtx.globalAlpha = alpha;
 
-        drawHdBox(
-          hdCtx,
-          bx,
-          by,
-          boxW,
-          boxH,
-          metrics,
-          rgba('#1A0918', 0.94),
-          flash ? PALETTE.zxYellow : PALETTE.ultAmber,
-          PALETTE.zxYellowLight,
-          1.3,
-        );
+        // Crisp frameless mini glowing multiplier tag tucked cleanly above main payout (`🔥 ×12.5`)
+        if (miniMultTag) {
+          drawHdText(hdCtx, miniMultTag, curX, curY - tagGapY, metrics, {
+            size: isPortrait ? 9.5 : 8.5,
+            minCssSize: 12,
+            maxWidth: maxTextW,
+            color: flash ? PALETTE.zxWhite : PALETTE.neonCyan,
+            outlineColor: '#0A0418',
+            outlineWidth: 3.4,
+            glowColor: PALETTE.neonCyan,
+            glowBlur: 8,
+            scaleX: bounceScale,
+            scaleY: bounceScale,
+            align: 'center',
+            baseline: 'middle',
+          });
+        }
 
-        // Top mini tag (`🎆 冰火雪崩!` / `🔥 爆油暴击!` / `⚡ 黄金时刻!`)
-        drawHdText(hdCtx, av.tag, cx, by + boxH * 0.28, metrics, {
-          size: (isPortrait ? 9 : 7.5) * Math.min(1.12, bounceScale),
-          minCssSize: 12,
-          maxLogicalHeight: boxH * 0.36,
-          maxWidth: boxW - 12,
-          color: PALETTE.neonCyan,
-          outlineColor: '#0A0614',
-          outlineWidth: 2.2,
+        // Bold frameless blazing gold/white payout (`+¥1.85万!`) — ZERO solid black box!
+        drawHdText(hdCtx, payoutText, curX, curY, metrics, {
+          size: isPortrait ? 14 : 13,
+          minCssSize: 16,
+          maxWidth: maxTextW,
+          gradientColors: [PALETTE.supernovaWhite, flash ? PALETTE.zxYellowLight : PALETTE.zxYellow],
+          outlineColor: '#240504',
+          outlineWidth: 4.2,
+          innerOutlineColor: PALETTE.ultAmber,
+          innerOutlineWidth: 1.2,
+          glowColor: PALETTE.ultGold,
+          glowBlur: 11,
+          scaleX: bounceScale,
+          scaleY: bounceScale,
           align: 'center',
           baseline: 'middle',
-        });
-
-        // Main blazing gold equation formula with thick dark stroke!
-        drawHdText(hdCtx, formulaText, cx, by + boxH * 0.7, metrics, {
-          size: (isPortrait ? 11 : 9.8) * Math.min(1.14, bounceScale),
-          minCssSize: 14.5,
-          maxLogicalHeight: boxH * 0.48,
-          maxWidth: boxW - 12,
-          color: flash ? PALETTE.zxYellowLight : PALETTE.zxYellow,
-          outlineColor: '#2B0804',
-          outlineWidth: 3.4,
-          align: 'center',
-          baseline: 'middle',
-          mono: false,
         });
 
         hdCtx.restore();
@@ -7566,11 +8523,12 @@ export class PixelRenderer {
   }
 
   /**
-   * 🎬 Cinematic 「超级大爆」 Bullet-Time Slow-Motion full-viewport overlay on Layer 2:
-   *   1. Dark radial vignette framing all 4 edges (`rgba(5, 8, 22, 0.56)` -> transparent center)
-   *   2. Expanding golden radial shockwave ring (`shockwaveProgress: 0 -> 1`)
-   *   3. Flying golden pixel sparkles orbiting the burst center
-   *   4. Bold centered razor-sharp HD Cinema Burst Banner with crimson-gold double border!
+   * 🎬 Zero-Occlusion Cinematic 「超级大爆」 Bullet-Time Slow-Motion Overlay on Layer 2:
+   *   1. Sleek outer-edge radial vignette with PURE transparent center (`0..0.45`) so customers stay 100% bright!
+   *   2. Expanding golden radial shockwave ring (`shockwaveProgress: 0 -> 1`) + crimson echo
+   *   3. Flying golden pixel sparkles radiating outward
+   *   4. Ultra-thin translucent luminous kinetic light-ribbon (`height 22–26px`, fading to transparent at ends)
+   *      tucked strictly along the bottom edge of the top signboard (ABOVE bossBar & customerSlots[0].y — 0 occlusion!).
    */
   private drawBulletTimeCinemaOverlay(
     ctx: CanvasRenderingContext2D,
@@ -7593,16 +8551,14 @@ export class PixelRenderer {
 
     ctx.save();
 
-    // 1. Cinematic Dark Radial Vignette around all 4 screen edges
+    // 1. Sleek Outer-Edge Radial Vignette — pure transparent center `0..0.45` keeps customers 100% unobstructed!
     if (typeof ctx.createRadialGradient === 'function') {
-      const vig = ctx.createRadialGradient(cx, cy, maxRadius * 0.28, cx, cy, maxRadius * 1.02);
+      const vig = ctx.createRadialGradient(cx, cy, 0, cx, cy, maxRadius * 1.02);
       vig.addColorStop(0, 'rgba(5, 8, 22, 0)');
-      vig.addColorStop(0.62, rgba('#050816', 0.24 * masterAlpha));
-      vig.addColorStop(1, rgba('#050816', 0.62 * masterAlpha));
+      vig.addColorStop(0.45, 'rgba(5, 8, 22, 0)');
+      vig.addColorStop(0.76, rgba('#050816', 0.22 * masterAlpha));
+      vig.addColorStop(1, rgba('#050816', 0.56 * masterAlpha));
       ctx.fillStyle = vig;
-      ctx.fillRect(0, 0, canvasW, canvasH);
-    } else {
-      ctx.fillStyle = rgba('#050816', 0.28 * masterAlpha);
       ctx.fillRect(0, 0, canvasW, canvasH);
     }
 
@@ -7652,90 +8608,120 @@ export class PixelRenderer {
       ctx.fillRect(sx, sy - spUnit * 2, spUnit, spUnit * 4 + 1);
     }
 
-    // 4. Centered Razor-Sharp HD Cinema Burst Banner with Crimson-Gold Double Border!
+    // 4. Ultra-Thin Translucent Luminous Kinetic Light-Ribbon tucked strictly ABOVE customerSlots[0].y!
     const isPortrait = layout.orientation === 'portrait';
-    const bannerW = isPortrait ? 308 : 386;
-    const bannerH = isPortrait ? 64 : 60;
-    const popScale = 1 + 0.18 * Math.exp(-p * 8.5) * Math.cos(p * 14);
-    const scaledW = bannerW * Math.min(1.12, popScale);
-    const scaledH = bannerH * Math.min(1.1, popScale);
-    const bx = (layout.width - scaledW) * 0.5;
-    const by = layout.height * (isPortrait ? 0.36 : 0.43) - scaledH * 0.5;
+    const minCustomerY = layout.customerSlots[0]?.y ?? (isPortrait ? 111 : 92);
+    const ribbonH = isPortrait ? 26 : 22;
+    // Landscape: y = 46..68 (clears bossBar @ 71 & customerSlots @ 92/98!)
+    // Portrait:  y = 62..88 (clears bossBar @ 90 & customerSlots @ 111/119!)
+    const ribbonY = Math.min(isPortrait ? 62 : 46, minCustomerY - ribbonH - 4);
+    const ribbonW = isPortrait ? layout.width - 12 : Math.min(540, layout.width - 40);
+    const ribbonX = (layout.width - ribbonW) * 0.5;
     const pulse = Math.floor(this.time * 16) % 2 === 0;
-
-    // Screen-space zero-shake metrics so the Cinema Banner stays dead-center razor-sharp!
+    const popScale = 1 + 0.12 * Math.exp(-p * 9) * Math.cos(p * 14);
     const cleanMetrics: HdMetrics = { ...metrics, shakeX: 0, shakeY: 0 };
+
+    const rxPx = Math.round(ribbonX * cleanMetrics.scaleX);
+    const ryPx = Math.round(ribbonY * cleanMetrics.scaleY);
+    const rwPx = Math.round(ribbonW * cleanMetrics.scaleX);
+    const rhPx = Math.round(ribbonH * cleanMetrics.scaleY);
 
     ctx.globalAlpha = masterAlpha;
 
-    // Outer blazing gold frame
-    drawHdBox(
-      ctx,
-      bx - 3,
-      by - 3,
-      scaledW + 6,
-      scaledH + 6,
-      cleanMetrics,
-      rgba('#4A0714', 0.96),
-      pulse ? PALETTE.zxWhite : accentCol,
-      PALETTE.zxYellowLight,
-      1.8,
-    );
-    // Inner obsidian-crimson arcade frame
-    drawHdBox(
-      ctx,
-      bx,
-      by,
-      scaledW,
-      scaledH,
-      cleanMetrics,
-      rgba('#1E040C', 0.97),
-      PALETTE.bulletCrimson,
-      accentCol,
-      1.2,
-    );
+    // Translucent horizontal light-ribbon fading smoothly to transparent at both ends
+    if (typeof ctx.createLinearGradient === 'function') {
+      const bgGrad = ctx.createLinearGradient(rxPx, ryPx, rxPx + rwPx, ryPx);
+      bgGrad.addColorStop(0, 'rgba(42, 6, 24, 0)');
+      bgGrad.addColorStop(0.14, rgba('#2A0618', 0.46));
+      bgGrad.addColorStop(0.5, rgba('#2A0618', 0.56));
+      bgGrad.addColorStop(0.86, rgba('#2A0618', 0.46));
+      bgGrad.addColorStop(1, 'rgba(42, 6, 24, 0)');
+      ctx.fillStyle = bgGrad;
+      ctx.fillRect(rxPx, ryPx, rwPx, rhPx);
 
-    // Subtle diagonal gold kinetic speed slash inside banner
-    const px = Math.round(bx * cleanMetrics.scaleX);
-    const py = Math.round(by * cleanMetrics.scaleY);
-    const pw = Math.round(scaledW * cleanMetrics.scaleX);
-    const ph = Math.round(scaledH * cleanMetrics.scaleY);
-    ctx.fillStyle = rgba(accentCol, 0.14);
+      // Shimmering gold top & bottom kinetic hairline borders fading at both ends
+      const lineGrad = ctx.createLinearGradient(rxPx, ryPx, rxPx + rwPx, ryPx);
+      lineGrad.addColorStop(0, rgba(accentCol, 0));
+      lineGrad.addColorStop(0.22, rgba(accentCol, 0.85));
+      lineGrad.addColorStop(0.5, rgba(PALETTE.zxWhite, 0.98));
+      lineGrad.addColorStop(0.78, rgba(accentCol, 0.85));
+      lineGrad.addColorStop(1, rgba(accentCol, 0));
+      const lineH = Math.max(1.5, 1.5 * cleanMetrics.dpr);
+      ctx.fillStyle = lineGrad;
+      ctx.fillRect(rxPx, ryPx, rwPx, lineH);
+      ctx.fillRect(rxPx, ryPx + rhPx - lineH, rwPx, lineH);
+    } else {
+      ctx.fillStyle = rgba('#2A0618', 0.54);
+      ctx.fillRect(rxPx, ryPx, rwPx, rhPx);
+    }
+
+    // Sweeping diagonal kinetic golden light-sheen gliding across the ribbon
+    const sheenX = rxPx + rwPx * (0.1 + p * 0.72);
+    const sheenW = rwPx * 0.14;
+    ctx.fillStyle = rgba(PALETTE.zxYellowLight, 0.22);
     ctx.beginPath();
-    ctx.moveTo(px + pw * 0.14, py + 4);
-    ctx.lineTo(px + pw * 0.46, py + 4);
-    ctx.lineTo(px + pw * 0.34, py + ph - 4);
-    ctx.lineTo(px + pw * 0.02, py + ph - 4);
+    ctx.moveTo(sheenX, ryPx);
+    ctx.lineTo(sheenX + sheenW, ryPx);
+    ctx.lineTo(sheenX + sheenW - rhPx * 0.5, ryPx + rhPx);
+    ctx.lineTo(sheenX - rhPx * 0.5, ryPx + rhPx);
     ctx.closePath();
     ctx.fill();
 
     const titleText = bt.bannerTitle || '⚡ 满堂爆金 · 超级大爆!';
-    const subText = bt.bannerSub || '★ 超级大爆 ★';
+    const subText = bt.bannerSub || '';
 
-    drawHdText(ctx, titleText, layout.width * 0.5, by + scaledH * 0.36, cleanMetrics, {
-      size: isPortrait ? 15.5 : 15,
-      minCssSize: 18,
-      maxLogicalHeight: scaledH * 0.46,
-      maxWidth: scaledW - 18,
-      color: pulse ? PALETTE.zxWhite : PALETTE.bulletGold,
-      outlineColor: '#36040C',
-      outlineWidth: 4.0,
-      align: 'center',
-      baseline: 'middle',
-    });
-
-    if (subText) {
-      drawHdText(ctx, subText, layout.width * 0.5, by + scaledH * 0.74, cleanMetrics, {
-        size: isPortrait ? 11.5 : 10.5,
-        minCssSize: 14,
-        maxLogicalHeight: scaledH * 0.34,
-        maxWidth: scaledW - 18,
-        color: PALETTE.neonCyan,
-        outlineColor: '#0A0618',
-        outlineWidth: 2.8,
+    if (!isPortrait) {
+      // Landscape (`640×360` -> Desktop `1280×720` & Mobile Landscape `844×390`):
+      // Single razor-sharp neon horizontal line so text stays spacious & crisp with 0 crowding!
+      const combined = subText ? `${titleText}  ✦  ${subText}` : titleText;
+      drawHdText(ctx, combined, layout.width * 0.5, ribbonY + ribbonH * 0.52, cleanMetrics, {
+        size: 12.2,
+        minCssSize: 13.5,
+        maxLogicalHeight: ribbonH - 4,
+        maxWidth: ribbonW - 28,
+        gradientColors: [PALETTE.supernovaWhite, pulse ? PALETTE.zxYellowLight : accentCol],
+        outlineColor: '#2B0410',
+        outlineWidth: 3.8,
+        glowColor: accentCol,
+        glowBlur: 10,
+        scaleX: Math.min(1.1, popScale),
+        scaleY: Math.min(1.1, popScale),
         align: 'center',
         baseline: 'middle',
       });
+    } else {
+      // Portrait (`360×640` -> Mobile Portrait `390×844`):
+      // Crisp 2-tier neon callout strictly inside `ribbonH = 26` (`y = 62..88`, >=23px above customers!)
+      drawHdText(ctx, titleText, layout.width * 0.5, ribbonY + 9, cleanMetrics, {
+        size: 11.2,
+        minCssSize: 12,
+        maxLogicalHeight: 11.5,
+        maxWidth: ribbonW - 18,
+        gradientColors: [PALETTE.supernovaWhite, pulse ? PALETTE.zxYellowLight : accentCol],
+        outlineColor: '#2B0410',
+        outlineWidth: 3.6,
+        glowColor: accentCol,
+        glowBlur: 9,
+        scaleX: Math.min(1.08, popScale),
+        scaleY: Math.min(1.08, popScale),
+        align: 'center',
+        baseline: 'middle',
+      });
+      if (subText) {
+        drawHdText(ctx, subText, layout.width * 0.5, ribbonY + 20.5, cleanMetrics, {
+          size: 8.6,
+          minCssSize: 9.5,
+          maxLogicalHeight: 8.5,
+          maxWidth: ribbonW - 20,
+          color: PALETTE.neonCyan,
+          outlineColor: '#0A0618',
+          outlineWidth: 2.6,
+          glowColor: PALETTE.neonCyan,
+          glowBlur: 6,
+          align: 'center',
+          baseline: 'middle',
+        });
+      }
     }
 
     ctx.restore();
@@ -7798,18 +8784,91 @@ export class PixelRenderer {
     }
   }
 
-  private queueFloatingTexts(): void {
+  private queueFloatingTexts(
+    zones: StallZoneBoxes,
+    shiftReadyToClose: boolean,
+    btActive: boolean,
+  ): void {
+    const isPortrait = this.orientation === 'portrait';
     const maxW = Math.min(168, getLogicalDimensions(this.orientation).width - 20);
+    const cs = zones.closeShiftRect;
+    const sb = zones.signboard;
+    const btClearY = isPortrait ? 94 : 74;
+    const avPadX = isPortrait ? 140 : 165;
     for (let i = 0; i < this.floatingTexts.length; i++) {
       const ft = this.floatingTexts[i];
-      const alpha = Math.min(1, (ft.life / ft.maxLife) * 1.6);
+
+      // Bullet-Time Polish: never let floating toasts stamp across the top Bullet-Time kinetic light-ribbon!
+      if (btActive && ft.y < btClearY) {
+        continue;
+      }
+
+      // Close-Shift Polish: suppress floating texts colliding with `zones.closeShiftRect` OR top `正新鸡排` signboard!
+      if (shiftReadyToClose) {
+        const hitCloseShift =
+          ft.x >= cs.x - 48 &&
+          ft.x <= cs.x + cs.w + 48 &&
+          ft.y >= cs.y - 18 &&
+          ft.y <= cs.y + cs.h + 18;
+        const hitSignboard =
+          ft.y >= sb.y - 6 &&
+          ft.y <= sb.y + sb.h + 8 &&
+          ft.x >= sb.x - 40 &&
+          ft.x <= sb.x + sb.w + 40;
+        if (hitCloseShift || hitSignboard) continue;
+      }
+
+      // Avalanche Priority: skip floating toasts that would collide with an active frameless `+¥...万!` avalanche!
+      if (this.avalanches.length > 0) {
+        let hitAvalanche = false;
+        for (let a = 0; a < this.avalanches.length; a++) {
+          const av = this.avalanches[a];
+          if (Math.abs(ft.x - av.x) < avPadX && Math.abs(ft.y - av.y) < 28) {
+            hitAvalanche = true;
+            break;
+          }
+        }
+        if (hitAvalanche) continue;
+      }
+
+      // Mobile Portrait Polish: keep `备料裹粉` (`智能下锅` / `炸鸡腿` / `香酥鸡块`) 100% unobstructed!
+      if (
+        isPortrait &&
+        ft.y >= zones.prepZone.y - 6 &&
+        ft.y <= zones.prepZone.y + zones.prepZone.h + 6
+      ) {
+        continue;
+      }
+
+      const elapsed = Math.max(0, ft.maxLife - ft.life);
+      const alpha = Math.min(1, (ft.life / ft.maxLife) * 1.65);
+      const popScale =
+        elapsed < 0.16
+          ? 1 + 0.24 * Math.exp(-elapsed * 16) * Math.cos(elapsed * 22)
+          : 1;
+      const isGolden =
+        ft.color === PALETTE.zxYellow ||
+        ft.color === PALETTE.zxYellowLight ||
+        ft.color === PALETTE.ultGold ||
+        ft.color === PALETTE.neonGold;
+      const glowCol = isGolden
+        ? PALETTE.ultGold
+        : ft.color === PALETTE.neonGreen
+          ? PALETTE.neonGreen
+          : PALETTE.neonCyan;
+
       this.queueHdText(80, ft.text, ft.x, ft.y, {
-        size: ft.big ? 10.5 : 8.5,
-        minCssSize: ft.big ? 14.5 : 12.5,
+        size: ft.big ? 11.2 : 9.2,
+        minCssSize: ft.big ? 14.5 : 13,
         maxWidth: maxW,
         color: ft.color,
-        outlineColor: '#050712',
-        outlineWidth: ft.big ? 2.9 : 2.3,
+        gradientColors: isGolden ? [PALETTE.supernovaWhite, ft.color] : undefined,
+        outlineColor: '#0A0412',
+        outlineWidth: ft.big ? 3.8 : 3.2,
+        glowColor: glowCol,
+        glowBlur: ft.big ? 9 : 6,
+        scaleX: popScale,
+        scaleY: popScale,
         align: 'center',
         baseline: 'middle',
         alpha,
@@ -8649,6 +9708,13 @@ export class PixelRenderer {
     }
   }
 
+  /**
+   * 4-Edge Dynamic Elemental Energy Border for ALL 4 Full-Screen Spectacle Ultimates (Layer 1, 0 text):
+   *   - golden_oil_tower      : Burning molten fire rings & leaping flame tongues along all 4 edges
+   *   - chili_street_takeover : Crackling crimson-magenta-violet plasma arcs & jagged spikes
+   *   - hundred_pigeon_raid   : Supersonic gold-cyan-white wind streaks tearing around all 4 edges
+   *   - aurora_chip_nuke      : Flowing tri-color violet-cyan-gold aurora plasma energy waves
+   */
   private drawSpectacleBorder(
     ctx: CanvasRenderingContext2D,
     w: number,
@@ -8656,27 +9722,153 @@ export class PixelRenderer {
     spec: SpectacleState,
   ): void {
     const def = SPECTACLE_DEFINITIONS[spec.kind] ?? SPECTACLE_DEFINITIONS.golden_oil_tower;
-    const step = 10;
-    const phase = Math.floor(this.time * 22);
-    ctx.fillStyle = rgba(def.accentColor, 0.18);
-    ctx.fillRect(0, 0, w, 5);
-    ctx.fillRect(0, h - 5, w, 5);
-    ctx.fillRect(0, 0, 5, h);
-    ctx.fillRect(w - 5, 0, 5, h);
+    const climaxBoost = spec.climaxFired ? 2 : 0;
+    const glowThick = 9 + climaxBoost;
 
-    for (let x = 0, idx = 0; x < w; x += step, idx++) {
-      const m = (idx + phase) % 3;
-      const col = m === 0 ? PALETTE.zxWhite : m === 1 ? def.accentColor : def.secondaryColor;
-      ctx.fillStyle = col;
-      ctx.fillRect(x, 0, Math.min(step - 1, w - x), 3);
-      ctx.fillRect(x, h - 3, Math.min(step - 1, w - x), 3);
+    // 1. Soft translucent elemental rim glow along all 4 edges
+    ctx.fillStyle = rgba(def.accentColor, spec.climaxFired ? 0.34 : 0.24);
+    ctx.fillRect(0, 0, w, glowThick);
+    ctx.fillRect(0, h - glowThick, w, glowThick);
+    ctx.fillRect(0, 0, glowThick, h);
+    ctx.fillRect(w - glowThick, 0, glowThick, h);
+
+    if (spec.kind === 'golden_oil_tower') {
+      // Burning elemental fire tongues & ember sparks licking inward along ALL 4 edges!
+      const step = 8;
+      for (let x = 0, i = 0; x < w; x += step, i++) {
+        const waveT = Math.sin(this.time * 16 + i * 0.9) * 0.5 + 0.5;
+        const waveB = Math.cos(this.time * 18 - i * 1.1) * 0.5 + 0.5;
+        const fTop = Math.round(4 + waveT * (5 + climaxBoost));
+        const fBot = Math.round(4 + waveB * (5 + climaxBoost));
+
+        ctx.fillStyle = PALETTE.dragonCrimson;
+        ctx.fillRect(x, 0, step, fTop);
+        ctx.fillRect(x, h - fBot, step, fBot);
+
+        ctx.fillStyle = PALETTE.dragonAmber;
+        ctx.fillRect(x + 1, 0, step - 2, Math.max(2, fTop - 2));
+        ctx.fillRect(x + 1, h - Math.max(2, fBot - 2), step - 2, Math.max(2, fBot - 2));
+
+        ctx.fillStyle = waveT > 0.65 ? PALETTE.zxWhite : PALETTE.zxYellow;
+        ctx.fillRect(x + 2, 0, Math.max(2, step - 4), Math.max(2, Math.floor(fTop * 0.45)));
+        ctx.fillStyle = waveB > 0.65 ? PALETTE.zxWhite : PALETTE.zxYellow;
+        ctx.fillRect(
+          x + 2,
+          h - Math.max(2, Math.floor(fBot * 0.45)),
+          Math.max(2, step - 4),
+          Math.max(2, Math.floor(fBot * 0.45)),
+        );
+      }
+      for (let y = 0, i = 0; y < h; y += step, i++) {
+        const waveL = Math.sin(this.time * 17 + i * 1.05) * 0.5 + 0.5;
+        const waveR = Math.cos(this.time * 15 - i * 0.95) * 0.5 + 0.5;
+        const fL = Math.round(4 + waveL * (5 + climaxBoost));
+        const fR = Math.round(4 + waveR * (5 + climaxBoost));
+
+        ctx.fillStyle = PALETTE.dragonCrimson;
+        ctx.fillRect(0, y, fL, step);
+        ctx.fillRect(w - fR, y, fR, step);
+        ctx.fillStyle = PALETTE.dragonGold;
+        ctx.fillRect(0, y + 1, Math.max(2, fL - 2), step - 2);
+        ctx.fillRect(w - Math.max(2, fR - 2), y + 1, Math.max(2, fR - 2), step - 2);
+        ctx.fillStyle = PALETTE.zxWhite;
+        ctx.fillRect(0, y + 2, 2, Math.max(2, step - 4));
+        ctx.fillRect(w - 2, y + 2, 2, Math.max(2, step - 4));
+      }
+      return;
     }
-    for (let y = 0, idx = 0; y < h; y += step, idx++) {
-      const m = (idx + phase) % 3;
-      const col = m === 0 ? def.accentColor : m === 1 ? PALETTE.zxWhite : def.secondaryColor;
+
+    if (spec.kind === 'chili_street_takeover') {
+      // Crackling crimson-magenta-violet plasma arcs racing around ALL 4 edges!
+      const tick = Math.floor(this.time * 24);
+      const seg = 10;
+      for (let x = 0, i = 0; x < w; x += seg, i++) {
+        const jagT = 2 + (((tick * 7 + i * 13) % 7) + climaxBoost);
+        const jagB = 2 + (((tick * 11 + i * 17) % 7) + climaxBoost);
+        const col = (i + tick) % 3 === 0 ? PALETTE.auroraPurple : PALETTE.chiliCrimson;
+        ctx.fillStyle = col;
+        ctx.fillRect(x, 0, seg, jagT);
+        ctx.fillRect(x, h - jagB, seg, jagB);
+        ctx.fillStyle = (i + tick) % 2 === 0 ? PALETTE.zxYellow : PALETTE.zxWhite;
+        ctx.fillRect(x + 2, Math.max(0, jagT - 2), seg - 4, 2);
+        ctx.fillRect(x + 2, Math.min(h - 2, h - jagB), seg - 4, 2);
+      }
+      for (let y = 0, i = 0; y < h; y += seg, i++) {
+        const jagL = 2 + (((tick * 9 + i * 19) % 7) + climaxBoost);
+        const jagR = 2 + (((tick * 13 + i * 23) % 7) + climaxBoost);
+        const col = (i + tick) % 3 === 0 ? PALETTE.chiliMagenta : PALETTE.chiliCrimson;
+        ctx.fillStyle = col;
+        ctx.fillRect(0, y, jagL, seg);
+        ctx.fillRect(w - jagR, y, jagR, seg);
+        ctx.fillStyle = (i + tick) % 2 === 0 ? PALETTE.zxWhite : PALETTE.zxYellow;
+        ctx.fillRect(Math.max(0, jagL - 2), y + 2, 2, seg - 4);
+        ctx.fillRect(Math.min(w - 2, w - jagR), y + 2, 2, seg - 4);
+      }
+      return;
+    }
+
+    if (spec.kind === 'hundred_pigeon_raid') {
+      // High-velocity sonic wind streaks tearing rapidly around ALL 4 edges!
+      const streakW = 22;
+      const shift = Math.floor(this.time * 280);
+      ctx.fillStyle = PALETTE.ultGold;
+      ctx.fillRect(0, 0, w, 3);
+      ctx.fillRect(0, h - 3, w, 3);
+      ctx.fillRect(0, 0, 3, h);
+      ctx.fillRect(w - 3, 0, 3, h);
+
+      for (let x = -(shift % streakW), i = 0; x < w; x += streakW, i++) {
+        const col = i % 3 === 0 ? PALETTE.zxWhite : i % 3 === 1 ? PALETTE.sonicCyan : PALETTE.slashGold;
+        ctx.fillStyle = col;
+        ctx.fillRect(x, 2, streakW - 6, 3 + climaxBoost);
+        ctx.fillRect(w - x - streakW + 6, h - 5 - climaxBoost, streakW - 6, 3 + climaxBoost);
+      }
+      for (let y = -(shift % streakW), i = 0; y < h; y += streakW, i++) {
+        const col = i % 3 === 0 ? PALETTE.sonicCyan : i % 3 === 1 ? PALETTE.zxWhite : PALETTE.slashGold;
+        ctx.fillStyle = col;
+        ctx.fillRect(2, y, 3 + climaxBoost, streakW - 6);
+        ctx.fillRect(w - 5 - climaxBoost, h - y - streakW + 6, 3 + climaxBoost, streakW - 6);
+      }
+      return;
+    }
+
+    // `aurora_chip_nuke`: Flowing Tri-Color Aurora Energy Waves (#C25BFF + #38E2F2 + #FFE41E)!
+    const step = 8;
+    for (let x = 0, i = 0; x < w; x += step, i++) {
+      const wave = Math.sin(x * 0.045 + this.time * 9);
+      const thick = Math.round(4 + (wave * 0.5 + 0.5) * (4 + climaxBoost));
+      const col =
+        wave > 0.35
+          ? PALETTE.auroraCyan
+          : wave < -0.35
+            ? PALETTE.auroraPurple
+            : PALETTE.lightningGold;
       ctx.fillStyle = col;
-      ctx.fillRect(0, y, 3, Math.min(step - 1, h - y));
-      ctx.fillRect(w - 3, y, 3, Math.min(step - 1, h - y));
+      ctx.fillRect(x, 0, step, thick);
+      ctx.fillRect(x, h - thick, step, thick);
+      if ((i + Math.floor(this.time * 16)) % 4 === 0) {
+        ctx.fillStyle = PALETTE.zxWhite;
+        ctx.fillRect(x + 2, 1, 3, 2);
+        ctx.fillRect(x + 2, h - 3, 3, 2);
+      }
+    }
+    for (let y = 0, i = 0; y < h; y += step, i++) {
+      const wave = Math.cos(y * 0.045 - this.time * 9);
+      const thick = Math.round(4 + (wave * 0.5 + 0.5) * (4 + climaxBoost));
+      const col =
+        wave > 0.35
+          ? PALETTE.auroraPurple
+          : wave < -0.35
+            ? PALETTE.auroraCyan
+            : PALETTE.lightningGold;
+      ctx.fillStyle = col;
+      ctx.fillRect(0, y, thick, step);
+      ctx.fillRect(w - thick, y, thick, step);
+      if ((i + Math.floor(this.time * 16)) % 4 === 0) {
+        ctx.fillStyle = PALETTE.zxWhite;
+        ctx.fillRect(1, y + 2, 2, 3);
+        ctx.fillRect(w - 3, y + 2, 2, 3);
+      }
     }
   }
 
