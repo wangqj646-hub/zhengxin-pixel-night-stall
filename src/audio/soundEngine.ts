@@ -8,6 +8,7 @@ export interface BgmRuntimeState {
   fever: boolean;
   rush: boolean;
   boss?: boolean;
+  ultActive?: boolean;
   rainIntensity: number;
   activeFryers: number;
 }
@@ -271,6 +272,141 @@ const BOSS_LEAD_MELODY: Readonly<Record<number, MelodyNote>> = {
   126: { midi: 79, len: 2, vel: 1.04 }, // G5 -> resolves to A5
 };
 
+/**
+ * Bright ascending major pentatonic scale for v3.0 chain_trigger coin-pusher escalation:
+ * C5, D5, E5, G5, A5, C6, D6, E6, G6, A6, C7, D7, E7, G7
+ */
+const CHAIN_PENTATONIC_MIDI: readonly number[] = [
+  72, 74, 76, 79, 81, 84, 86, 88, 91, 93, 96, 98, 100, 103,
+];
+
+/**
+ * 8-bar Golden Time Ultimate ("鸡王黄金时刻") 156 BPM euphoric chord table in C major.
+ * Harmonically bridges seamlessly from both standard C-major night-market BGM and A-minor Boss BGM.
+ */
+const ULT_BAR_CHORDS: ReadonlyArray<{ first: readonly number[]; second?: readonly number[] }> = [
+  { first: [65, 69, 72, 76] }, // Bar 0: Fmaj7
+  { first: [67, 71, 74, 76] }, // Bar 1: G6
+  { first: [64, 67, 71, 74], second: [69, 72, 76, 79] }, // Bar 2: Em7 -> Am7
+  { first: [62, 65, 69, 72], second: [67, 71, 74, 77] }, // Bar 3: Dm7 -> G7
+  { first: [60, 64, 67, 71], second: [64, 67, 71, 74] }, // Bar 4: Cmaj7 -> Em7
+  { first: [69, 72, 76, 79], second: [67, 71, 74, 76] }, // Bar 5: Am7 -> G6
+  { first: [65, 69, 72, 76], second: [67, 71, 74, 77] }, // Bar 6: Fmaj7 -> G7
+  { first: [60, 64, 67, 69], second: [67, 71, 74, 77] }, // Bar 7: C6 -> G7 turnaround
+];
+
+/**
+ * Euphoric 16th-note arpeggio chord-tone index sequence for Golden Time Overdrive.
+ */
+const ULT_ARP_PATTERN: readonly number[] = [
+  0, 1, 2, 3, 1, 2, 3, 2, 0, 2, 3, 1, 2, 3, 2, 3,
+];
+
+/**
+ * Octave lift mask (+12 semitones when 1) giving bright octave arpeggio sparkle across every bar.
+ */
+const ULT_ARP_OCTAVE_MASK: readonly number[] = [
+  0, 0, 1, 1, 0, 1, 1, 0, 0, 1, 1, 1, 0, 1, 1, 1,
+];
+
+/**
+ * Driving octave pulse bass roots for 156 BPM Golden Time Overdrive.
+ */
+const ULT_BAR_BASS_ROOTS: ReadonlyArray<{ first: number; second: number }> = [
+  { first: 41, second: 41 }, // Bar 0: F2
+  { first: 43, second: 43 }, // Bar 1: G2
+  { first: 40, second: 45 }, // Bar 2: E2 -> A2
+  { first: 38, second: 43 }, // Bar 3: D2 -> G2
+  { first: 48, second: 40 }, // Bar 4: C3 -> E2
+  { first: 45, second: 43 }, // Bar 5: A2 -> G2
+  { first: 41, second: 43 }, // Bar 6: F2 -> G2
+  { first: 48, second: 43 }, // Bar 7: C3 -> G2
+];
+
+/**
+ * Soaring, euphoric 8-bar arcade hero melody for 156 BPM Golden Time Ultimate ("鸡王黄金时刻").
+ * Bars 0..3 deliver a complete 6.15-second explosive hype anthem; Bars 4..7 climb even higher!
+ */
+const ULT_LEAD_MELODY: Readonly<Record<number, MelodyNote>> = {
+  // Bar 0 (Fmaj7 — instant golden star-power takeoff!)
+  0: { midi: 88, len: 2, vel: 1.12 }, // E6
+  2: { midi: 91, len: 1, vel: 1.0 }, // G6
+  3: { midi: 93, len: 3, vel: 1.14 }, // A6
+  6: { midi: 91, len: 2, vel: 1.04 }, // G6
+  8: { midi: 88, len: 2, vel: 1.04 }, // E6
+  10: { midi: 84, len: 2, vel: 0.98 }, // C6
+  12: { midi: 86, len: 2, vel: 1.02 }, // D6
+  14: { midi: 88, len: 2, vel: 1.08 }, // E6
+
+  // Bar 1 (G6 — soaring euphoric lift!)
+  16: { midi: 91, len: 3, vel: 1.12 }, // G6
+  19: { midi: 88, len: 2, vel: 1.02 }, // E6
+  21: { midi: 86, len: 1, vel: 0.96 }, // D6
+  22: { midi: 88, len: 2, vel: 1.04 }, // E6
+  24: { midi: 91, len: 2, vel: 1.08 }, // G6
+  26: { midi: 93, len: 2, vel: 1.1 }, // A6
+  28: { midi: 95, len: 2, vel: 1.12 }, // B6
+  30: { midi: 91, len: 2, vel: 1.04 }, // G6
+
+  // Bar 2 (Em7 -> Am7 — royal-road climax leap!)
+  32: { midi: 95, len: 2, vel: 1.12 }, // B6
+  34: { midi: 93, len: 1, vel: 1.0 }, // A6
+  35: { midi: 91, len: 3, vel: 1.08 }, // G6
+  38: { midi: 88, len: 2, vel: 1.02 }, // E6
+  40: { midi: 96, len: 3, vel: 1.15 }, // C7!
+  43: { midi: 95, len: 2, vel: 1.04 }, // B6
+  45: { midi: 93, len: 3, vel: 1.08 }, // A6
+
+  // Bar 3 (Dm7 -> G7 — dazzling arcade turbo climb!)
+  48: { midi: 93, len: 2, vel: 1.1 }, // A6
+  50: { midi: 91, len: 2, vel: 1.04 }, // G6
+  52: { midi: 89, len: 2, vel: 1.02 }, // F6
+  54: { midi: 88, len: 2, vel: 1.02 }, // E6
+  56: { midi: 91, len: 2, vel: 1.08 }, // G6
+  58: { midi: 93, len: 2, vel: 1.1 }, // A6
+  60: { midi: 95, len: 2, vel: 1.12 }, // B6
+  62: { midi: 98, len: 2, vel: 1.15 }, // D7!
+
+  // Bar 4 (Cmaj7 -> Em7 — triumphant golden victory burst!)
+  64: { midi: 96, len: 3, vel: 1.15 }, // C7
+  67: { midi: 91, len: 2, vel: 1.04 }, // G6
+  69: { midi: 88, len: 1, vel: 0.98 }, // E6
+  70: { midi: 91, len: 2, vel: 1.04 }, // G6
+  72: { midi: 95, len: 3, vel: 1.12 }, // B6
+  75: { midi: 93, len: 2, vel: 1.04 }, // A6
+  77: { midi: 91, len: 3, vel: 1.06 }, // G6
+
+  // Bar 5 (Am7 -> G6 — sparkling turbo bounce!)
+  80: { midi: 93, len: 2, vel: 1.1 }, // A6
+  82: { midi: 96, len: 2, vel: 1.14 }, // C7
+  84: { midi: 95, len: 2, vel: 1.08 }, // B6
+  86: { midi: 93, len: 2, vel: 1.04 }, // A6
+  88: { midi: 91, len: 2, vel: 1.08 }, // G6
+  90: { midi: 88, len: 2, vel: 1.02 }, // E6
+  92: { midi: 86, len: 2, vel: 1.0 }, // D6
+  94: { midi: 88, len: 2, vel: 1.06 }, // E6
+
+  // Bar 6 (Fmaj7 -> G7 — unstoppable golden avalanche!)
+  96: { midi: 93, len: 2, vel: 1.1 }, // A6
+  98: { midi: 91, len: 2, vel: 1.04 }, // G6
+  100: { midi: 93, len: 2, vel: 1.08 }, // A6
+  102: { midi: 96, len: 2, vel: 1.14 }, // C7
+  104: { midi: 95, len: 2, vel: 1.1 }, // B6
+  106: { midi: 93, len: 2, vel: 1.06 }, // A6
+  108: { midi: 95, len: 2, vel: 1.12 }, // B6
+  110: { midi: 98, len: 2, vel: 1.15 }, // D7
+
+  // Bar 7 (C6 -> G7 — euphoric crown climax & seamless loop pickup!)
+  112: { midi: 96, len: 4, vel: 1.15 }, // C7
+  116: { midi: 91, len: 2, vel: 1.06 }, // G6
+  118: { midi: 93, len: 2, vel: 1.08 }, // A6
+  120: { midi: 91, len: 2, vel: 1.06 }, // G6
+  122: { midi: 88, len: 2, vel: 1.02 }, // E6
+  124: { midi: 91, len: 1, vel: 1.02 }, // G6
+  125: { midi: 93, len: 1, vel: 1.06 }, // A6
+  126: { midi: 95, len: 2, vel: 1.1 }, // B6 -> resolves into Bar 0
+};
+
 function midiToFreq(midi: number): number {
   return 440 * Math.pow(2, (midi - 69) / 12);
 }
@@ -335,6 +471,7 @@ export class SoundEngine {
     fever: false,
     rush: false,
     boss: false,
+    ultActive: false,
     rainIntensity: 0,
     activeFryers: 0,
   };
@@ -443,22 +580,25 @@ export class SoundEngine {
     const nextFever = Boolean(state.fever);
     const nextRush = Boolean(state.rush);
     const nextBoss = Boolean(state.boss);
+    const nextUltActive = Boolean(state.ultActive);
     const nextRain = clamp(state.rainIntensity, 0, 1);
     const nextFryers = Math.max(0, Math.round(Number.isFinite(state.activeFryers) ? state.activeFryers : 0));
 
     const prevBoss = Boolean(this.bgmState.boss);
+    const prevUltActive = Boolean(this.bgmState.ultActive);
     const changed =
       nextPlaying !== this.bgmState.playing ||
       nextFever !== this.bgmState.fever ||
       nextRush !== this.bgmState.rush ||
       nextBoss !== prevBoss ||
+      nextUltActive !== prevUltActive ||
       Math.abs(nextRain - this.bgmState.rainIntensity) > 0.004 ||
       nextFryers !== this.bgmState.activeFryers;
 
     if (!changed) return;
 
     const wasPlaying = this.bgmState.playing;
-    if (nextBoss !== prevBoss) {
+    if (nextBoss !== prevBoss || nextUltActive !== prevUltActive) {
       this.currentStep = 0;
     }
 
@@ -467,6 +607,7 @@ export class SoundEngine {
       fever: nextFever,
       rush: nextRush,
       boss: nextBoss,
+      ultActive: nextUltActive,
       rainIntensity: nextRain,
       activeFryers: nextFryers,
     };
@@ -582,6 +723,30 @@ export class SoundEngine {
           break;
         case 'crit_burst':
           this.sfxCritBurst(t);
+          break;
+        case 'chain_trigger':
+          this.sfxChainTrigger(t, cue.step);
+          break;
+        case 'oil_chain_pop':
+          this.sfxOilChainPop(t, cue.chainCount);
+          break;
+        case 'aroma_wave':
+          this.sfxAromaWave(t);
+          break;
+        case 'pigeon_recruit':
+          this.sfxPigeonRecruit(t, Boolean(cue.evolvedKing));
+          break;
+        case 'firework_avalanche':
+          this.sfxFireworkAvalanche(t, cue.intensity);
+          break;
+        case 'ult_ready':
+          this.sfxUltReady(t);
+          break;
+        case 'ult_activate':
+          this.sfxUltActivate(t);
+          break;
+        case 'card_starup':
+          this.sfxCardStarup(t, cue.level);
           break;
         case 'burnt_trash':
           this.sfxBurntTrash(t);
@@ -1037,16 +1202,18 @@ export class SoundEngine {
       }
     }
 
-    // Subtle BGM energy lift during BOSS / FEVER / RUSH while keeping lead tamed around 3.2kHz
-    const bgmGainTarget = this.bgmState.boss
-      ? this.bgmState.fever
-        ? 0.47
-        : 0.45
-      : this.bgmState.fever
-        ? 0.47
-        : this.bgmState.rush
-          ? 0.44
-          : 0.41;
+    // Subtle BGM energy lift during ULT OVERDRIVE / BOSS / FEVER / RUSH while keeping lead sweet
+    const bgmGainTarget = this.bgmState.ultActive
+      ? 0.5
+      : this.bgmState.boss
+        ? this.bgmState.fever
+          ? 0.47
+          : 0.45
+        : this.bgmState.fever
+          ? 0.47
+          : this.bgmState.rush
+            ? 0.44
+            : 0.41;
     if (this.bgmBus && (force || Math.abs(bgmGainTarget - this.lastBgmGainTarget) > 0.005)) {
       this.lastBgmGainTarget = bgmGainTarget;
       try {
@@ -1056,13 +1223,15 @@ export class SoundEngine {
       }
     }
 
-    const leadFilterFreq = this.bgmState.boss
-      ? this.bgmState.fever
-        ? 3350
-        : 3200
-      : this.bgmState.fever
-        ? 3650
-        : 3200;
+    const leadFilterFreq = this.bgmState.ultActive
+      ? 4400
+      : this.bgmState.boss
+        ? this.bgmState.fever
+          ? 3350
+          : 3200
+        : this.bgmState.fever
+          ? 3650
+          : 3200;
     if (this.bgmLeadFilter && (force || Math.abs(leadFilterFreq - this.lastLeadFilterFreq) > 15)) {
       this.lastLeadFilterFreq = leadFilterFreq;
       try {
@@ -1134,11 +1303,13 @@ export class SoundEngine {
       this.nextStepTime = now + 0.04;
     }
 
-    const bpm = this.bgmState.boss
-      ? 150
-      : this.bgmState.fever || this.bgmState.rush
-        ? 144
-        : 128;
+    const bpm = this.bgmState.ultActive
+      ? 156
+      : this.bgmState.boss
+        ? 150
+        : this.bgmState.fever || this.bgmState.rush
+          ? 144
+          : 128;
     const stepDur = 60 / bpm / 4; // 16th-note duration
 
     let safetyGuard = 0;
@@ -1152,6 +1323,11 @@ export class SoundEngine {
 
   private scheduleBgmStep(step: number, time: number, stepDur: number): void {
     if (!this.ctx || !this.bgmBus || !this.bgmLeadFilter) return;
+
+    if (this.bgmState.ultActive) {
+      this.scheduleUltBgmStep(step, time, stepDur);
+      return;
+    }
 
     if (this.bgmState.boss) {
       this.scheduleBossBgmStep(step, time, stepDur);
@@ -1282,6 +1458,101 @@ export class SoundEngine {
       this.scheduleHiHat(time, openHat, openHat ? 0.068 : 0.05);
     } else if (barStep === 3 || barStep === 7 || barStep === 11 || barStep === 15) {
       this.scheduleHiHat(time, false, 0.028);
+    }
+  }
+
+  private scheduleUltBgmStep(step: number, time: number, stepDur: number): void {
+    const bar = Math.floor(step / STEPS_PER_BAR);
+    const barStep = step % STEPS_PER_BAR;
+
+    // 1. Soaring Golden Time arcade hero lead (25% pulse + subtle upper sparkle bell on peak beats)
+    const leadNote = ULT_LEAD_MELODY[step];
+    if (leadNote) {
+      const noteDur = Math.max(stepDur * 0.65, leadNote.len * stepDur * 0.9);
+      this.scheduleLeadNote(leadNote.midi, time, noteDur, (leadNote.vel ?? 1) * 0.1);
+      if ((leadNote.vel ?? 1) >= 1.1 && barStep % 4 === 0) {
+        this.scheduleUltSparkleNote(Math.min(108, leadNote.midi + 12), time, stepDur * 1.15, 0.03);
+      }
+    }
+
+    // 2. Driving 156 BPM octave pulse bass groove (relentless root/+12 bounce + 16th syncopated pops)
+    const bassRoots = ULT_BAR_BASS_ROOTS[bar];
+    const rootMidi = barStep >= 8 ? bassRoots.second : bassRoots.first;
+    if (barStep % 2 === 0) {
+      const isOctaveUp = barStep % 4 === 2;
+      const bassMidi = isOctaveUp ? rootMidi + 12 : rootMidi;
+      this.scheduleBossBassNote(bassMidi, time, stepDur * 1.45, isOctaveUp ? 0.2 : 0.22);
+    } else if (barStep === 7 || barStep === 15) {
+      this.scheduleBossBassNote(rootMidi + 12, time, stepDur * 0.85, 0.165);
+    }
+
+    // 3. Euphoric bright 16th-note octave arpeggio sparkle (every single 16th step!)
+    const chordDef = ULT_BAR_CHORDS[bar];
+    const chord = barStep >= 8 && chordDef.second ? chordDef.second : chordDef.first;
+    const arpBaseMidi = chord[ULT_ARP_PATTERN[barStep] % chord.length];
+    const arpMidi = arpBaseMidi + (ULT_ARP_OCTAVE_MASK[barStep] ? 12 : 0);
+    this.scheduleArpNote(arpMidi, time, stepDur * 0.78, 0.052);
+
+    // Extra glassy golden octave bell sparkle on syncopated peaks
+    if (
+      barStep === 0 ||
+      barStep === 3 ||
+      barStep === 6 ||
+      barStep === 8 ||
+      barStep === 11 ||
+      barStep === 14
+    ) {
+      this.scheduleUltSparkleNote(Math.min(108, arpBaseMidi + 24), time, stepDur * 1.05, 0.036);
+    }
+
+    // 4. Turbo 156 BPM four-on-the-floor Golden Time arcade percussion
+    const isKick =
+      barStep === 0 ||
+      barStep === 4 ||
+      barStep === 8 ||
+      barStep === 12 ||
+      (bar % 2 === 1 && barStep === 14);
+    if (isKick) {
+      this.scheduleKick(time, 0.26);
+    }
+
+    const isSnare = barStep === 4 || barStep === 12;
+    const isUltFill =
+      ((bar === 1 || bar === 5) && barStep === 15) ||
+      ((bar === 3 || bar === 7) && (barStep === 14 || barStep === 15));
+    if (isSnare) {
+      this.scheduleSnare(time, 0.16);
+    } else if (isUltFill) {
+      this.scheduleSnare(time, barStep === 15 ? 0.145 : 0.115);
+    }
+
+    // Sparkling 16th disco hi-hats (open upbeat offbeats + crisp 16th shimmer)
+    if (barStep % 2 === 0) {
+      const openHat = barStep % 4 === 2;
+      this.scheduleHiHat(time, openHat, openHat ? 0.064 : 0.046);
+    } else {
+      this.scheduleHiHat(time, false, 0.026);
+    }
+  }
+
+  private scheduleUltSparkleNote(midi: number, time: number, dur: number, peakGain: number): void {
+    if (!this.ctx || !this.bgmLeadFilter) return;
+    try {
+      const osc = this.ctx.createOscillator();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(Math.min(7600, midiToFreq(midi)), time);
+
+      const env = this.ctx.createGain();
+      env.gain.setValueAtTime(0.0001, time);
+      env.gain.linearRampToValueAtTime(peakGain, time + 0.004);
+      env.gain.exponentialRampToValueAtTime(0.0001, time + dur);
+
+      osc.connect(env);
+      env.connect(this.bgmLeadFilter);
+      osc.start(time);
+      osc.stop(time + dur + 0.012);
+    } catch {
+      // Safe fallback.
     }
   }
 
@@ -3660,5 +3931,843 @@ export class SoundEngine {
       gain: 0.085,
       attack: 0.002,
     });
+  }
+
+  // ---------------------------------------------------------------------------
+  // v3.0 Chain Reactions, Pigeon King, Fireworks Avalanche, Star-Ups & Ultimate
+  // ---------------------------------------------------------------------------
+
+  private sfxChainTrigger(t: number, step: number): void {
+    // Crisp escalating harmonic synth ping climbing a bright major pentatonic scale (coin-pusher chain!)
+    const safeStep = Number.isFinite(step) ? step : 0;
+    const idx = clamp(Math.floor(Math.max(0, safeStep)), 0, CHAIN_PENTATONIC_MIDI.length - 1);
+    const rootMidi = CHAIN_PENTATONIC_MIDI[idx];
+    const rootFreq = midiToFreq(rootMidi);
+
+    // Snappy coin-pusher micro-tick transient
+    this.playNoiseBurst({
+      time: t,
+      dur: 0.015,
+      gain: 0.085,
+      filterType: 'highpass',
+      freqStart: 4600,
+      attack: 0.0015,
+    });
+
+    // Crisp harmonic synth ping core (triangle + 12.5% bright pulse)
+    this.playTone({
+      time: t,
+      dur: 0.165,
+      freqStart: rootFreq,
+      type: 'triangle',
+      gain: 0.18,
+      attack: 0.002,
+    });
+    this.playTone({
+      time: t,
+      dur: 0.095,
+      freqStart: rootFreq,
+      type: 'pulse125',
+      gain: 0.11,
+      attack: 0.002,
+      filterType: 'lowpass',
+      filterFreqStart: 5200,
+    });
+
+    // Shimmering fifth/octave harmonic echo ping
+    const harmonicFreq = Math.min(7600, idx >= 4 ? rootFreq * 2 : rootFreq * 1.5);
+    this.playTone({
+      time: t + 0.024,
+      dur: 0.16,
+      freqStart: harmonicFreq,
+      type: 'sine',
+      gain: 0.1,
+      attack: 0.002,
+    });
+
+    // Extra dazzling coin-pusher glitter glint on deep chains (step >= 5)
+    if (idx >= 5) {
+      this.playTone({
+        time: t + 0.044,
+        dur: 0.13,
+        freqStart: Math.min(7900, midiToFreq(Math.min(108, rootMidi + 12))),
+        type: 'sine',
+        gain: 0.07,
+        attack: 0.002,
+      });
+    }
+  }
+
+  private sfxOilChainPop(t: number, chainCount: number): void {
+    // Rapid firecracker sizzling oil-pop burst escalating in pitch with chainCount ("啪-啪-啪!")
+    const count = clamp(Math.floor(Number.isFinite(chainCount) ? chainCount : 1), 1, 8);
+    const pitchScale = Math.pow(1.09, count - 1);
+    const popCount = count <= 1 ? 2 : count <= 3 ? 3 : 4;
+
+    // Hot oil spray sizzle tail riding under the firecracker chain
+    this.playNoiseBurst({
+      time: t + 0.012,
+      dur: 0.14 + popCount * 0.024,
+      gain: 0.17,
+      filterType: 'highpass',
+      freqStart: clamp(4100 * Math.sqrt(pitchScale), 3800, 7200),
+      attack: 0.006,
+    });
+
+    for (let i = 0; i < popCount; i++) {
+      const popT = t + i * 0.036;
+      const bpStart = clamp((2650 + i * 520) * pitchScale, 1800, 8200);
+      const bpEnd = clamp((1400 + i * 260) * pitchScale, 900, 4800);
+
+      // Sharp firecracker oil crack ("啪!")
+      this.playNoiseBurst({
+        time: popT,
+        dur: 0.032,
+        gain: 0.25 + i * 0.014,
+        filterType: 'bandpass',
+        freqStart: bpStart,
+        freqEnd: bpEnd,
+        q: 1.5,
+        attack: 0.0015,
+      });
+
+      // Elastic hot-oil bubble snap pitch whip
+      this.playTone({
+        time: popT,
+        dur: 0.028,
+        freqStart: clamp((540 + i * 105) * pitchScale, 320, 2200),
+        freqEnd: clamp((165 + i * 28) * pitchScale, 110, 650),
+        type: 'sine',
+        gain: 0.18,
+        attack: 0.0015,
+      });
+
+      // Escalating 16-bit arcade oil-spark triad blip
+      const sparkMidi = clamp(72 + (count - 1) * 2 + i * 3, 72, 99);
+      this.playTone({
+        time: popT + 0.006,
+        dur: 0.072,
+        freqStart: midiToFreq(sparkMidi),
+        type: 'pulse25',
+        gain: 0.095,
+        attack: 0.002,
+        filterType: 'lowpass',
+        filterFreqStart: 4800,
+      });
+    }
+  }
+
+  private sfxAromaWave(t: number): void {
+    // Warm, airy filtered-noise + triangle whoosh sweep for spice contagion drifting across customers
+    // 1. Warm airy spice-steam breeze sweep
+    this.playNoiseBurst({
+      time: t,
+      dur: 0.35,
+      gain: 0.21,
+      filterType: 'bandpass',
+      freqStart: 420,
+      freqEnd: 2450,
+      q: 1.75,
+      attack: 0.065,
+      pink: true,
+    });
+    this.playNoiseBurst({
+      time: t + 0.085,
+      dur: 0.23,
+      gain: 0.085,
+      filterType: 'bandpass',
+      freqStart: 2750,
+      freqEnd: 4600,
+      q: 2.1,
+      attack: 0.045,
+    });
+
+    // 2. Warm dreamy triangle whoosh sweep with soft vibrato
+    if (this.ctx && this.sfxBus) {
+      const dur = 0.36;
+      const osc = this.ctx.createOscillator();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(329.6, t); // E4
+      osc.frequency.exponentialRampToValueAtTime(587.3, t + 0.2); // D5
+      osc.frequency.exponentialRampToValueAtTime(659.3, t + dur); // E5
+
+      const lfo = this.ctx.createOscillator();
+      lfo.type = 'sine';
+      lfo.frequency.setValueAtTime(6.5, t);
+      const lfoGain = this.ctx.createGain();
+      lfoGain.gain.setValueAtTime(14, t);
+      lfo.connect(lfoGain);
+      lfoGain.connect(osc.detune);
+
+      const filter = this.ctx.createBiquadFilter();
+      filter.type = 'lowpass';
+      filter.Q.setValueAtTime(1.3, t);
+      filter.frequency.setValueAtTime(920, t);
+      filter.frequency.exponentialRampToValueAtTime(2650, t + 0.2);
+      filter.frequency.exponentialRampToValueAtTime(1400, t + dur);
+
+      const env = this.ctx.createGain();
+      env.gain.setValueAtTime(0.0001, t);
+      env.gain.linearRampToValueAtTime(0.155, t + 0.06);
+      env.gain.setValueAtTime(0.13, t + 0.22);
+      env.gain.exponentialRampToValueAtTime(0.0001, t + dur + 0.015);
+
+      osc.connect(filter);
+      filter.connect(env);
+      env.connect(this.sfxBus);
+
+      osc.start(t);
+      lfo.start(t);
+      osc.stop(t + dur + 0.025);
+      lfo.stop(t + dur + 0.025);
+    }
+
+    // 3. Delicate enticing spice-contagion sparkle drift (A5 -> D6 -> G6)
+    [81, 86, 91].forEach((midi, i) => {
+      this.playTone({
+        time: t + 0.105 + i * 0.062,
+        dur: 0.21,
+        freqStart: midiToFreq(midi),
+        type: 'sine',
+        gain: 0.08 - i * 0.008,
+        attack: 0.014,
+      });
+    });
+  }
+
+  private sfxPigeonRecruit(t: number, evolvedKing: boolean): void {
+    // 1. Cheerful upbeat rising FM pigeon coo ("咕咕~!")
+    if (this.ctx && this.sfxBus) {
+      const syllables = [
+        { off: 0.0, dur: 0.095, fStart: 540, fPeak: 685, fEnd: 645 },
+        { off: 0.11, dur: 0.13, fStart: 605, fPeak: 790, fEnd: 830 },
+      ];
+      for (const s of syllables) {
+        const start = t + s.off;
+        const carrier = this.ctx.createOscillator();
+        carrier.type = 'sine';
+        carrier.frequency.setValueAtTime(s.fStart, start);
+        carrier.frequency.linearRampToValueAtTime(s.fPeak, start + s.dur * 0.5);
+        carrier.frequency.linearRampToValueAtTime(s.fEnd, start + s.dur);
+
+        const mod = this.ctx.createOscillator();
+        mod.type = 'sine';
+        mod.frequency.setValueAtTime(31, start);
+        const modGain = this.ctx.createGain();
+        modGain.gain.setValueAtTime(38, start);
+        mod.connect(modGain);
+        modGain.connect(carrier.frequency);
+
+        const env = this.ctx.createGain();
+        env.gain.setValueAtTime(0.0001, start);
+        env.gain.linearRampToValueAtTime(0.18, start + 0.02);
+        env.gain.exponentialRampToValueAtTime(0.0001, start + s.dur);
+
+        carrier.connect(env);
+        env.connect(this.sfxBus);
+
+        carrier.start(start);
+        mod.start(start);
+        carrier.stop(start + s.dur + 0.02);
+        mod.stop(start + s.dur + 0.02);
+      }
+    }
+
+    if (evolvedKing) {
+      // 2B. Glorious 5-note Royal Golden Brass + 16-bit Pulse Fanfare for 金冠鸽王 evolution!
+      const royalFanfare: ReadonlyArray<{ off: number; midi: number; dur: number; bass: number }> = [
+        { off: 0.18, midi: 79, dur: 0.1, bass: 55 }, // 1. G5 (G3)
+        { off: 0.285, midi: 84, dur: 0.1, bass: 48 }, // 2. C6 (C3)
+        { off: 0.39, midi: 88, dur: 0.1, bass: 52 }, // 3. E6 (E3)
+        { off: 0.495, midi: 91, dur: 0.155, bass: 55 }, // 4. G6 (G3)
+        { off: 0.66, midi: 96, dur: 0.56, bass: 48 }, // 5. C7 Royal Crown Climax! (C3)
+      ];
+
+      for (const n of royalFanfare) {
+        const nt = t + n.off;
+        const freq = midiToFreq(n.midi);
+
+        // Warm royal brass sawtooth swell
+        this.playTone({
+          time: nt,
+          dur: n.dur,
+          freqStart: freq,
+          type: 'sawtooth',
+          gain: 0.11,
+          attack: 0.012,
+          filterType: 'lowpass',
+          filterFreqStart: 1650,
+          filterFreqEnd: 4300,
+          filterQ: 1.4,
+        });
+        // Crisp 16-bit trumpet pulse25 doubling
+        this.playTone({
+          time: nt,
+          dur: n.dur,
+          freqStart: freq,
+          type: 'pulse25',
+          gain: 0.135,
+          attack: 0.005,
+          filterType: 'lowpass',
+          filterFreqStart: 4400,
+        });
+        // Rich lower-octave harmony body
+        this.playTone({
+          time: nt,
+          dur: n.dur,
+          freqStart: midiToFreq(n.midi - 12),
+          type: 'triangle',
+          gain: 0.13,
+          attack: 0.005,
+        });
+        // Regal bass foundation
+        this.playTone({
+          time: nt,
+          dur: Math.max(0.14, n.dur),
+          freqStart: midiToFreq(n.bass),
+          type: 'triangle',
+          gain: 0.2,
+          attack: 0.006,
+        });
+      }
+
+      // Shimmering royal golden chord & cymbal crown splash on the 5th climax note
+      const crownT = t + 0.66;
+      for (const midi of [72, 76, 79, 84, 88]) {
+        this.playTone({
+          time: crownT,
+          dur: 0.58,
+          freqStart: midiToFreq(midi),
+          type: 'triangle',
+          gain: 0.095,
+          attack: 0.01,
+        });
+      }
+      this.playNoiseBurst({
+        time: crownT,
+        dur: 0.3,
+        gain: 0.135,
+        filterType: 'highpass',
+        freqStart: 5800,
+        attack: 0.004,
+      });
+      [91, 96, 100].forEach((midi, i) => {
+        this.playTone({
+          time: crownT + 0.06 + i * 0.04,
+          dur: 0.24,
+          freqStart: midiToFreq(midi),
+          type: 'sine',
+          gain: 0.105,
+          attack: 0.003,
+        });
+      });
+      return;
+    }
+
+    // 2A. Cheerful worker promotion chime (E5 -> G5 -> C6 + sparkle)
+    const chime = [76, 79, 84];
+    chime.forEach((midi, i) => {
+      const nt = t + 0.195 + i * 0.055;
+      const isLast = i === chime.length - 1;
+      const freq = midiToFreq(midi);
+      this.playTone({
+        time: nt,
+        dur: isLast ? 0.28 : 0.13,
+        freqStart: freq,
+        type: 'triangle',
+        gain: 0.17,
+        attack: 0.003,
+      });
+      this.playTone({
+        time: nt,
+        dur: isLast ? 0.2 : 0.09,
+        freqStart: freq,
+        type: 'pulse125',
+        gain: 0.075,
+        attack: 0.003,
+        filterType: 'lowpass',
+        filterFreqStart: 4500,
+      });
+      if (isLast) {
+        this.playTone({
+          time: nt + 0.02,
+          dur: 0.24,
+          freqStart: Math.min(7600, freq * 2),
+          type: 'sine',
+          gain: 0.095,
+          attack: 0.002,
+        });
+      }
+    });
+  }
+
+  private sfxFireworkAvalanche(t: number, intensity: number): void {
+    // Exhilarating firework launch whistle + sparkling crackle burst + cascading ascending coin-rain arpeggio!
+    const rawIntensity = Number.isFinite(intensity) ? intensity : 1;
+    const level = clamp(rawIntensity, 0.5, 5);
+    const norm = clamp((level - 0.5) / 4.5, 0, 1);
+
+    // 1. Firework launch whistle ("咻~~~!")
+    const whistleDur = 0.19;
+    this.playTone({
+      time: t,
+      dur: whistleDur,
+      freqStart: 580,
+      freqEnd: 2150 + norm * 650,
+      type: 'sine',
+      gain: 0.145 + norm * 0.035,
+      attack: 0.014,
+    });
+    this.playNoiseBurst({
+      time: t,
+      dur: whistleDur,
+      gain: 0.11 + norm * 0.04,
+      filterType: 'bandpass',
+      freqStart: 1400,
+      freqEnd: 4200,
+      q: 2.5,
+      attack: 0.015,
+    });
+
+    // 2. Festive firework boom + glittering crackle shower
+    const boomT = t + 0.195;
+    this.playTone({
+      time: boomT,
+      dur: 0.22,
+      freqStart: 165,
+      freqEnd: 44,
+      type: 'triangle',
+      gain: 0.26 + norm * 0.06,
+      attack: 0.003,
+    });
+    this.playNoiseBurst({
+      time: boomT,
+      dur: 0.24,
+      gain: 0.22 + norm * 0.05,
+      filterType: 'lowpass',
+      freqStart: 2800,
+      freqEnd: 420,
+      attack: 0.003,
+    });
+
+    const crackleCount = 6 + Math.round(norm * 8);
+    const crackleSpan = 0.34 + norm * 0.22;
+    for (let i = 0; i < crackleCount; i++) {
+      const ratio = crackleCount > 1 ? i / (crackleCount - 1) : 0;
+      const crackT = boomT + 0.025 + ratio * crackleSpan + (i % 2 === 0 ? 0.008 : 0);
+      this.playNoiseBurst({
+        time: crackT,
+        dur: 0.016 + (i % 3) * 0.004,
+        gain: (0.13 + norm * 0.045) * (1 - ratio * 0.35),
+        filterType: i % 2 === 0 ? 'highpass' : 'bandpass',
+        freqStart: 4300 + ((i * 733) % 3400),
+        q: 2.2,
+        attack: 0.0015,
+      });
+    }
+
+    // 3. Cascading ascending coin-rain arpeggio scaled by intensity!
+    const coinScale = [76, 79, 81, 84, 86, 88, 91, 93, 96, 98, 100, 103];
+    const coinNotes = clamp(Math.round(5 + norm * 7), 5, coinScale.length);
+    const stepSpacing = 0.036 - norm * 0.006;
+
+    for (let i = 0; i < coinNotes; i++) {
+      const nt = boomT + 0.035 + i * stepSpacing;
+      const freq = midiToFreq(coinScale[i]);
+      const isFinal = i === coinNotes - 1;
+      this.playTone({
+        time: nt,
+        dur: isFinal ? 0.3 : 0.16,
+        freqStart: freq,
+        type: 'triangle',
+        gain: 0.145 + (isFinal ? 0.03 : 0),
+        attack: 0.002,
+      });
+      this.playTone({
+        time: nt,
+        dur: isFinal ? 0.2 : 0.1,
+        freqStart: freq,
+        type: 'pulse125',
+        gain: 0.072,
+        attack: 0.002,
+        filterType: 'lowpass',
+        filterFreqStart: 5400,
+      });
+      this.playTone({
+        time: nt,
+        dur: 0.11,
+        freqStart: Math.min(7800, freq * 2),
+        type: 'sine',
+        gain: 0.055,
+        attack: 0.0015,
+      });
+    }
+
+    // Joyful shimmer chord bloom for intense avalanches
+    if (level >= 2) {
+      const bloomT = boomT + 0.035 + (coinNotes - 1) * stepSpacing;
+      for (const midi of [84, 88, 91, 96]) {
+        this.playTone({
+          time: bloomT,
+          dur: 0.36,
+          freqStart: midiToFreq(midi),
+          type: 'sine',
+          gain: 0.085,
+          attack: 0.008,
+        });
+      }
+    }
+  }
+
+  private sfxUltReady(t: number): void {
+    // Shimmering 3-note power-full ping ("叮-叮-叮!")
+    const pings: ReadonlyArray<{ off: number; midi: number; dur: number }> = [
+      { off: 0.0, midi: 84, dur: 0.16 }, // C6 ("叮")
+      { off: 0.085, midi: 88, dur: 0.18 }, // E6 ("叮")
+      { off: 0.17, midi: 96, dur: 0.42 }, // C7 ("叮!")
+    ];
+
+    pings.forEach((p, i) => {
+      const nt = t + p.off;
+      const freq = midiToFreq(p.midi);
+      const isLast = i === pings.length - 1;
+      this.playTone({
+        time: nt,
+        dur: p.dur,
+        freqStart: freq,
+        type: 'sine',
+        gain: isLast ? 0.21 : 0.17,
+        attack: 0.002,
+      });
+      this.playTone({
+        time: nt,
+        dur: p.dur * 0.85,
+        freqStart: freq,
+        type: 'triangle',
+        gain: isLast ? 0.15 : 0.13,
+        attack: 0.002,
+      });
+      this.playTone({
+        time: nt,
+        dur: p.dur * 0.65,
+        freqStart: freq,
+        type: 'pulse125',
+        gain: 0.075,
+        attack: 0.002,
+        filterType: 'lowpass',
+        filterFreqStart: 5200,
+      });
+      this.playTone({
+        time: nt,
+        dur: Math.min(0.18, p.dur * 0.7),
+        freqStart: Math.min(7800, freq * 2),
+        type: 'sine',
+        gain: 0.06,
+        attack: 0.0015,
+      });
+    });
+
+    // Radiant golden charge-full halo + airy shimmer on the 3rd ping
+    const haloT = t + 0.17;
+    for (const midi of [84, 91, 96]) {
+      this.playTone({
+        time: haloT,
+        dur: 0.36,
+        freqStart: midiToFreq(midi),
+        type: 'sine',
+        gain: 0.075,
+        attack: 0.008,
+      });
+    }
+    this.playNoiseBurst({
+      time: haloT,
+      dur: 0.18,
+      gain: 0.075,
+      filterType: 'highpass',
+      freqStart: 6400,
+      attack: 0.004,
+    });
+  }
+
+  private sfxUltActivate(t: number): void {
+    // Explosive 16-bit Chicken King Golden Time fanfare (punchy bass drop + blazing rapid upward synth chord!)
+    // 1. Punchy bass drop & explosive impact crack
+    this.playTone({
+      time: t,
+      dur: 0.34,
+      freqStart: 215,
+      freqEnd: 42,
+      type: 'triangle',
+      gain: 0.36,
+      attack: 0.002,
+    });
+    this.playTone({
+      time: t,
+      dur: 0.38,
+      freqStart: 112,
+      freqEnd: 38,
+      type: 'sine',
+      gain: 0.28,
+      attack: 0.003,
+    });
+    this.playNoiseBurst({
+      time: t,
+      dur: 0.18,
+      gain: 0.26,
+      filterType: 'bandpass',
+      freqStart: 3600,
+      freqEnd: 880,
+      q: 0.9,
+      attack: 0.002,
+    });
+    this.playNoiseBurst({
+      time: t + 0.01,
+      dur: 0.34,
+      gain: 0.17,
+      filterType: 'highpass',
+      freqStart: 5200,
+      attack: 0.003,
+    });
+
+    // 2. Blazing rapid 11-note upward 16-bit synth rip!
+    const rip = [60, 64, 67, 71, 72, 76, 79, 83, 86, 91, 96];
+    rip.forEach((midi, i) => {
+      const nt = t + 0.024 + i * 0.022;
+      const freq = midiToFreq(midi);
+      this.playTone({
+        time: nt,
+        dur: 0.095,
+        freqStart: freq,
+        type: 'pulse25',
+        gain: 0.13,
+        attack: 0.002,
+        filterType: 'lowpass',
+        filterFreqStart: 3200 + i * 260,
+      });
+      this.playTone({
+        time: nt,
+        dur: 0.08,
+        freqStart: freq,
+        type: 'sawtooth',
+        gain: 0.068,
+        attack: 0.002,
+        filterType: 'lowpass',
+        filterFreqStart: 4200,
+      });
+    });
+
+    // 3. Massive Golden Chicken King Power-Chord Fanfare Blast!
+    const blastT = t + 0.26;
+    this.playTone({
+      time: blastT,
+      dur: 0.56,
+      freqStart: midiToFreq(48), // C3 power foundation
+      type: 'triangle',
+      gain: 0.25,
+      attack: 0.004,
+    });
+    const goldenChord = [72, 76, 79, 84, 88, 91, 96];
+    goldenChord.forEach((midi, i) => {
+      const freq = midiToFreq(midi);
+      this.playTone({
+        time: blastT,
+        dur: 0.62,
+        freqStart: freq,
+        type: 'triangle',
+        gain: 0.115 - i * 0.006,
+        attack: 0.005,
+      });
+      this.playTone({
+        time: blastT,
+        dur: 0.48,
+        freqStart: freq,
+        type: i % 2 === 0 ? 'sawtooth' : 'pulse25',
+        gain: 0.072,
+        attack: 0.005,
+        filterType: 'lowpass',
+        filterFreqStart: 4600,
+        filterFreqEnd: 2000,
+        filterQ: 1.2,
+      });
+    });
+
+    // Iconic 3-note golden crown flourish launching into 156 BPM overdrive (G6 -> A6 -> C7!)
+    const crownFlourish = [
+      { off: 0.32, midi: 91, dur: 0.085 },
+      { off: 0.39, midi: 93, dur: 0.085 },
+      { off: 0.46, midi: 96, dur: 0.42 },
+    ];
+    for (const n of crownFlourish) {
+      const freq = midiToFreq(n.midi);
+      this.playTone({
+        time: t + n.off,
+        dur: n.dur,
+        freqStart: freq,
+        type: 'pulse125',
+        gain: 0.11,
+        attack: 0.002,
+        filterType: 'lowpass',
+        filterFreqStart: 5600,
+      });
+      this.playTone({
+        time: t + n.off,
+        dur: n.dur,
+        freqStart: freq,
+        type: 'sine',
+        gain: 0.125,
+        attack: 0.002,
+      });
+    }
+  }
+
+  private sfxCardStarup(t: number, level: number): void {
+    // Radiant arcade evolution chime (Lv.2 bright 4-note triad, Lv.3 dazzling golden 6-note octave flourish!)
+    const targetLevel = Math.round(Number.isFinite(level) ? level : 2);
+
+    // Crisp tactile evolution snap
+    this.playNoiseBurst({
+      time: t,
+      dur: 0.026,
+      gain: 0.17,
+      filterType: 'bandpass',
+      freqStart: 3400,
+      q: 1.6,
+      attack: 0.002,
+    });
+    this.playTone({
+      time: t,
+      dur: 0.032,
+      freqStart: 680,
+      freqEnd: 1360,
+      type: 'triangle',
+      gain: 0.14,
+      attack: 0.002,
+    });
+
+    if (targetLevel >= 3) {
+      // Lv.3 Gold Evolution: Dazzling golden 6-note octave flourish! (E5 -> G5 -> C6 -> E6 -> G6 -> C7)
+      const goldFlourish = [76, 79, 84, 88, 91, 96];
+      goldFlourish.forEach((midi, i) => {
+        const nt = t + 0.022 + i * 0.052;
+        const freq = midiToFreq(midi);
+        const isLast = i === goldFlourish.length - 1;
+
+        this.playTone({
+          time: nt,
+          dur: isLast ? 0.52 : 0.2,
+          freqStart: freq,
+          type: 'triangle',
+          gain: 0.165,
+          attack: 0.003,
+        });
+        this.playTone({
+          time: nt,
+          dur: isLast ? 0.44 : 0.14,
+          freqStart: freq,
+          type: 'pulse25',
+          gain: 0.11,
+          attack: 0.003,
+          filterType: 'lowpass',
+          filterFreqStart: 4800,
+        });
+        this.playTone({
+          time: nt,
+          dur: 0.16,
+          freqStart: Math.min(7800, freq * 2),
+          type: 'sine',
+          gain: 0.065,
+          attack: 0.002,
+        });
+        if (i === 0 || i === 3 || i === 5) {
+          this.playTone({
+            time: nt,
+            dur: isLast ? 0.5 : 0.18,
+            freqStart: midiToFreq(i === 3 ? 67 : 60),
+            type: 'triangle',
+            gain: 0.13,
+            attack: 0.004,
+          });
+        }
+      });
+
+      // Radiant golden major-9th halo + gold-dust sparkle + triple glitter echo
+      const climaxT = t + 0.022 + 5 * 0.052;
+      for (const midi of [72, 76, 79, 83, 86, 91]) {
+        this.playTone({
+          time: climaxT,
+          dur: 0.56,
+          freqStart: midiToFreq(midi),
+          type: 'sine',
+          gain: 0.085,
+          attack: 0.012,
+        });
+      }
+      this.playNoiseBurst({
+        time: climaxT,
+        dur: 0.3,
+        gain: 0.11,
+        filterType: 'highpass',
+        freqStart: 6000,
+        attack: 0.008,
+      });
+      [91, 96, 100].forEach((midi, i) => {
+        this.playTone({
+          time: climaxT + 0.06 + i * 0.044,
+          dur: 0.24,
+          freqStart: midiToFreq(midi),
+          type: 'sine',
+          gain: 0.1,
+          attack: 0.003,
+        });
+      });
+      return;
+    }
+
+    // Lv.2 Evolution: Bright 4-note triad chime (C5 -> E5 -> G5 -> C6)
+    const triad = [72, 76, 79, 84];
+    triad.forEach((midi, i) => {
+      const nt = t + 0.02 + i * 0.056;
+      const freq = midiToFreq(midi);
+      const isLast = i === triad.length - 1;
+      this.playTone({
+        time: nt,
+        dur: isLast ? 0.38 : 0.16,
+        freqStart: freq,
+        type: 'triangle',
+        gain: 0.17,
+        attack: 0.003,
+      });
+      this.playTone({
+        time: nt,
+        dur: isLast ? 0.28 : 0.12,
+        freqStart: freq,
+        type: 'pulse125',
+        gain: 0.085,
+        attack: 0.003,
+        filterType: 'lowpass',
+        filterFreqStart: 4600,
+      });
+    });
+
+    // Crisp octave bell sparkle & warm triad pad on Lv.2 landing
+    const landT = t + 0.02 + 3 * 0.056;
+    this.playTone({
+      time: landT,
+      dur: 0.3,
+      freqStart: midiToFreq(96), // C7 sparkle
+      type: 'sine',
+      gain: 0.11,
+      attack: 0.002,
+    });
+    for (const midi of [72, 76, 79]) {
+      this.playTone({
+        time: landT,
+        dur: 0.34,
+        freqStart: midiToFreq(midi),
+        type: 'sine',
+        gain: 0.075,
+        attack: 0.008,
+      });
+    }
   }
 }

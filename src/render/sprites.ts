@@ -167,19 +167,50 @@ export function drawChickenKingMascot(
   const wingUp = animTimer > 0 ? Math.floor(time * 16) % 2 === 0 : Math.floor(time * 4) % 2 === 0;
   const capeShift = Math.round(Math.sin(time * 6) * 1);
 
-  // Soft organic radial glow + twinkling pixel stars (lv2 or fever, no hard square box!)
+  // Soft organic radial glow + twinkling pixel stars (lv2+, lv3 launcher halo, or fever)
   if (helperLevel >= 2 || fever) {
-    const auraColor = fever ? PALETTE.neonPink : PALETTE.zxYellow;
+    const auraColor = fever
+      ? PALETTE.neonPink
+      : helperLevel >= 3
+        ? PALETTE.ultGold
+        : PALETTE.zxYellow;
     const pulse = 0.5 + 0.5 * Math.sin(time * 7);
     const gcx = ix + 11 * s;
     const gcy = iy + 14 * s;
     if (typeof ctx.createRadialGradient === 'function') {
-      const grad = ctx.createRadialGradient(gcx, gcy, 2 * s, gcx, gcy, 15 * s);
-      grad.addColorStop(0, rgba(auraColor, 0.24 + pulse * 0.1));
-      grad.addColorStop(0.6, rgba(auraColor, 0.08 + pulse * 0.05));
+      const grad = ctx.createRadialGradient(
+        gcx,
+        gcy,
+        2 * s,
+        gcx,
+        gcy,
+        (helperLevel >= 3 ? 19 : 15) * s,
+      );
+      grad.addColorStop(0, rgba(auraColor, (helperLevel >= 3 ? 0.34 : 0.24) + pulse * 0.12));
+      grad.addColorStop(0.55, rgba(auraColor, (helperLevel >= 3 ? 0.15 : 0.08) + pulse * 0.06));
       grad.addColorStop(1, rgba(auraColor, 0));
       ctx.fillStyle = grad;
-      ctx.fillRect(ix - 4 * s, iy - 1 * s, 30 * s, 30 * s);
+      const boxPad = helperLevel >= 3 ? 7 : 4;
+      ctx.fillRect(ix - boxPad * s, iy - (boxPad - 2) * s, (22 + boxPad * 2) * s, (24 + boxPad * 2) * s);
+    }
+
+    // Lv.3 Golden Delivery-Launcher Halo Ring behind crown & shoulders!
+    if (helperLevel >= 3) {
+      const haloStep = Math.floor(time * 10) % 2;
+      const ringCol = haloStep === 0 ? PALETTE.zxYellowLight : PALETTE.ultGold;
+      // Stepped pixel ring around upper back
+      ctx.fillStyle = ringCol;
+      ctx.fillRect(ix + 5 * s, iy - 3 * s, 12 * s, 1 * s);
+      ctx.fillRect(ix + 2 * s, iy - 2 * s, 3 * s, 1 * s);
+      ctx.fillRect(ix + 17 * s, iy - 2 * s, 3 * s, 1 * s);
+      ctx.fillRect(ix, iy - 1 * s, 2 * s, 3 * s);
+      ctx.fillRect(ix + 20 * s, iy - 1 * s, 2 * s, 3 * s);
+      ctx.fillRect(ix - 2 * s, iy + 2 * s, 2 * s, 8 * s);
+      ctx.fillRect(ix + 22 * s, iy + 2 * s, 2 * s, 8 * s);
+      // Glowing cyan-gold launcher wing nodes
+      ctx.fillStyle = PALETTE.neonCyan;
+      ctx.fillRect(ix - 2 * s, iy + (4 + haloStep) * s, 2 * s, 2 * s);
+      ctx.fillRect(ix + 22 * s, iy + (5 - haloStep) * s, 2 * s, 2 * s);
     }
 
     // Crisp twinkling golden pixel cross-sparkles orbiting crown/cape
@@ -206,8 +237,8 @@ export function drawChickenKingMascot(
   ctx.fillStyle = PALETTE.zxRedDark;
   ctx.fillRect(capeX + 2 * s, iy + 17 * s, 3 * s, 7 * s);
   ctx.fillRect(capeX + 15 * s, iy + 17 * s, 3 * s, 7 * s);
-  ctx.fillStyle = PALETTE.zxYellow;
-  ctx.fillRect(capeX + 1 * s, iy + 24 * s, 18 * s, 1 * s);
+  ctx.fillStyle = helperLevel >= 3 && Math.floor(time * 10) % 2 === 0 ? PALETTE.zxYellowLight : PALETTE.zxYellow;
+  ctx.fillRect(capeX + 1 * s, iy + 24 * s, 18 * s, helperLevel >= 3 ? 2 * s : 1 * s);
 
   // 5-pointed crimson ball-tipped crown
   const crownRows = [
@@ -345,6 +376,29 @@ export function drawChickenKingMascot(
   ctx.fillStyle = PALETTE.zxYellow;
   ctx.fillRect(ix + 5 * s, iy + (25 + (footTap === 0 ? 0 : -1)) * s, 5 * s, 2 * s);
   ctx.fillRect(ix + 12 * s, iy + (25 + (footTap === 1 ? 0 : -1)) * s, 5 * s, 2 * s);
+
+  // Lv.3 Auto-Delivery Launcher: mini glowing flying kraft bag hovering beside him!
+  if (helperLevel >= 3) {
+    const bagFloat = Math.round(Math.sin(time * 8.5) * 2);
+    const bx = ix + 20 * s;
+    const by = iy + (4 + bagFloat) * s;
+    // Golden speed trail streaks behind mini bag
+    ctx.fillStyle = rgba(PALETTE.ultGold, 0.72);
+    ctx.fillRect(bx - 3 * s, by + 2 * s, 3 * s, 1 * s);
+    ctx.fillRect(bx - 2 * s, by + 5 * s, 2 * s, 1 * s);
+    // Mini 正新 kraft delivery bag (7x8 scaled pixels)
+    ctx.fillStyle = '#5C3A14';
+    ctx.fillRect(bx, by, 7 * s, 8 * s);
+    ctx.fillStyle = '#F2C97D';
+    ctx.fillRect(bx + 1 * s, by + 1 * s, 5 * s, 6 * s);
+    ctx.fillStyle = PALETTE.zxRed;
+    ctx.fillRect(bx + 1 * s, by + 1 * s, 5 * s, 2 * s);
+    ctx.fillStyle = PALETTE.zxYellow;
+    ctx.fillRect(bx + 2 * s, by + 4 * s, 3 * s, 2 * s);
+    // Wing sparkle on bag
+    ctx.fillStyle = PALETTE.zxWhite;
+    ctx.fillRect(bx + 5 * s, by - 1 * s, 2 * s, 1 * s);
+  }
 }
 
 // ============================================================================
@@ -1557,7 +1611,8 @@ export type HudIconKind =
   | 'flame'
   | 'trash'
   | 'build'
-  | 'heart';
+  | 'heart'
+  | 'ult';
 
 const HUD_ICON_MAPS: Record<HudIconKind, readonly string[]> = {
   sound: [
@@ -1659,6 +1714,15 @@ const HUD_ICON_MAPS: Record<HudIconKind, readonly string[]> = {
     '..XXXXX..',
     '....X....',
   ],
+  ult: [
+    '....XXX..',
+    '...XXY...',
+    '..XXY....',
+    '.XXXXXXX.',
+    '....YXX..',
+    '...YXX...',
+    '..XXX....',
+  ],
 };
 
 export function drawHudIcon(
@@ -1685,3 +1749,340 @@ export function drawHudIcon(
     s,
   );
 }
+
+// ============================================================================
+// 7. v3.0 WORKER PIGEON & GOLDEN CROWN PIGEON KING (👑 金冠鸽王)
+// ============================================================================
+
+const WORKER_PIGEON_UP_ROWS = [
+  '.....KKK....KKK...',
+  '....KLLLK..KLLLK..',
+  '...KLLMMKKKMMLLK..',
+  '..KKMMWKKMMMLMDKK.',
+  '.KBBKMMRRRRMMMDDK.',
+  'KBBKOWMRRrRMMMMDDK',
+  '.KKKMMMLRRMMMMDDDK',
+  '....KMMMMMMMMDDDK.',
+  '.....KKMMMMKKKKK..',
+  '.......KFK.KFK....',
+] as const;
+
+const WORKER_PIGEON_DOWN_ROWS = [
+  '..................',
+  '.....KKKKK........',
+  '...KKMMMMMKK......',
+  '..KMMWKKMMMMK.....',
+  '.KBBKOWMRRRRMMKK..',
+  'KBBKKMMMRRrRMMMMK.',
+  '.KK..KLLLRRMMMMDDK',
+  '....KLLLMKKMMMDDK.',
+  '...KLLMMKKKKKKK...',
+  '....KKK..KFK.KFK..',
+] as const;
+
+const KING_PIGEON_UP_ROWS = [
+  '....Y.R.Y.............',
+  '...YRRYRRY...KKK..KKK.',
+  '...RRRRRRR..KWWKKKWWWK',
+  '...YYYYYYY.KWWCCKKCCWK',
+  '..KKWWWWWWKKWCCGGCCWGK',
+  '.KBBKWWOWWWWRRRRRWWGGK',
+  'KBBKKWWWWWRRRRRRRRWGGK',
+  '.KK.KWWCWRRYRRRRRWWGGK',
+  '....KWWCCWRRRRRRWWGGDK',
+  '.....KWWCCWYYYYWWGGDK.',
+  '......KKWWWWWWWWKKKK..',
+  '........KKKKKKKK......',
+  '.........KFK..KFK.....',
+] as const;
+
+const KING_PIGEON_DOWN_ROWS = [
+  '....Y.R.Y.............',
+  '...YRRYRRY............',
+  '...RRRRRRR............',
+  '...YYYYYYY............',
+  '..KKWWWWWWKK..........',
+  '.KBBKWWOWWWWKK........',
+  'KBBKKWWWWWRRRRRKK.....',
+  '.KK.KWWCWRRRRRRRWWKK..',
+  '....KWWCCRYRRRRRWWGGK.',
+  '....KWWCCWRRRRRWWGGDK.',
+  '...KWWCCCKKYYYYWGGDK..',
+  '...KWWCGGKKWWKKKKKK...',
+  '....KKKK...KFK..KFK...',
+] as const;
+
+/**
+ * Draw an adorable circling pixel Worker Pigeon (with red delivery bandana)
+ * or the majestic evolved 👑 金冠鸽王 (Golden Crown Pigeon King with 5-point
+ * crimson-gold crown, royal cape, and sparkling golden trail!).
+ */
+export function drawWorkerPigeonSprite(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  time: number,
+  isGoldKing: boolean,
+  scale = 1,
+  flipX = false,
+): void {
+  const s = Math.max(1, Math.floor(scale));
+  const flapUp = Math.floor(time * (isGoldKing ? 10 : 13)) % 2 === 0;
+  const bob = Math.round(Math.sin(time * (isGoldKing ? 6 : 8.5)) * 1.5);
+  const cx = Math.floor(x);
+  const cy = Math.floor(y) + bob;
+
+  if (isGoldKing) {
+    // Soft radial golden aura behind 金冠鸽王
+    const pulse = 0.5 + 0.5 * Math.sin(time * 8);
+    if (typeof ctx.createRadialGradient === 'function') {
+      const grad = ctx.createRadialGradient(cx, cy, 2 * s, cx, cy, 16 * s);
+      grad.addColorStop(0, rgba(PALETTE.ultGold, 0.34 + pulse * 0.14));
+      grad.addColorStop(0.6, rgba(PALETTE.ultAmber, 0.14 + pulse * 0.06));
+      grad.addColorStop(1, rgba(PALETTE.ultGold, 0));
+      ctx.fillStyle = grad;
+      ctx.fillRect(cx - 17 * s, cy - 16 * s, 34 * s, 32 * s);
+    }
+
+    // Sparkling golden trail drifting behind flight direction
+    const trailDir = flipX ? -1 : 1;
+    for (let t = 0; t < 4; t++) {
+      const tx = cx + trailDir * (12 + t * 5) * s;
+      const ty = cy + Math.round(Math.sin(time * 10 + t * 1.6) * 3) * s;
+      const sparkleBright = (Math.floor(time * 12) + t) % 2 === 0;
+      ctx.fillStyle = sparkleBright ? PALETTE.zxWhite : PALETTE.ultGold;
+      ctx.fillRect(tx, ty, (t < 2 ? 2 : 1) * s, (t < 2 ? 2 : 1) * s);
+      if (t === 0 && sparkleBright) {
+        ctx.fillStyle = PALETTE.zxYellowLight;
+        ctx.fillRect(tx - s, ty, 3 * s, s);
+        ctx.fillRect(tx, ty - s, s, 3 * s);
+      }
+    }
+
+    const rows = flapUp ? KING_PIGEON_UP_ROWS : KING_PIGEON_DOWN_ROWS;
+    const w = rows[0].length * s;
+    const h = rows.length * s;
+    drawPixelMap(
+      ctx,
+      Math.floor(cx - w / 2),
+      Math.floor(cy - h / 2),
+      rows,
+      {
+        K: '#3B2306',
+        W: PALETTE.kingPigeonWhite,
+        C: PALETTE.kingPigeonCream,
+        G: PALETTE.kingPigeonGold,
+        D: PALETTE.kingPigeonShade,
+        R: PALETTE.zxRed,
+        Y: PALETTE.zxYellow,
+        B: '#FFB81C',
+        O: '#141724',
+        F: PALETTE.pigeonFoot,
+      },
+      s,
+      flipX,
+    );
+
+    // Blinking royal gem highlight on crown tip
+    if (Math.floor(time * 10) % 2 === 0) {
+      const crownX = flipX ? cx + 4 * s : cx - 6 * s;
+      ctx.fillStyle = PALETTE.zxWhite;
+      ctx.fillRect(crownX, cy - 7 * s, 2 * s, 1 * s);
+    }
+    return;
+  }
+
+  // Adorable Worker Pigeon with bright red delivery bandana!
+  const rows = flapUp ? WORKER_PIGEON_UP_ROWS : WORKER_PIGEON_DOWN_ROWS;
+  const w = rows[0].length * s;
+  const h = rows.length * s;
+  drawPixelMap(
+    ctx,
+    Math.floor(cx - w / 2),
+    Math.floor(cy - h / 2),
+    rows,
+    {
+      K: '#1B2030',
+      L: PALETTE.pigeonLight,
+      M: PALETTE.pigeonMid,
+      D: PALETTE.pigeonDark,
+      W: PALETTE.zxWhite,
+      R: PALETTE.zxRed,
+      r: PALETTE.zxRedLight,
+      B: PALETTE.pigeonBeak,
+      O: '#151926',
+      F: PALETTE.pigeonFoot,
+    },
+    s,
+    flipX,
+  );
+
+  // Subtle fluttering bandana tail behind neck
+  const tailDir = flipX ? -1 : 1;
+  const tailY = cy + (flapUp ? -1 : 1) * s;
+  ctx.fillStyle = PALETTE.zxRedLight;
+  ctx.fillRect(cx + tailDir * 3 * s, tailY, 2 * s, 1 * s);
+}
+
+// ============================================================================
+// 8. v3.0 AUTOMATION GOD-GEAR: AUTO FRYER ARM & SMART CONVEYOR BELT
+// ============================================================================
+
+/**
+ * Crisp pixel articulated stainless/gold robotic claw mounted above oil vats.
+ * `dippingPhase` in [0..1] animates the claw smoothly dipping down to scoop food!
+ */
+export function drawAutoFryerArmSprite(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  dippingPhase: number,
+  goldTier: boolean,
+): void {
+  const ix = Math.floor(x);
+  const iy = Math.floor(y);
+  const phase = Math.max(0, Math.min(1, dippingPhase));
+  const dip = Math.round(Math.sin(phase * Math.PI) * 18);
+  const isGrabbing = phase > 0.25 && phase < 0.78;
+
+  const metalBright = goldTier ? PALETTE.zxYellowLight : PALETTE.armSilver;
+  const metalMid = goldTier ? PALETTE.armGold : PALETTE.steelLight;
+  const metalDark = goldTier ? '#9E6B0C' : PALETTE.steelDark;
+  const outline = goldTier ? '#3D2404' : '#182033';
+  const ledCol = goldTier ? PALETTE.zxYellow : PALETTE.armJoint;
+
+  // Overhead gantry rail anchor bracket (16x5)
+  ctx.fillStyle = outline;
+  ctx.fillRect(ix - 8, iy - 3, 16, 6);
+  ctx.fillStyle = metalDark;
+  ctx.fillRect(ix - 7, iy - 2, 14, 4);
+  ctx.fillStyle = metalBright;
+  ctx.fillRect(ix - 7, iy - 2, 14, 1);
+  // Central shoulder servo & glowing LED eye
+  ctx.fillStyle = metalMid;
+  ctx.fillRect(ix - 3, iy - 1, 6, 4);
+  ctx.fillStyle = dip > 0 ? PALETTE.zxWhite : ledCol;
+  ctx.fillRect(ix - 1, iy, 2, 2);
+
+  // Articulated vertical telescopic piston extending downward on dip!
+  const shaftLen = 4 + dip;
+  ctx.fillStyle = outline;
+  ctx.fillRect(ix - 2, iy + 3, 4, shaftLen);
+  ctx.fillStyle = metalMid;
+  ctx.fillRect(ix - 1, iy + 3, 2, shaftLen);
+  if (dip > 4) {
+    // Segmented hydraulic rings along extended arm
+    ctx.fillStyle = metalBright;
+    for (let ry = iy + 5; ry < iy + 3 + shaftLen - 2; ry += 4) {
+      ctx.fillRect(ix - 2, ry, 4, 1);
+    }
+  }
+
+  // Wrist joint + twin articulated pincer claws
+  const wristY = iy + 3 + shaftLen;
+  ctx.fillStyle = outline;
+  ctx.fillRect(ix - 4, wristY - 1, 8, 4);
+  ctx.fillStyle = metalBright;
+  ctx.fillRect(ix - 3, wristY, 6, 2);
+  ctx.fillStyle = ledCol;
+  ctx.fillRect(ix - 1, wristY, 2, 1);
+
+  const spread = isGrabbing ? 3 : 6;
+  // Left pincer claw
+  ctx.fillStyle = outline;
+  ctx.fillRect(ix - spread - 2, wristY + 2, 3, 5);
+  ctx.fillRect(ix - spread - 1, wristY + 6, 3, 2);
+  ctx.fillStyle = metalMid;
+  ctx.fillRect(ix - spread - 1, wristY + 3, 1, 3);
+  ctx.fillStyle = metalBright;
+  ctx.fillRect(ix - spread, wristY + 6, 1, 1);
+
+  // Right pincer claw
+  ctx.fillStyle = outline;
+  ctx.fillRect(ix + spread - 1, wristY + 2, 3, 5);
+  ctx.fillRect(ix + spread - 2, wristY + 6, 3, 2);
+  ctx.fillStyle = metalMid;
+  ctx.fillRect(ix + spread, wristY + 3, 1, 3);
+  ctx.fillStyle = metalBright;
+  ctx.fillRect(ix + spread - 1, wristY + 6, 1, 1);
+
+  // Crisp golden/cyan catch spark when scooping!
+  if (isGrabbing) {
+    ctx.fillStyle = goldTier ? PALETTE.zxYellowLight : PALETTE.neonCyan;
+    ctx.fillRect(ix - 2, wristY + 5, 5, 1);
+    ctx.fillRect(ix, wristY + 3, 1, 5);
+  }
+}
+
+/**
+ * Crisp animated rolling pixel conveyor belt linking Prep to Fryers (`smart_conveyor >= 1`).
+ */
+export function drawConveyorBeltSprite(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  animPhase: number,
+  turbo: boolean,
+): void {
+  const ix = Math.floor(x);
+  const iy = Math.floor(y);
+  const iw = Math.max(16, Math.floor(w));
+  const ih = Math.max(7, Math.floor(h));
+
+  const railCol = turbo ? PALETTE.armGold : PALETTE.steelLight;
+  const railEdge = turbo ? '#5C3908' : PALETTE.steelDeep;
+  const chevronCol = turbo ? PALETTE.conveyorTurbo : PALETTE.zxYellow;
+
+  // Outer industrial steel casing
+  ctx.fillStyle = railEdge;
+  ctx.fillRect(ix, iy, iw, ih);
+  ctx.fillStyle = railCol;
+  ctx.fillRect(ix + 1, iy, iw - 2, 1);
+  ctx.fillRect(ix + 1, iy + ih - 1, iw - 2, 1);
+
+  // Dark moving rubber track
+  const trackY = iy + 1;
+  const trackH = ih - 2;
+  ctx.fillStyle = PALETTE.conveyorBelt;
+  ctx.fillRect(ix + 3, trackY, iw - 6, trackH);
+
+  // Scrolling directional pixel chevron treads (`>>>`)
+  const step = 7;
+  const speed = turbo ? 28 : 14;
+  const shift = Math.floor((((animPhase * speed) % step) + step) % step);
+  const midY = trackY + Math.floor(trackH / 2);
+
+  for (let cx = ix + 4 + shift; cx < ix + iw - 5; cx += step) {
+    ctx.fillStyle = PALETTE.conveyorChevron;
+    ctx.fillRect(cx - 1, trackY, 1, trackH);
+    // Bright directional arrow tip pointing right
+    ctx.fillStyle = chevronCol;
+    ctx.fillRect(cx, midY, 2, 1);
+    if (trackH >= 5) {
+      ctx.fillRect(cx - 1, midY - 1, 1, 1);
+      ctx.fillRect(cx - 1, midY + 1, 1, 1);
+    }
+  }
+
+  // Mini raw chicken cutlet nugget gliding smoothly along the belt!
+  const travelW = Math.max(8, iw - 14);
+  const foodOffset = Math.floor((((animPhase * (turbo ? 32 : 16)) % travelW) + travelW) % travelW);
+  const fx = ix + 5 + foodOffset;
+  const fy = midY - 1;
+  ctx.fillStyle = '#594A36';
+  ctx.fillRect(fx, fy - 1, 6, 4);
+  ctx.fillStyle = PALETTE.cookRawLight;
+  ctx.fillRect(fx + 1, fy, 4, 2);
+
+  // Spinning left & right roller end-caps
+  const spin = Math.floor(animPhase * (turbo ? 16 : 8)) % 2 === 0;
+  for (const rx of [ix + 1, ix + iw - 4]) {
+    ctx.fillStyle = PALETTE.steelDark;
+    ctx.fillRect(rx, trackY, 3, trackH);
+    ctx.fillStyle = spin ? railCol : chevronCol;
+    ctx.fillRect(rx + 1, midY, 1, 1);
+  }
+}
+

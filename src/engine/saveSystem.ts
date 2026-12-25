@@ -1,11 +1,14 @@
 import {
   BOSS_DEFINITIONS,
   createDefaultMetaTalents,
+  createDefaultPriceBoosts,
   createDefaultUpgrades,
   META_TALENT_MAP,
   NIGHT_CONTRACTS,
+  PRICE_BOOST_MAP,
   ROGUE_CARD_MAP,
   STARTER_MAP,
+  TACTICAL_MAP,
   UPGRADE_MAP,
 } from '../config/gameData';
 import type {
@@ -19,15 +22,19 @@ import type {
   MetaData,
   MetaTalentId,
   NightContractId,
+  PriceBoostId,
   RogueCardId,
   SaveData,
+  ShopCardOffer,
+  ShopMarketState,
   StarterId,
+  TacticalItemId,
   UpgradeId,
 } from '../types/game';
 
 export const SAVE_STORAGE_KEY = 'zhengxin_pixel_night_stall_v1';
 
-export const CURRENT_SAVE_VERSION = 2;
+export const CURRENT_SAVE_VERSION = 3;
 
 function getStorage(): Storage | null {
   try {
@@ -83,6 +90,10 @@ function isNightContractId(value: unknown): value is NightContractId {
   return typeof value === 'string' && value in NIGHT_CONTRACTS;
 }
 
+function isTacticalItemId(value: unknown): value is TacticalItemId {
+  return typeof value === 'string' && value in TACTICAL_MAP;
+}
+
 function sanitizeUpgrades(raw: unknown): Record<UpgradeId, number> {
   const result = createDefaultUpgrades();
   if (!raw || typeof raw !== 'object') {
@@ -95,6 +106,66 @@ function sanitizeUpgrades(raw: unknown): Record<UpgradeId, number> {
     result[key] = Math.min(def.maxLevel, parsed);
   }
   return result;
+}
+
+function sanitizePriceBoosts(raw: unknown): Record<PriceBoostId, number> {
+  const result = createDefaultPriceBoosts();
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return result;
+  }
+  const source = raw as Record<string, unknown>;
+  for (const key of Object.keys(PRICE_BOOST_MAP) as PriceBoostId[]) {
+    result[key] = toSafeNonNegInt(source[key], 0);
+  }
+  return result;
+}
+
+function sanitizeTacticals(raw: unknown): TacticalItemId[] {
+  if (!Array.isArray(raw)) {
+    return [];
+  }
+  const seen = new Set<TacticalItemId>();
+  const clean: TacticalItemId[] = [];
+  for (const entry of raw) {
+    if (isTacticalItemId(entry) && !seen.has(entry)) {
+      seen.add(entry);
+      clean.push(entry);
+    }
+  }
+  return clean;
+}
+
+function sanitizeShopMarket(raw: unknown): ShopMarketState | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return null;
+  }
+  const src = raw as Record<string, unknown>;
+  if (!Array.isArray(src.cardOffers)) {
+    return null;
+  }
+  const cardOffers: ShopCardOffer[] = [];
+  const seen = new Set<RogueCardId>();
+  for (const entry of src.cardOffers) {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
+    const obj = entry as Record<string, unknown>;
+    if (!isRogueCardId(obj.cardId) || seen.has(obj.cardId)) continue;
+    seen.add(obj.cardId);
+    const def = ROGUE_CARD_MAP[obj.cardId];
+    cardOffers.push({
+      cardId: obj.cardId,
+      price: Math.max(10, toSafeNonNegInt(obj.price, def.shopPrice)),
+      sold: Boolean(obj.sold),
+    });
+  }
+  if (cardOffers.length === 0) {
+    return null;
+  }
+  return {
+    cardOffers,
+    rerollCount: toSafeNonNegInt(src.rerollCount, 0),
+    rerollCost: Math.max(10, toSafeNonNegInt(src.rerollCost, 30)),
+    boughtTacticals: sanitizeTacticals(src.boughtTacticals),
+  };
 }
 
 function sanitizeMetaTalents(raw: unknown): Record<MetaTalentId, number> {
@@ -256,6 +327,11 @@ function sanitizeActiveRun(raw: unknown): ActiveRunSave | null {
   }
   const maxHearts = Math.min(10, Math.max(1, toSafeNonNegInt(src.maxHearts, 3)));
   const hearts = Math.min(maxHearts, toSafeNonNegInt(src.hearts, maxHearts));
+  const rawKingTier = toSafeNonNegInt(src.pigeonKingTier, 0);
+  const rawWorkers = Math.min(3, toSafeNonNegInt(src.pigeonWorkers, 0));
+  const pigeonKingTier = rawKingTier > 0 ? rawKingTier : rawWorkers >= 3 ? 1 : 0;
+  const pigeonWorkers = pigeonKingTier > 0 ? 3 : rawWorkers;
+
   return {
     active: true,
     mode: sanitizeMode(src.mode),
@@ -268,6 +344,10 @@ function sanitizeActiveRun(raw: unknown): ActiveRunSave | null {
     maxHearts,
     upgrades: sanitizeUpgrades(src.upgrades),
     cards: sanitizeCards(src.cards),
+    priceBoosts: sanitizePriceBoosts(src.priceBoosts),
+    activeTacticals: sanitizeTacticals(src.activeTacticals),
+    pigeonWorkers,
+    pigeonKingTier,
     activeContract: isNightContractId(src.activeContract) ? src.activeContract : null,
     bossesDefeated: sanitizeBossList(src.bossesDefeated),
     runMaxCombo: toSafeNonNegInt(src.runMaxCombo, 0),
@@ -276,13 +356,14 @@ function sanitizeActiveRun(raw: unknown): ActiveRunSave | null {
     runContractEmblems: toSafeNonNegInt(src.runContractEmblems, 0),
     pendingStep: sanitizePendingStep(src.pendingStep),
     draftState: sanitizeDraftState(src.draftState),
+    shopMarket: sanitizeShopMarket(src.shopMarket),
     contractOffer: sanitizeContractOffer(src.contractOffer),
   };
 }
 
 function sanitizeMeta(raw: unknown, legacyHighestDay: number): MetaData {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
-    // Graceful v1 -> v2 migration: grant welcome Star Emblems based on legacy highestDay
+    // Graceful v1 -> v3 migration: grant welcome Star Emblems based on legacy highestDay
     const migrated = createInitialMeta();
     const welcomeEmblems = Math.min(60, Math.max(0, (legacyHighestDay - 1) * 8));
     migrated.starEmblems = welcomeEmblems;

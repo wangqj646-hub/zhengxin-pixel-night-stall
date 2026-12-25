@@ -1,6 +1,6 @@
 /**
  * Master color palette, retro pixel helpers & native-DPR HD typography helpers
- * for 《正新鸡排：像素深夜摊》 v2.0 Dual-Layer Canvas Pipeline.
+ * for 《正新鸡排：像素深夜摊》 v3.0 Dual-Layer Canvas Pipeline.
  */
 
 export const PALETTE = {
@@ -54,6 +54,29 @@ export const PALETTE = {
   bossRascalPink: '#FF4E88',
   buildPurple: '#5B39C6',
   buildPurpleLight: '#C5B0FF',
+
+  // v3.0 Golden Time Ultimate, Chain Bar, Automation & Pigeon King Accents
+  ultGold: '#FFD93B',
+  ultAmber: '#FF981A',
+  ultGlow: '#FFF5B8',
+  ultDeep: '#4F2805',
+  chainBlaze: '#FF6B1A',
+  chainSpice: '#FF4E88',
+  chainSide: '#36E5F5',
+  chainFlex: '#FFE41E',
+  chainCurse: '#B362FF',
+  goldCardBorder: '#FFE41E',
+  goldCardFill: '#4A3108',
+  armSilver: '#D4E0F2',
+  armGold: '#FFCA3A',
+  armJoint: '#36E5F5',
+  conveyorBelt: '#28324A',
+  conveyorChevron: '#526A99',
+  conveyorTurbo: '#36E5F5',
+  kingPigeonWhite: '#FFFDF5',
+  kingPigeonCream: '#FFEFA8',
+  kingPigeonGold: '#FFC824',
+  kingPigeonShade: '#D4B76A',
 
   // Warm Tungsten Stall Lighting & Stainless Counter
   bulbCore: '#FFFBE0',

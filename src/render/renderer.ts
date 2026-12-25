@@ -1,5 +1,5 @@
 /**
- * High-craft Dual-Layer 2D Canvas Renderer for 《正新鸡排：像素深夜摊》 v2.0.
+ * High-craft Dual-Layer 2D Canvas Renderer for 《正新鸡排：像素深夜摊》 v3.0.
  *
  * Architecture — True Dual-Layer Pipeline:
  *   Layer 1 (`pixelCanvas`, 640x360 landscape or 360x640 portrait):
@@ -8,10 +8,17 @@
  *   Layer 2 (`this.canvas`, native CSS × DPR physical resolution):
  *     1. Nearest-neighbor blit of `pixelCanvas` -> keeps every pixel razor-sharp & blocky.
  *     2. Switch to `imageSmoothingEnabled = true` and flush z-sorted HD UI / Chinese typography,
- *        crisp vector hearts, smooth Boss progress bars, Boss Cut-in banners, and threat badges!
+ *        crisp vector hearts, Build 连锁触发栏, Golden Time Ultimate banner, Boss progress bars,
+ *        and Progressive Multiplier Avalanche equation popups!
  */
 
-import { BOSS_DEFINITIONS, FOODS, SEASONINGS, SEASONING_LIST } from '../config/gameData';
+import {
+  BOSS_DEFINITIONS,
+  FOODS,
+  ROGUE_CARD_MAP,
+  SEASONINGS,
+  SEASONING_LIST,
+} from '../config/gameData';
 import type {
   BossId,
   BossState,
@@ -21,16 +28,20 @@ import type {
   HudSnapshot,
   LayoutOrientation,
   PlatedItem,
+  RogueArchetype,
   SeasoningKind,
+  TacticalItemId,
   VisualEffectEvent,
 } from '../types/game';
 import {
   computeLayout,
+  getChainCardTileRect,
   getLogicalDimensions,
   getPigeonCenter,
   getRascalCenter,
   getStallZones,
   getTrashCornerRect,
+  getWorkerPigeonPosition,
   type Rect,
   type StallLayout,
   type StallZoneBoxes,
@@ -47,7 +58,9 @@ import {
   type HdTextOptions,
 } from './palette';
 import {
+  drawAutoFryerArmSprite,
   drawChickenKingMascot,
+  drawConveyorBeltSprite,
   drawCustomerSprite,
   drawDeliveryBag,
   drawFlourBowl,
@@ -56,6 +69,7 @@ import {
   drawPigeonSprite,
   drawRascalMischiefSprite,
   drawSwingingLantern,
+  drawWorkerPigeonSprite,
   drawZhengxinLogo,
   type HudIconKind,
 } from './sprites';
@@ -98,6 +112,49 @@ interface ServeArcItem {
   perfect: boolean;
 }
 
+interface ChainBeamItem {
+  startX: number;
+  startY: number;
+  endX: number;
+  endY: number;
+  color: string;
+  label: string;
+  life: number;
+  maxLife: number;
+}
+
+interface OilChainArcItem {
+  startX: number;
+  startY: number;
+  endX: number;
+  endY: number;
+  mult: number;
+  life: number;
+  maxLife: number;
+}
+
+interface AromaWaveItem {
+  startX: number;
+  startY: number;
+  endX: number;
+  endY: number;
+  color: string;
+  flavorLabel: string;
+  life: number;
+  maxLife: number;
+}
+
+interface MultiplierAvalancheItem {
+  x: number;
+  y: number;
+  base: number;
+  factors: number[];
+  total: number;
+  tag: string;
+  life: number;
+  maxLife: number;
+}
+
 interface RainDrop {
   x: number;
   y: number;
@@ -126,6 +183,65 @@ const BOSS_ICONS: Record<BossId, string> = {
   overtime_workers: '💼',
   rascal_frenzy: '😜',
 };
+
+const TACTICAL_BADGES: Record<
+  TacticalItemId,
+  { short: string; compact: string; bg: string; border: string; text: string }
+> = {
+  anti_burn_gel: {
+    short: '🧊防焦',
+    compact: '🧊',
+    bg: '#10354A',
+    border: PALETTE.neonCyan,
+    text: PALETTE.iceLight,
+  },
+  temp_delivery_pass: {
+    short: '🛍️飞袋',
+    compact: '🛍️',
+    bg: '#173E26',
+    border: PALETTE.neonGreen,
+    text: '#D4FFE2',
+  },
+  double_wealth_charm: {
+    short: '🧧1.5×',
+    compact: '🧧',
+    bg: '#4F121B',
+    border: PALETTE.zxYellow,
+    text: PALETTE.zxYellowLight,
+  },
+  emergency_soda: {
+    short: '🥤回心',
+    compact: '🥤',
+    bg: '#1D2954',
+    border: PALETTE.neonCyan,
+    text: PALETTE.zxWhite,
+  },
+};
+
+function getArchetypeColors(archetype: RogueArchetype): {
+  bg: string;
+  border: string;
+  accent: string;
+} {
+  switch (archetype) {
+    case 'blaze':
+      return { bg: '#3B190B', border: PALETTE.chainBlaze, accent: PALETTE.ultGold };
+    case 'spice':
+      return { bg: '#3D1025', border: PALETTE.chainSpice, accent: '#FFA8C7' };
+    case 'side':
+      return { bg: '#0E2E3B', border: PALETTE.chainSide, accent: PALETTE.iceLight };
+    case 'curse':
+      return { bg: '#2B1442', border: PALETTE.chainCurse, accent: '#E0C2FF' };
+    case 'flex':
+    default:
+      return { bg: '#332A0D', border: PALETTE.chainFlex, accent: PALETTE.zxYellowLight };
+  }
+}
+
+function formatFactor(f: number): string {
+  const r = Math.round(f * 10) / 10;
+  return Number.isInteger(r) ? `${r}` : r.toFixed(1);
+}
 
 function seededRand(seed: number): () => number {
   let s = seed >>> 0;
@@ -285,6 +401,10 @@ export class PixelRenderer {
   private readonly particles: PixelParticle[] = [];
   private readonly floatingTexts: FloatingTextItem[] = [];
   private readonly serveArcs: ServeArcItem[] = [];
+  private readonly chainBeams: ChainBeamItem[] = [];
+  private readonly oilArcs: OilChainArcItem[] = [];
+  private readonly aromaWaves: AromaWaveItem[] = [];
+  private readonly avalanches: MultiplierAvalancheItem[] = [];
   private readonly raindrops: RainDrop[] = [];
   private readonly buildings: CityBuilding[] = [];
 
@@ -560,15 +680,21 @@ export class PixelRenderer {
     // 4. Stall Backframe, Signboard, Awning, Bulbs, Lanterns & Helper Mascot
     this.drawStallStructureAndSign(pCtx, layout, zones, snapshot, isTitle);
 
-    // 5. Title Showcase OR Active Gameplay Window + Counter
+    // 5. Title Showcase OR Active Gameplay Window + Counter + v3.0 Chain Bar
     if (isTitle) {
       this.drawTitleShowcase(pCtx, layout, zones, snapshot);
     } else {
+      // Circling Worker Pigeons & 👑 金冠鸽王 along the upper awning sky lane!
+      this.drawWorkerPigeonSquad(pCtx, layout, snapshot);
+
       // Customer Window
       this.drawCustomers(pCtx, layout, snapshot);
 
-      // Stainless Steel Counter & All 4 Gameplay Zones
+      // Stainless Steel Counter & All 4 Gameplay Zones + Automation God-Gear
       this.drawCounterWorkspace(pCtx, layout, zones, snapshot);
+
+      // Build 连锁触发栏 + Live Multiplier Pills + Active Tactical Badges + Smart Space Cue
+      this.renderChainBar(pCtx, layout, zones, snapshot);
 
       // Helper Mascot speech bubble (queued onto Layer 2 so nothing bleeds through)
       const hasHelper =
@@ -615,12 +741,16 @@ export class PixelRenderer {
     // 6. Foreground Rain Streaks & Awning Splashes
     this.drawRainLayer(pCtx, layout, snapshot.rainIntensity, 1);
 
-    // 7. Particles & Flying Delivery Bags (pixel art on Layer 1) + Floating Pop Texts (HD Layer 2!)
+    // 7. v3.0 Dopamine Chain FX (Aroma Waves, Oil Arcs, Energy Beams), Particles & Serve Arcs
+    this.drawAromaWaves(pCtx);
+    this.drawOilChainArcs(pCtx);
+    this.drawChainBeams(pCtx);
     this.drawServeArcs(pCtx);
     this.drawParticles(pCtx);
     this.queueFloatingTexts();
+    this.queueMultiplierAvalanches();
 
-    // 8. Boss Progress Bar / Boss Cut-in / Tutorial Ribbon / Event Banner / Top HUD
+    // 8. Boss Progress Bar / Boss Cut-in / Tutorial Ribbon / Event Banner / Golden Time Banner / Top HUD
     if (!isTitle) {
       const hasEventBanner = Boolean(snapshot.activeEvent && snapshot.activeEvent.bannerTimer > 0);
       const hasBoss = snapshot.boss !== null;
@@ -638,12 +768,18 @@ export class PixelRenderer {
         this.queueEventBanner(layout, snapshot);
       }
 
-      // Top HUD Bar (Layer 1 pixel frame & icons + Layer 2 crisp HD text, hearts, quota gauge)
+      if ((snapshot.ultActiveTimer ?? 0) > 0) {
+        this.queueGoldenUltBanner(layout, snapshot.ultActiveTimer ?? 0);
+      }
+
+      // Top HUD Bar (Layer 1 pixel frame & icons + Layer 2 crisp HD text, hearts, quota gauge, ult button)
       this.drawTopHud(pCtx, layout, zones, snapshot);
     }
 
-    // 9. Fever Mode Animated Neon Border & Hitstop Flash
-    if (snapshot.feverTimer > 0) {
+    // 9. Golden Time Ultimate Border OR Fever Mode Neon Border & Hitstop Flash
+    if ((snapshot.ultActiveTimer ?? 0) > 0) {
+      this.drawGoldenUltBorder(pCtx, width, height);
+    } else if (snapshot.feverTimer > 0) {
       this.drawFeverBorder(pCtx, width, height);
     }
     if (snapshot.hitstopTimer > 0) {
@@ -1147,7 +1283,344 @@ export class PixelRenderer {
           }
           break;
         }
+
+        // === NEW v3.0 PERPETUAL-MOTION CHAIN & DOPAMINE FX ===
+
+        case 'chain_link': {
+          const barCards = snapshot.chain?.barCards ?? [];
+          const cardIdx = barCards.findIndex((c) => c.id === ev.cardId);
+          let startX = zones.chainBar.x + 28;
+          let startY = zones.chainBar.y + zones.chainBar.h * 0.5;
+          if (cardIdx >= 0 && cardIdx < 6) {
+            const tile = getChainCardTileRect(zones.chainBar, cardIdx, this.orientation);
+            startX = tile.x + tile.w * 0.5;
+            startY = tile.y + tile.h * 0.5;
+          }
+
+          let endX = layout.width * 0.5;
+          let endY = layout.counterY * 0.6;
+          if (ev.targetKind === 'fryer') {
+            const rect = layout.fryerRects[ev.targetIndex] ?? layout.fryerRects[0];
+            endX = rect.x + rect.w * 0.5;
+            endY = rect.y + rect.h * 0.5;
+          } else if (ev.targetKind === 'customer') {
+            const slot = layout.customerSlots[ev.targetIndex] ?? layout.customerSlots[0];
+            endX = slot.x + slot.w * 0.5;
+            endY = slot.y + slot.h * 0.5;
+          } else if (ev.targetKind === 'pigeon') {
+            const squad = snapshot.pigeonSquad;
+            const pPos = getWorkerPigeonPosition(
+              this.orientation,
+              this.time,
+              Math.max(0, ev.targetIndex),
+              Math.max(1, squad?.kingEvolved ? 1 : squad?.workers ?? 1),
+              Boolean(squad?.kingEvolved),
+            );
+            endX = pPos.x;
+            endY = pPos.y;
+          } else {
+            const rect = layout.platingRects[ev.targetIndex] ?? zones.platingZone;
+            endX = rect.x + rect.w * 0.5;
+            endY = rect.y + rect.h * 0.5;
+          }
+
+          const beamColor = ev.color || PALETTE.ultGold;
+          this.chainBeams.push({
+            startX,
+            startY,
+            endX,
+            endY,
+            color: beamColor,
+            label: ev.label ?? '',
+            life: 0.55,
+            maxLife: 0.55,
+          });
+
+          // Crisp spark burst at target arrival point
+          for (let i = 0; i < 8; i++) {
+            const ang = (Math.PI * 2 * i) / 8 + Math.random() * 0.3;
+            const spd = 28 + Math.random() * 38;
+            this.particles.push({
+              x: endX,
+              y: endY,
+              vx: Math.cos(ang) * spd,
+              vy: Math.sin(ang) * spd,
+              life: 0.32 + Math.random() * 0.18,
+              maxLife: 0.5,
+              size: i % 2 === 0 ? 2 : 1,
+              color: i % 3 === 0 ? PALETTE.zxWhite : beamColor,
+              gravity: 40,
+              drag: 0.92,
+              kind: i % 2 === 0 ? 'star' : 'spark',
+              phase: Math.random() * 6,
+            });
+          }
+          break;
+        }
+
+        case 'oil_chain_arc': {
+          const fromRect = layout.fryerRects[ev.fromFryer] ?? layout.fryerRects[0];
+          const toRect =
+            layout.fryerRects[ev.toFryer] ?? layout.fryerRects[1] ?? layout.fryerRects[0];
+          const startX = fromRect.x + fromRect.w * 0.5;
+          const startY = fromRect.y + fromRect.h * 0.48;
+          const endX = toRect.x + toRect.w * 0.5;
+          const endY = toRect.y + toRect.h * 0.48;
+
+          this.oilArcs.push({
+            startX,
+            startY,
+            endX,
+            endY,
+            mult: ev.mult,
+            life: 0.48,
+            maxLife: 0.48,
+          });
+
+          // Molten gold impact ring & sizzling droplets at destination fryer!
+          this.particles.push({
+            x: endX,
+            y: endY,
+            vx: 0,
+            vy: 0,
+            life: 0.36,
+            maxLife: 0.36,
+            size: 20,
+            color: PALETTE.ultGold,
+            gravity: 0,
+            drag: 1,
+            kind: 'ring',
+            phase: 0,
+          });
+          for (let i = 0; i < 14; i++) {
+            const ang = -Math.PI * 0.1 - Math.random() * Math.PI * 0.8;
+            const spd = 42 + Math.random() * 58;
+            this.particles.push({
+              x: endX + (Math.random() - 0.5) * 14,
+              y: endY,
+              vx: Math.cos(ang) * spd,
+              vy: Math.sin(ang) * spd,
+              life: 0.36 + Math.random() * 0.22,
+              maxLife: 0.58,
+              size: i % 3 === 0 ? 3 : 2,
+              color:
+                i % 3 === 0
+                  ? PALETTE.zxWhite
+                  : i % 2 === 0
+                    ? PALETTE.ultGold
+                    : PALETTE.chainBlaze,
+              gravity: 165,
+              drag: 0.95,
+              kind: i % 4 === 0 ? 'star' : 'dot',
+              phase: 0,
+            });
+          }
+          break;
+        }
+
+        case 'aroma_wave': {
+          const fromSlot = layout.customerSlots[ev.fromSlot] ?? layout.customerSlots[0];
+          const toSlot =
+            layout.customerSlots[ev.toSlot] ?? layout.customerSlots[1] ?? layout.customerSlots[0];
+          const startX = fromSlot.x + fromSlot.w * 0.5;
+          const startY = fromSlot.y + fromSlot.h * 0.42;
+          const endX = toSlot.x + toSlot.w * 0.5;
+          const endY = toSlot.y + toSlot.h * 0.42;
+          const waveColor = ev.color || PALETTE.chainSpice;
+
+          this.aromaWaves.push({
+            startX,
+            startY,
+            endX,
+            endY,
+            color: waveColor,
+            flavorLabel: ev.flavorLabel || '香气',
+            life: 0.72,
+            maxLife: 0.72,
+          });
+
+          // Fragrant swirling cloud puffs at destination customer!
+          for (let i = 0; i < 12; i++) {
+            const ang = Math.random() * Math.PI * 2;
+            const spd = 16 + Math.random() * 34;
+            this.particles.push({
+              x: endX + (Math.random() - 0.5) * 20,
+              y: endY + (Math.random() - 0.5) * 14,
+              vx: Math.cos(ang) * spd,
+              vy: -14 - Math.random() * 24,
+              life: 0.48 + Math.random() * 0.28,
+              maxLife: 0.76,
+              size: i % 2 === 0 ? 3 : 2,
+              color: i % 3 === 0 ? PALETTE.zxWhite : waveColor,
+              gravity: -10,
+              drag: 0.94,
+              kind: i % 3 === 0 ? 'star' : 'smoke',
+              phase: Math.random() * 6,
+            });
+          }
+          break;
+        }
+
+        case 'multiplier_avalanche': {
+          const padX = this.orientation === 'portrait' ? 92 : 112;
+          const ax = Math.max(padX, Math.min(layout.width - padX, ev.xNorm * layout.width));
+          const ay = Math.max(58, Math.min(layout.height - 54, ev.yNorm * layout.height));
+
+          this.avalanches.push({
+            x: ax,
+            y: ay,
+            base: ev.base,
+            factors: [...ev.factors],
+            total: ev.total,
+            tag: ev.tag || '🔥 暴击雪崩!',
+            life: 1.55,
+            maxLife: 1.55,
+          });
+
+          // Celebratory burst of crisp golden stars framing the equation popup!
+          for (let i = 0; i < 14; i++) {
+            const ang = (Math.PI * 2 * i) / 14;
+            const spd = 38 + Math.random() * 52;
+            this.particles.push({
+              x: ax,
+              y: ay,
+              vx: Math.cos(ang) * spd,
+              vy: Math.sin(ang) * spd - 10,
+              life: 0.45 + Math.random() * 0.3,
+              maxLife: 0.75,
+              size: i % 2 === 0 ? 3 : 2,
+              color:
+                i % 3 === 0
+                  ? PALETTE.zxWhite
+                  : i % 2 === 0
+                    ? PALETTE.ultGold
+                    : PALETTE.neonPink,
+              gravity: 70,
+              drag: 0.94,
+              kind: i % 3 === 0 ? 'coin' : 'star',
+              phase: Math.random() * 6,
+            });
+          }
+          break;
+        }
+
+        case 'firework_burst': {
+          const fx = Math.max(24, Math.min(layout.width - 24, ev.xNorm * layout.width));
+          const fy = Math.max(36, Math.min(layout.counterY - 12, ev.yNorm * layout.height));
+          this.spawnFireworkBurst(fx, fy, ev.color || PALETTE.ultGold);
+          break;
+        }
+
+        case 'ult_burst': {
+          const cx = layout.width * 0.5;
+          const cy = layout.counterY * 0.75;
+          // Triple expanding golden shockwave rings
+          this.particles.push(
+            {
+              x: cx,
+              y: cy,
+              vx: 0,
+              vy: 0,
+              life: 0.52,
+              maxLife: 0.52,
+              size: 64,
+              color: PALETTE.ultGold,
+              gravity: 0,
+              drag: 1,
+              kind: 'ring',
+              phase: 0,
+            },
+            {
+              x: cx,
+              y: cy,
+              vx: 0,
+              vy: 0,
+              life: 0.38,
+              maxLife: 0.38,
+              size: 40,
+              color: PALETTE.zxWhite,
+              gravity: 0,
+              drag: 1,
+              kind: 'ring',
+              phase: 1,
+            },
+          );
+          // Golden star & coin eruption!
+          for (let i = 0; i < 34; i++) {
+            const ang = (Math.PI * 2 * i) / 34 + Math.random() * 0.15;
+            const spd = 60 + Math.random() * 110;
+            this.particles.push({
+              x: cx + (Math.random() - 0.5) * 40,
+              y: cy + (Math.random() - 0.5) * 20,
+              vx: Math.cos(ang) * spd,
+              vy: Math.sin(ang) * spd - 30,
+              life: 0.75 + Math.random() * 0.45,
+              maxLife: 1.2,
+              size: i % 2 === 0 ? 3 : 2,
+              color:
+                i % 4 === 0
+                  ? PALETTE.zxWhite
+                  : i % 3 === 0
+                    ? PALETTE.ultGold
+                    : i % 2 === 0
+                      ? PALETTE.ultAmber
+                      : PALETTE.zxRedLight,
+              gravity: 130,
+              drag: 0.96,
+              kind: i % 3 === 0 ? 'coin' : 'star',
+              phase: Math.random() * 6,
+            });
+          }
+          // Celebratory multi-color night-sky fireworks!
+          this.spawnFireworkBurst(layout.width * 0.22, layout.stallRoofY - 16, PALETTE.ultGold);
+          this.spawnFireworkBurst(layout.width * 0.5, layout.stallRoofY - 22, PALETTE.neonPink);
+          this.spawnFireworkBurst(layout.width * 0.78, layout.stallRoofY - 16, PALETTE.neonCyan);
+          break;
+        }
       }
+    }
+  }
+
+  private spawnFireworkBurst(cx: number, cy: number, primaryColor: string): void {
+    const palette = [
+      primaryColor,
+      PALETTE.ultGold,
+      PALETTE.neonCyan,
+      PALETTE.neonPink,
+      PALETTE.neonGreen,
+      PALETTE.zxWhite,
+    ];
+    this.particles.push({
+      x: cx,
+      y: cy,
+      vx: 0,
+      vy: 0,
+      life: 0.42,
+      maxLife: 0.42,
+      size: 28,
+      color: primaryColor,
+      gravity: 0,
+      drag: 1,
+      kind: 'ring',
+      phase: 0,
+    });
+    for (let i = 0; i < 24; i++) {
+      const ang = (Math.PI * 2 * i) / 24 + (Math.random() - 0.5) * 0.16;
+      const spd = 42 + Math.random() * 64;
+      this.particles.push({
+        x: cx,
+        y: cy,
+        vx: Math.cos(ang) * spd,
+        vy: Math.sin(ang) * spd,
+        life: 0.55 + Math.random() * 0.35,
+        maxLife: 0.9,
+        size: i % 3 === 0 ? 3 : 2,
+        color: palette[i % palette.length],
+        gravity: 68,
+        drag: 0.94,
+        kind: i % 2 === 0 ? 'star' : 'spark',
+        phase: Math.random() * 6,
+      });
     }
   }
 
@@ -1173,7 +1646,7 @@ export class PixelRenderer {
       }
     }
 
-    // Continuous ambient fryer steam, drink cold mist, & fever sparkles
+    // Continuous ambient fryer steam, drink cold mist, fever & Golden Time sparkles
     this.ambientTimer += dt;
     if (this.ambientTimer >= 0.14) {
       this.ambientTimer = 0;
@@ -1225,8 +1698,26 @@ export class PixelRenderer {
         });
       }
 
-      // Fever floating golden stars
-      if (snapshot.feverTimer > 0 && Math.random() < 0.85) {
+      // Golden Time Ultimate floating golden sparkles & stars!
+      if ((snapshot.ultActiveTimer ?? 0) > 0) {
+        for (let g = 0; g < 2; g++) {
+          this.particles.push({
+            x: 12 + Math.random() * (layout.width - 24),
+            y: layout.height - 14 - Math.random() * (layout.height * 0.45),
+            vx: (Math.random() - 0.5) * 18,
+            vy: -30 - Math.random() * 28,
+            life: 0.85,
+            maxLife: 0.85,
+            size: g === 0 ? 3 : 2,
+            color: g === 0 ? PALETTE.ultGold : PALETTE.zxWhite,
+            gravity: -10,
+            drag: 0.99,
+            kind: 'star',
+            phase: Math.random() * 6,
+          });
+        }
+      } else if (snapshot.feverTimer > 0 && Math.random() < 0.85) {
+        // Fever floating golden stars
         this.particles.push({
           x: 16 + Math.random() * (layout.width - 32),
           y: layout.counterY - 6,
@@ -1284,6 +1775,90 @@ export class PixelRenderer {
       }
     }
 
+    // Update v3.0 Chain Energy Beams
+    for (let i = this.chainBeams.length - 1; i >= 0; i--) {
+      this.chainBeams[i].life -= dt;
+      if (this.chainBeams[i].life <= 0) {
+        this.chainBeams.splice(i, 1);
+      }
+    }
+    if (this.chainBeams.length > 16) {
+      this.chainBeams.splice(0, this.chainBeams.length - 16);
+    }
+
+    // Update v3.0 Oil Splash Arcs (emitting sizzling gold droplets along flight!)
+    for (let i = this.oilArcs.length - 1; i >= 0; i--) {
+      const arc = this.oilArcs[i];
+      arc.life -= dt;
+      if (arc.life <= 0) {
+        this.oilArcs.splice(i, 1);
+        continue;
+      }
+      if (Math.random() < 0.6) {
+        const t = 1 - arc.life / arc.maxLife;
+        const px = arc.startX + (arc.endX - arc.startX) * t;
+        const py = arc.startY + (arc.endY - arc.startY) * t - Math.sin(t * Math.PI) * 32;
+        this.particles.push({
+          x: px,
+          y: py,
+          vx: (Math.random() - 0.5) * 24,
+          vy: -10 + Math.random() * 16,
+          life: 0.25,
+          maxLife: 0.25,
+          size: 2,
+          color: Math.random() < 0.5 ? PALETTE.ultGold : PALETTE.oilHighlight,
+          gravity: 140,
+          drag: 0.96,
+          kind: 'dot',
+          phase: 0,
+        });
+      }
+    }
+
+    // Update v3.0 Spice Aroma Waves
+    for (let i = this.aromaWaves.length - 1; i >= 0; i--) {
+      const wave = this.aromaWaves[i];
+      wave.life -= dt;
+      if (wave.life <= 0) {
+        this.aromaWaves.splice(i, 1);
+        continue;
+      }
+      if (Math.random() < 0.45) {
+        const t = 1 - wave.life / wave.maxLife;
+        const px = wave.startX + (wave.endX - wave.startX) * t;
+        const py =
+          wave.startY +
+          (wave.endY - wave.startY) * t +
+          Math.sin(t * Math.PI * 3 + this.time * 12) * 8;
+        this.particles.push({
+          x: px,
+          y: py,
+          vx: (Math.random() - 0.5) * 10,
+          vy: -14 - Math.random() * 12,
+          life: 0.35,
+          maxLife: 0.35,
+          size: 2,
+          color: wave.color,
+          gravity: -8,
+          drag: 0.96,
+          kind: 'smoke',
+          phase: 0,
+        });
+      }
+    }
+
+    // Update v3.0 Multiplier Avalanche Equation Popups
+    for (let i = this.avalanches.length - 1; i >= 0; i--) {
+      const av = this.avalanches[i];
+      av.life -= dt;
+      if (av.life <= 0) {
+        this.avalanches.splice(i, 1);
+      }
+    }
+    if (this.avalanches.length > 6) {
+      this.avalanches.splice(0, this.avalanches.length - 6);
+    }
+
     // Update particles
     for (let i = this.particles.length - 1; i >= 0; i--) {
       const p = this.particles[i];
@@ -1303,9 +1878,9 @@ export class PixelRenderer {
       p.y += p.vy * dt;
     }
 
-    // Cap particle budget cleanly
-    if (this.particles.length > 300) {
-      this.particles.splice(0, this.particles.length - 300);
+    // Cap particle budget cleanly (slightly higher ceiling for firework/ult chains)
+    if (this.particles.length > 380) {
+      this.particles.splice(0, this.particles.length - 380);
     }
 
     // Update floating texts
@@ -1746,10 +2321,10 @@ export class PixelRenderer {
       );
     } else if (!isTitle && layout.orientation === 'landscape') {
       // Cozy decorative left stall pillar menu strip when helper not yet unlocked
-      drawPixelBox(ctx, 11, 102, 40, 74, PALETTE.zxRedDeep, PALETTE.zxYellowDark);
+      drawPixelBox(ctx, 11, 100, 40, 74, PALETTE.zxRedDeep, PALETTE.zxYellowDark);
       const chars = ['现', '点', '现', '炸'];
       for (let i = 0; i < chars.length; i++) {
-        this.queueHdText(20, chars[i], 31, 113 + i * 16, {
+        this.queueHdText(20, chars[i], 31, 111 + i * 16, {
           size: 10,
           minCssSize: 13,
           maxLogicalHeight: 14,
@@ -1760,6 +2335,73 @@ export class PixelRenderer {
           baseline: 'middle',
         });
       }
+    }
+  }
+
+  /**
+   * Draw circling recruited Worker Pigeons (with tiny red delivery bandanas)
+   * or the majestic evolved 👑 金冠鸽王 gliding along the upper awning sky lane!
+   */
+  private drawWorkerPigeonSquad(
+    ctx: CanvasRenderingContext2D,
+    layout: StallLayout,
+    snapshot: HudSnapshot,
+  ): void {
+    const squad = snapshot.pigeonSquad;
+    if (!squad) return;
+
+    const isKing = Boolean(squad.kingEvolved);
+    const count = isKing ? 1 : Math.max(0, Math.min(3, squad.workers ?? 0));
+    if (count <= 0) return;
+
+    let leadX = layout.width * 0.5;
+    let leadY = layout.stallRoofY - 10;
+
+    for (let i = 0; i < count; i++) {
+      const pos = getWorkerPigeonPosition(layout.orientation, this.time, i, count, isKing);
+      if (i === 0) {
+        leadX = pos.x;
+        leadY = pos.y;
+      }
+      // Face travel direction (pixel sprite faces left by default)
+      const facingRight = pos.vx > 0;
+      drawWorkerPigeonSprite(ctx, pos.x, pos.y, this.time + i * 0.45, isKing, 1, facingRight);
+    }
+
+    // Brief celebratory floating badge when worker pigeon / 金冠鸽王 drops snack or coin rain!
+    if ((squad.actionFlashTimer ?? 0) > 0 && squad.lastActionText) {
+      const badgeW = Math.min(136, Math.max(66, squad.lastActionText.length * 9 + 18));
+      const badgeH = 15;
+      const bx = Math.max(6, Math.min(layout.width - badgeW - 6, leadX - badgeW / 2));
+      const by = Math.max(
+        layout.orientation === 'portrait' ? 46 : 30,
+        leadY - 17,
+      );
+      const prefix = isKing ? '👑 ' : '🕊️ ';
+      this.queueHdDraw(45, (hdCtx, metrics) => {
+        drawHdBox(
+          hdCtx,
+          bx,
+          by,
+          badgeW,
+          badgeH,
+          metrics,
+          isKing ? '#4A2B04' : '#14293D',
+          isKing ? PALETTE.ultGold : PALETTE.neonCyan,
+          isKing ? PALETTE.zxYellowLight : undefined,
+        );
+        drawHdText(hdCtx, `${prefix}${squad.lastActionText}`, bx + badgeW / 2, by + badgeH / 2, metrics, {
+          size: layout.orientation === 'portrait' ? 9.5 : 7.5,
+          minCssSize: 11.5,
+          maxLogicalHeight: badgeH - 3,
+          maxWidth: badgeW - 6,
+          color: isKing ? PALETTE.zxYellowLight : PALETTE.zxWhite,
+          outlineColor: '#0A0D18',
+          outlineWidth: 2.0,
+          align: 'center',
+          baseline: 'middle',
+        });
+      });
     }
   }
 
@@ -1911,9 +2553,12 @@ export class PixelRenderer {
         c.maxPatience > 0 ? Math.max(0, Math.min(1, c.patience / c.maxPatience)) : 0;
       const urgentBlink = patienceRatio < 0.26 && Math.floor(this.time * 8) % 2 === 0;
 
-      // Highlight aura when ready to serve, or special Boss grudge/heal flash!
+      // Highlight aura when ready to serve, aroma contagion wave, or Boss grudge/heal flash!
       if (c.grudgeFlashTimer && c.grudgeFlashTimer > 0) {
         ctx.fillStyle = rgba(PALETTE.bossOvertimePurple, Math.min(0.45, c.grudgeFlashTimer * 0.45));
+        ctx.fillRect(slot.x - 1, slot.y - 1, slot.w + 2, slot.h + 2);
+      } else if (c.aromaFlashTimer && c.aromaFlashTimer > 0) {
+        ctx.fillStyle = rgba(PALETTE.chainSpice, Math.min(0.42, c.aromaFlashTimer * 0.45));
         ctx.fillRect(slot.x - 1, slot.y - 1, slot.w + 2, slot.h + 2);
       } else if (c.healFlashTimer && c.healFlashTimer > 0) {
         ctx.fillStyle = rgba(PALETTE.neonGreen, Math.min(0.4, c.healFlashTimer * 0.4));
@@ -1969,7 +2614,7 @@ export class PixelRenderer {
   ): void {
     // Left portrait column (w = 52)
     const charX = slot.x + 4;
-    const charY = slot.y + (hasBoss ? 14 : 17) + slideY;
+    const charY = slot.y + (hasBoss ? 12 : 14) + slideY;
     drawCustomerSprite(
       ctx,
       c.archetype,
@@ -1981,6 +2626,36 @@ export class PixelRenderer {
       c.pulseTimer,
       2,
     );
+
+    // Glowing 🔥上头×N badge hovering cleanly above customer portrait head!
+    const hooked = c.hookedStacks ?? 0;
+    if (hooked > 0) {
+      const hPulse = Math.floor(this.time * 8) % 2 === 0;
+      const hx = slot.x + 2;
+      const hy = slot.y + 1;
+      const hw = 49;
+      const hh = 12;
+      drawPixelBox(
+        ctx,
+        hx,
+        hy,
+        hw,
+        hh,
+        hPulse ? '#6E1432' : '#4D0D23',
+        hPulse ? PALETTE.zxYellow : PALETTE.chainSpice,
+      );
+      this.queueHdText(37, `🔥上头×${hooked}`, hx + hw / 2, hy + hh / 2, {
+        size: 7,
+        minCssSize: 11,
+        maxLogicalHeight: 10.5,
+        maxWidth: hw - 4,
+        color: PALETTE.zxYellowLight,
+        outlineColor: '#2B0414',
+        outlineWidth: 2.0,
+        align: 'center',
+        baseline: 'middle',
+      });
+    }
 
     // Character name tag pill beneath chin
     const nameY = slot.y + slot.h - 14;
@@ -2012,19 +2687,23 @@ export class PixelRenderer {
     const borderCol =
       c.grudgeFlashTimer && c.grudgeFlashTimer > 0
         ? PALETTE.bossOvertimePurple
-        : c.healFlashTimer && c.healFlashTimer > 0
-          ? PALETTE.neonGreen
-          : allReady
-            ? PALETTE.zxYellow
-            : anyReady
-              ? PALETTE.neonGreen
-              : urgentBlink
-                ? PALETTE.patienceRed
-                : isHovered
-                  ? PALETTE.uiBorderBright
-                  : c.isBossUnit
-                    ? PALETTE.zxYellowDark
-                    : PALETTE.uiBorder;
+        : c.aromaFlashTimer && c.aromaFlashTimer > 0
+          ? PALETTE.chainSpice
+          : c.healFlashTimer && c.healFlashTimer > 0
+            ? PALETTE.neonGreen
+            : allReady
+              ? PALETTE.zxYellow
+              : anyReady
+                ? PALETTE.neonGreen
+                : urgentBlink
+                  ? PALETTE.patienceRed
+                  : isHovered
+                    ? PALETTE.uiBorderBright
+                    : c.isBossUnit
+                      ? PALETTE.zxYellowDark
+                      : hooked > 0
+                        ? PALETTE.chainSpice
+                        : PALETTE.uiBorder;
 
     drawPixelBox(
       ctx,
@@ -2108,16 +2787,16 @@ export class PixelRenderer {
     }
 
     // Order Items (up to 3 rows)
-    const rowH = hasBoss ? 16 : 17;
-    const itemsStartY = by + 16;
+    const rowH = hasBoss ? 15.5 : 16;
+    const itemsStartY = by + 15;
     for (let idx = 0; idx < Math.min(3, c.items.length); idx++) {
       const req = c.items[idx];
-      const ry = itemsStartY + idx * rowH;
+      const ry = Math.round(itemsStartY + idx * rowH);
       const foodDef = FOODS[req.food];
 
       if (req.fulfilled) {
         ctx.fillStyle = rgba(PALETTE.neonGreen, 0.16);
-        ctx.fillRect(bx + 3, ry, bw - 6, rowH - 2);
+        ctx.fillRect(bx + 3, ry, bw - 6, Math.floor(rowH) - 2);
       }
 
       drawFoodSprite(ctx, req.food, bx + 13, ry + Math.floor(rowH / 2), {
@@ -2139,7 +2818,7 @@ export class PixelRenderer {
         const sDef = SEASONINGS[req.seasoning];
         const tagX = bx + 67;
         const tagW = 42;
-        const tagH = rowH - 3;
+        const tagH = Math.floor(rowH) - 3;
         drawPixelBox(ctx, tagX, ry + 1, tagW, tagH, sDef.accent, sDef.color);
         this.queueHdText(35, sDef.shortName, tagX + tagW / 2, ry + 1 + tagH / 2, {
           size: 7.5,
@@ -2192,22 +2871,27 @@ export class PixelRenderer {
     isHovered: boolean,
     hasBoss: boolean,
   ): void {
+    const hooked = c.hookedStacks ?? 0;
     const borderCol =
       c.grudgeFlashTimer && c.grudgeFlashTimer > 0
         ? PALETTE.bossOvertimePurple
-        : c.healFlashTimer && c.healFlashTimer > 0
-          ? PALETTE.neonGreen
-          : allReady
-            ? PALETTE.zxYellow
-            : anyReady
-              ? PALETTE.neonGreen
-              : urgentBlink
-                ? PALETTE.patienceRed
-                : isHovered
-                  ? PALETTE.uiBorderBright
-                  : c.isBossUnit
-                    ? PALETTE.zxYellowDark
-                    : PALETTE.uiBorder;
+        : c.aromaFlashTimer && c.aromaFlashTimer > 0
+          ? PALETTE.chainSpice
+          : c.healFlashTimer && c.healFlashTimer > 0
+            ? PALETTE.neonGreen
+            : allReady
+              ? PALETTE.zxYellow
+              : anyReady
+                ? PALETTE.neonGreen
+                : urgentBlink
+                  ? PALETTE.patienceRed
+                  : isHovered
+                    ? PALETTE.uiBorderBright
+                    : c.isBossUnit
+                      ? PALETTE.zxYellowDark
+                      : hooked > 0
+                        ? PALETTE.chainSpice
+                        : PALETTE.uiBorder;
 
     drawPixelBox(
       ctx,
@@ -2225,7 +2909,7 @@ export class PixelRenderer {
       ctx,
       c.archetype,
       slot.x + 4,
-      slot.y + 4 + Math.min(6, slideY),
+      slot.y + 3 + Math.min(5, slideY),
       c.mood,
       this.time,
       c.isRainCustomer,
@@ -2240,10 +2924,38 @@ export class PixelRenderer {
       size: 11,
       minCssSize: 13,
       maxLogicalHeight: 13,
-      maxWidth: slot.w - 34,
+      maxWidth: hooked > 0 ? slot.w - 64 : slot.w - 34,
       color: c.isHiddenCombo || c.isBossUnit ? PALETTE.zxYellow : PALETTE.uiText,
       baseline: 'middle',
     });
+
+    // Glowing 🔥×N hooked pill cleanly at top-right of Portrait card
+    if (hooked > 0) {
+      const hPulse = Math.floor(this.time * 8) % 2 === 0;
+      const hw = 30;
+      const hx = slot.x + slot.w - hw - 2;
+      const hy = slot.y + 3;
+      drawPixelBox(
+        ctx,
+        hx,
+        hy,
+        hw,
+        12,
+        hPulse ? '#6E1432' : '#4D0D23',
+        hPulse ? PALETTE.zxYellow : PALETTE.chainSpice,
+      );
+      this.queueHdText(37, `🔥×${hooked}`, hx + hw / 2, hy + 6, {
+        size: 9.5,
+        minCssSize: 11,
+        maxLogicalHeight: 10.5,
+        maxWidth: hw - 3,
+        color: PALETTE.zxYellowLight,
+        outlineColor: '#2B0414',
+        outlineWidth: 1.8,
+        align: 'center',
+        baseline: 'middle',
+      });
+    }
 
     if (hasSwapFlash) {
       const flashOn = Math.floor(this.time * 12) % 2 === 0;
@@ -2299,11 +3011,11 @@ export class PixelRenderer {
 
     // Divider line
     ctx.fillStyle = PALETTE.uiBorder;
-    ctx.fillRect(slot.x + 3, slot.y + 34, slot.w - 6, 1);
+    ctx.fillRect(slot.x + 3, slot.y + 33, slot.w - 6, 1);
 
     // Order Items (up to 3 rows)
-    const rowH = hasBoss ? 16 : 17;
-    const startY = slot.y + 37;
+    const rowH = hasBoss ? 15 : 16;
+    const startY = slot.y + 36;
     for (let idx = 0; idx < Math.min(3, c.items.length); idx++) {
       const req = c.items[idx];
       const ry = startY + idx * rowH;
@@ -2462,6 +3174,279 @@ export class PixelRenderer {
     this.drawFryerZone(ctx, layout, zones, snapshot);
     this.drawPlatingZone(ctx, layout, zones, snapshot);
     this.drawSidesZone(ctx, zones, snapshot);
+
+    // v3.0 Smart Conveyor Belt linking Prep -> Fryers (`smart_conveyor >= 1`)
+    const conveyorLv = snapshot.upgrades.smart_conveyor ?? 0;
+    if (conveyorLv >= 1) {
+      const animPhase = (snapshot.conveyorAnimPhase ?? 0) + this.time * 0.4;
+      const turbo = conveyorLv >= 2;
+      if (layout.orientation === 'landscape') {
+        // Bridges cleanly across Prep->Fryer top header seam (x: 74..134, y: 199..208 — zero text overlap!)
+        drawConveyorBeltSprite(ctx, 74, 199, 60, 9, animPhase, turbo);
+      } else {
+        // Portrait: bridges neatly along Fryer top header seam between title and LED readout!
+        drawConveyorBeltSprite(ctx, 88, 338, 142, 9, animPhase, turbo);
+      }
+    }
+  }
+
+  /**
+   * v3.0 Build 连锁触发栏 (`chainBar`) + Live Multiplier Pills + Active Tactical Badges + Smart Space Cue
+   */
+  private renderChainBar(
+    ctx: CanvasRenderingContext2D,
+    layout: StallLayout,
+    zones: StallZoneBoxes,
+    snapshot: HudSnapshot,
+  ): void {
+    const bar = zones.chainBar;
+    const isPortrait = layout.orientation === 'portrait';
+    const isUlt = (snapshot.ultActiveTimer ?? 0) > 0;
+
+    // Sleek recessed metallic arcade rail frame
+    drawPixelBox(
+      ctx,
+      bar.x,
+      bar.y,
+      bar.w,
+      bar.h,
+      rgba('#0B1124', 0.96),
+      isUlt ? PALETTE.ultGold : PALETTE.steelMid,
+      isUlt ? PALETTE.zxYellowLight : PALETTE.steelDark,
+    );
+
+    const chain = snapshot.chain;
+    const barCards = chain?.barCards ?? [];
+    const visibleCards = barCards.slice(0, 6);
+
+    let cardsEndX = bar.x + 4;
+
+    if (visibleCards.length === 0) {
+      const emptyW = isPortrait ? 120 : 170;
+      this.queueHdText(
+        42,
+        isPortrait ? '⚡ Build 连锁栏' : '⚡ Build 连锁触发栏 · 选卡激活',
+        bar.x + 6,
+        bar.y + bar.h / 2,
+        {
+          size: isPortrait ? 8.5 : 7,
+          minCssSize: 10.5,
+          maxLogicalHeight: bar.h - 3,
+          maxWidth: emptyW,
+          color: '#6E82B5',
+          baseline: 'middle',
+        },
+      );
+      cardsEndX = bar.x + emptyW + 4;
+    } else {
+      for (let i = 0; i < visibleCards.length; i++) {
+        const entry = visibleCards[i];
+        const def = ROGUE_CARD_MAP[entry.id];
+        if (!def) continue;
+
+        const baseTile = getChainCardTileRect(bar, i, layout.orientation);
+        const isGold = entry.level >= 3;
+        const isGlowing = (entry.glowTimer ?? 0) > 0;
+        const glowPulse = isGlowing && Math.floor(this.time * 16) % 2 === 0;
+        const colors = getArchetypeColors(def.archetype);
+
+        // Expand by 1px on active chain trigger for juicy tactile scale pop!
+        const tx = isGlowing ? baseTile.x - 1 : baseTile.x;
+        const ty = isGlowing ? baseTile.y - 1 : baseTile.y;
+        const tw = isGlowing ? baseTile.w + 2 : baseTile.w;
+        const th = isGlowing ? baseTile.h + 2 : baseTile.h;
+
+        if (isGlowing) {
+          ctx.fillStyle = rgba(glowPulse ? PALETTE.zxYellow : PALETTE.neonCyan, 0.34);
+          ctx.fillRect(tx - 1, ty - 1, tw + 2, th + 2);
+        }
+
+        drawPixelBox(
+          ctx,
+          tx,
+          ty,
+          tw,
+          th,
+          isGlowing
+            ? glowPulse
+              ? '#5C3B08'
+              : '#133C4D'
+            : isGold
+              ? PALETTE.goldCardFill
+              : colors.bg,
+          isGlowing
+            ? glowPulse
+              ? PALETTE.zxYellowLight
+              : PALETTE.neonCyan
+            : isGold
+              ? PALETTE.goldCardBorder
+              : colors.border,
+          isGold || isGlowing ? PALETTE.zxYellowLight : undefined,
+        );
+
+        const stars = entry.level >= 3 ? '★★★' : entry.level === 2 ? '★★' : '★';
+        const label = `${def.icon}${stars}`;
+        this.queueHdText(42, label, tx + tw / 2, ty + th / 2, {
+          size: isPortrait ? 8.5 : 7,
+          minCssSize: 10.5,
+          maxLogicalHeight: th - 2,
+          maxWidth: tw - 3,
+          color: isGold || isGlowing ? PALETTE.zxYellowLight : colors.accent,
+          outlineColor: '#070914',
+          outlineWidth: 1.8,
+          align: 'center',
+          baseline: 'middle',
+        });
+
+        cardsEndX = baseTile.x + baseTile.w + 3;
+      }
+    }
+
+    // Far-right inside chainBar: Active One-Night Tactical Badges (`🧊防焦` / `🛍️飞袋` / `🧧1.5×`)
+    const activeTacticals = (snapshot.activeTacticals ?? []).filter(
+      (id) => id !== 'emergency_soda',
+    );
+    let rightLimitX = bar.x + bar.w - 3;
+
+    for (let i = activeTacticals.length - 1; i >= 0; i--) {
+      const tid = activeTacticals[i];
+      const badge = TACTICAL_BADGES[tid];
+      if (!badge) continue;
+      const pillW = isPortrait ? 18 : 38;
+      const pillX = rightLimitX - pillW;
+      if (pillX < cardsEndX + 4) break;
+      const pillY = bar.y + 1;
+      const pillH = bar.h - 2;
+      drawPixelBox(ctx, pillX, pillY, pillW, pillH, badge.bg, badge.border);
+      this.queueHdText(42, isPortrait ? badge.compact : badge.short, pillX + pillW / 2, pillY + pillH / 2, {
+        size: isPortrait ? 8.5 : 6.8,
+        minCssSize: 10.5,
+        maxLogicalHeight: pillH - 2,
+        maxWidth: pillW - 3,
+        color: badge.text,
+        outlineColor: '#070A17',
+        outlineWidth: 1.7,
+        align: 'center',
+        baseline: 'middle',
+      });
+      rightLimitX = pillX - 2;
+    }
+
+    // Middle-right: Compact Live Multiplier & Squad Pills (🔥×2.2, 🌭3, 🧋2, 🌶4, 👑鸽王)
+    const pills: Array<{ text: string; bg: string; border: string; color: string; w: number }> = [];
+    const oilMult = chain?.oilChainMult ?? 1;
+    if (oilMult > 1.01) {
+      pills.push({
+        text: `🔥×${formatFactor(oilMult)}`,
+        bg: '#4F1A08',
+        border: PALETTE.ultGold,
+        color: PALETTE.zxYellowLight,
+        w: isPortrait ? 34 : 38,
+      });
+    }
+    const smokeStacks = chain?.smokeStacks ?? 0;
+    if (smokeStacks > 0) {
+      pills.push({
+        text: `🌭${smokeStacks}`,
+        bg: '#451812',
+        border: PALETTE.sausageLight,
+        color: '#FFD7C4',
+        w: isPortrait ? 24 : 28,
+      });
+    }
+    const freshStacks = chain?.freshStacks ?? 0;
+    if (freshStacks > 0) {
+      pills.push({
+        text: `🧋${freshStacks}`,
+        bg: '#0E3342',
+        border: PALETTE.neonCyan,
+        color: PALETTE.iceLight,
+        w: isPortrait ? 24 : 28,
+      });
+    }
+    const hookedTotal = chain?.totalHookedOnField ?? 0;
+    if (hookedTotal > 0) {
+      pills.push({
+        text: `🌶${hookedTotal}`,
+        bg: '#4A0E26',
+        border: PALETTE.chainSpice,
+        color: '#FFB8D0',
+        w: isPortrait ? 24 : 28,
+      });
+    }
+    const squad = snapshot.pigeonSquad;
+    if (squad?.kingEvolved) {
+      pills.push({
+        text: isPortrait ? '👑王' : '👑鸽王',
+        bg: '#4F3005',
+        border: PALETTE.ultGold,
+        color: PALETTE.zxYellowLight,
+        w: isPortrait ? 28 : 38,
+      });
+    } else if ((squad?.workers ?? 0) > 0) {
+      pills.push({
+        text: `🕊${squad.workers}`,
+        bg: '#162D3B',
+        border: PALETTE.pigeonNeckTeal,
+        color: PALETTE.zxWhite,
+        w: isPortrait ? 24 : 28,
+      });
+    }
+
+    let cursorX = cardsEndX + 2;
+    for (const pill of pills) {
+      if (cursorX + pill.w > rightLimitX) break;
+      const py = bar.y + 1;
+      const ph = bar.h - 2;
+      drawPixelBox(ctx, cursorX, py, pill.w, ph, pill.bg, pill.border);
+      this.queueHdText(42, pill.text, cursorX + pill.w / 2, py + ph / 2, {
+        size: isPortrait ? 8.5 : 7,
+        minCssSize: 10.5,
+        maxLogicalHeight: ph - 2,
+        maxWidth: pill.w - 3,
+        color: pill.color,
+        outlineColor: '#070914',
+        outlineWidth: 1.8,
+        align: 'center',
+        baseline: 'middle',
+      });
+      cursorX += pill.w + 2;
+    }
+
+    // Landscape clickable `Space 一键收锅/出餐` shortcut badge beside chainBar!
+    if (!isPortrait) {
+      const sc = zones.smartSpaceCue;
+      const isHovered = this.hoverHitboxId === 'smart_space';
+      const hasReadyAction =
+        snapshot.fryers.some(
+          (f) => f.unlocked && f.food !== null && (f.quality === 'perfect' || f.quality === 'good'),
+        ) ||
+        snapshot.customers.some(
+          (c) => c !== null && inspectCustomerServability(c, snapshot).anyReady,
+        );
+      const pulse = hasReadyAction && Math.floor(this.time * 7) % 2 === 0;
+
+      drawPixelBox(
+        ctx,
+        sc.x,
+        sc.y,
+        sc.w,
+        sc.h,
+        isHovered ? '#2E437A' : pulse ? '#3D2E0A' : '#141D38',
+        isHovered || pulse ? PALETTE.zxYellow : hasReadyAction ? PALETTE.neonGreen : PALETTE.steelMid,
+      );
+      this.queueHdText(42, 'Space 一键收锅/出餐', sc.x + sc.w / 2, sc.y + sc.h / 2, {
+        size: 7,
+        minCssSize: 11,
+        maxLogicalHeight: sc.h - 3,
+        maxWidth: sc.w - 6,
+        color: isHovered || hasReadyAction ? PALETTE.zxYellowLight : PALETTE.steelBright,
+        outlineColor: '#070A17',
+        outlineWidth: 1.8,
+        align: 'center',
+        baseline: 'middle',
+      });
+    }
   }
 
   private drawZoneFrame(ctx: CanvasRenderingContext2D, rect: Rect, title: string): void {
@@ -2547,13 +3532,13 @@ export class PixelRenderer {
         );
       }
     } else {
-      drawFlourBowl(ctx, fr.x + 21, fr.y + 19, ratio, lowPulse);
+      drawFlourBowl(ctx, fr.x + 21, fr.y + 18, ratio, lowPulse);
       if (!rascalOnFlour) {
         this.queueHdText(
           30,
           `裹粉 ${snapshot.flourStock}/${snapshot.maxFlourStock}`,
           fr.x + 39,
-          fr.y + 12,
+          fr.y + 11,
           {
             size: 8,
             minCssSize: 13,
@@ -2563,7 +3548,7 @@ export class PixelRenderer {
             baseline: 'middle',
           },
         );
-        this.queueHdText(30, lowFlour ? '★点此补粉!' : '点补满 [F]', fr.x + 39, fr.y + 27, {
+        this.queueHdText(30, lowFlour ? '★点此补粉!' : '点补满 [F]', fr.x + 39, fr.y + 25.5, {
           size: 7,
           minCssSize: 11.5,
           maxLogicalHeight: 11,
@@ -2574,7 +3559,7 @@ export class PixelRenderer {
       }
     }
 
-    // Raw Fried Prep Trays
+    // Raw Fried Prep Trays (`prep_cutlet` turns into Smart Prep once drumstick/nuggets unlocked!)
     const hasFreeFryer = snapshot.fryers.some((f) => f.unlocked && f.food === null);
     const hasFlour = snapshot.flourStock > 0;
 
@@ -2585,6 +3570,7 @@ export class PixelRenderer {
       hasFlour,
       hasFreeFryer,
       isPortrait && hasExtraFried,
+      hasExtraFried,
     );
     if (hasExtraFried) {
       this.drawRawFoodButton(
@@ -2594,6 +3580,7 @@ export class PixelRenderer {
         hasFlour,
         hasFreeFryer,
         isPortrait,
+        false,
       );
       this.drawRawFoodButton(
         ctx,
@@ -2602,6 +3589,7 @@ export class PixelRenderer {
         hasFlour,
         hasFreeFryer,
         isPortrait,
+        false,
       );
     } else {
       const lr = zones.rawLockedRect;
@@ -2634,13 +3622,19 @@ export class PixelRenderer {
     hasFlour: boolean,
     hasFreeFryer: boolean,
     compactSingleRow: boolean,
+    isSmartPrep = false,
   ): void {
     const def = FOODS[food];
     const canDrop = hasFlour && hasFreeFryer;
+    const titleLabel = isSmartPrep ? '⚡智能下锅' : def.shortName;
     const statusLabel = canDrop
       ? compactSingleRow
-        ? '下锅'
-        : `下锅 [${def.hotkey}]`
+        ? isSmartPrep
+          ? '智能'
+          : '下锅'
+        : isSmartPrep
+          ? '按需下锅 [Q]'
+          : `下锅 [${def.hotkey}]`
       : !hasFlour
         ? compactSingleRow
           ? '缺粉!'
@@ -2649,7 +3643,9 @@ export class PixelRenderer {
           ? '油锅满'
           : '油锅已满';
     const statusColor = canDrop
-      ? PALETTE.zxYellow
+      ? isSmartPrep
+        ? PALETTE.neonCyan
+        : PALETTE.zxYellow
       : !hasFlour
         ? PALETTE.zxRedLight
         : '#889AC4';
@@ -2660,8 +3656,14 @@ export class PixelRenderer {
       rect.y,
       rect.w,
       rect.h,
-      canDrop ? PALETTE.uiCard : '#11172B',
-      canDrop ? PALETTE.zxYellowDark : !hasFlour ? '#6E2630' : '#2B3759',
+      canDrop ? (isSmartPrep ? '#1C2E54' : PALETTE.uiCard) : '#11172B',
+      canDrop
+        ? isSmartPrep
+          ? PALETTE.neonCyan
+          : PALETTE.zxYellowDark
+        : !hasFlour
+          ? '#6E2630'
+          : '#2B3759',
       canDrop ? PALETTE.uiCardHover : undefined,
     );
 
@@ -2674,19 +3676,19 @@ export class PixelRenderer {
 
     if (compactSingleRow) {
       // Portrait 26px-tall button: single horizontal row gives full 13px+ CSS legibility!
-      this.queueHdText(30, def.shortName, rect.x + 29, rect.y + rect.h / 2, {
+      this.queueHdText(30, titleLabel, rect.x + 29, rect.y + rect.h / 2, {
         size: 11.5,
         minCssSize: 13,
         maxLogicalHeight: 14,
-        maxWidth: 46,
-        color: canDrop ? PALETTE.uiText : PALETTE.uiMuted,
+        maxWidth: 50,
+        color: canDrop ? (isSmartPrep ? PALETTE.zxYellowLight : PALETTE.uiText) : PALETTE.uiMuted,
         baseline: 'middle',
       });
       this.queueHdText(30, statusLabel, rect.x + rect.w - 5, rect.y + rect.h / 2, {
         size: 10,
         minCssSize: 11.5,
         maxLogicalHeight: 12,
-        maxWidth: 34,
+        maxWidth: 32,
         color: statusColor,
         align: 'right',
         baseline: 'middle',
@@ -2694,12 +3696,12 @@ export class PixelRenderer {
     } else {
       const cy = rect.y + rect.h / 2;
       const offset = rect.h >= 44 ? 9 : 6.5;
-      this.queueHdText(30, def.shortName, rect.x + 32, cy - offset, {
+      this.queueHdText(30, titleLabel, rect.x + 32, cy - offset, {
         size: 8.5,
         minCssSize: 13.5,
         maxLogicalHeight: 13,
         maxWidth: rect.w - 36,
-        color: canDrop ? PALETTE.uiText : PALETTE.uiMuted,
+        color: canDrop ? (isSmartPrep ? PALETTE.zxYellowLight : PALETTE.uiText) : PALETTE.uiMuted,
         baseline: 'middle',
       });
       this.queueHdText(30, statusLabel, rect.x + 32, cy + offset + 0.5, {
@@ -2721,8 +3723,10 @@ export class PixelRenderer {
     snapshot: HudSnapshot,
   ): void {
     const thermoLv = snapshot.upgrades.thermo_basket ?? 0;
+    const autoArmLv = snapshot.upgrades.auto_fryer_arm ?? 0;
     const hasPhoenix = (snapshot.cards?.blaze_phoenix_oil ?? 0) >= 1;
-    const hasRazorEdge = (snapshot.cards?.blaze_razor_edge ?? 0) >= 1;
+    const hasRazorEdge = (snapshot.cards?.blaze_razor_edge ?? 0) === 1;
+    const antiBurnActive = Boolean(snapshot.activeTacticals?.includes('anti_burn_gel'));
 
     // Red Digital LED Temperature Readout (thermo_basket lv 1+)
     if (thermoLv >= 1) {
@@ -2739,8 +3743,8 @@ export class PixelRenderer {
         minCssSize: 11,
         maxLogicalHeight: 10,
         maxWidth: ledW - 4,
-        color: '#FF4646',
-        outlineColor: '#3B0000',
+        color: antiBurnActive ? PALETTE.neonCyan : '#FF4646',
+        outlineColor: antiBurnActive ? '#072436' : '#3B0000',
         align: 'center',
         baseline: 'middle',
         mono: true,
@@ -2758,6 +3762,12 @@ export class PixelRenderer {
           snapshot.rascal.targetStation === 'fryer' &&
           snapshot.rascal.targetFryerIndex === i &&
           (snapshot.rascal.phase === 'incoming' || snapshot.rascal.phase === 'mischief');
+        const armDipPhase =
+          autoArmLv >= 1 &&
+          (snapshot.autoArmAnimTimer ?? 0) > 0 &&
+          snapshot.autoArmTargetFryer === i
+            ? Math.max(0, Math.min(1, 1 - (snapshot.autoArmAnimTimer ?? 0) / 0.45))
+            : 0;
         this.drawActiveFryerSlot(
           ctx,
           rect,
@@ -2768,6 +3778,9 @@ export class PixelRenderer {
           hasPhoenix,
           hasRazorEdge,
           rascalHere,
+          autoArmLv,
+          armDipPhase,
+          antiBurnActive,
         );
       }
     }
@@ -2810,30 +3823,38 @@ export class PixelRenderer {
     hasPhoenix: boolean,
     hasRazorEdge: boolean,
     rascalHere: boolean,
+    autoArmLv: number,
+    armDipPhase: number,
+    antiBurnActive: boolean,
   ): void {
     const isPerfect = slot.food !== null && slot.quality === 'perfect';
     const isGood = slot.food !== null && slot.quality === 'good';
     const isBurnt = slot.food !== null && slot.quality === 'burnt';
     const isOver = slot.food !== null && slot.quality === 'overcooked';
+    const hasChainFlash = Boolean(slot.chainFlash && slot.chainFlash > 0);
     const pulse = Math.floor(this.time * 10) % 2 === 0;
 
-    const frameBorder = isPerfect
+    const frameBorder = hasChainFlash
       ? pulse
         ? PALETTE.zxWhite
-        : PALETTE.zxYellow
-      : isBurnt
-        ? hasPhoenix
-          ? pulse
-            ? PALETTE.phoenixGold
-            : PALETTE.phoenixOrange
-          : pulse
-            ? PALETTE.zxRedLight
-            : '#591212'
-        : isGood
-          ? PALETTE.neonGold
-          : thermoLv >= 1
-            ? PALETTE.zxYellowDark
-            : PALETTE.steelLight;
+        : PALETTE.chainBlaze
+      : isPerfect
+        ? pulse
+          ? PALETTE.zxWhite
+          : PALETTE.zxYellow
+        : isBurnt
+          ? hasPhoenix
+            ? pulse
+              ? PALETTE.phoenixGold
+              : PALETTE.phoenixOrange
+            : pulse
+              ? PALETTE.zxRedLight
+              : '#591212'
+          : isGood
+            ? PALETTE.neonGold
+            : thermoLv >= 1
+              ? PALETTE.zxYellowDark
+              : PALETTE.steelLight;
 
     drawPixelBox(
       ctx,
@@ -2841,9 +3862,9 @@ export class PixelRenderer {
       rect.y,
       rect.w,
       rect.h,
-      PALETTE.uiPanel,
+      hasChainFlash ? '#361B0A' : PALETTE.uiPanel,
       frameBorder,
-      thermoLv >= 1 ? PALETTE.zxYellowLight : PALETTE.steelMid,
+      thermoLv >= 1 || hasChainFlash ? PALETTE.zxYellowLight : PALETTE.steelMid,
     );
 
     const fryerKeys = ['A', 'S', 'D'] as const;
@@ -2890,7 +3911,17 @@ export class PixelRenderer {
     const barY = rect.y + 16;
     const barW = rect.w - 8;
     const barH = 11;
-    this.drawCrispTimingBar(ctx, barX, barY, barW, barH, slot, thermoLv, hasRazorEdge);
+    this.drawCrispTimingBar(
+      ctx,
+      barX,
+      barY,
+      barW,
+      barH,
+      slot,
+      thermoLv,
+      hasRazorEdge,
+      antiBurnActive,
+    );
 
     // Sizzling Stainless Oil Vat
     const vatX = rect.x + 4;
@@ -2898,15 +3929,21 @@ export class PixelRenderer {
     const vatW = rect.w - 8;
     const vatH = rect.h - (vatY - rect.y) - 18;
 
-    if (powerDim) {
-      ctx.fillStyle = rgba(PALETTE.oilBright, 0.16);
+    if (powerDim || hasChainFlash) {
+      ctx.fillStyle = rgba(hasChainFlash ? PALETTE.ultGold : PALETTE.oilBright, hasChainFlash ? 0.28 : 0.16);
       ctx.fillRect(vatX - 2, vatY - 2, vatW + 4, vatH + 4);
     }
 
     const basketRim = thermoLv >= 1 ? PALETTE.zxYellow : PALETTE.steelBright;
     drawPixelBox(ctx, vatX, vatY, vatW, vatH, PALETTE.oilDeep, basketRim, PALETTE.oilMid);
 
-    const oilCol = isBurnt ? (hasPhoenix ? '#7A270B' : '#5E2E14') : slot.food ? PALETTE.oilBright : PALETTE.oilMid;
+    const oilCol = isBurnt
+      ? hasPhoenix
+        ? '#7A270B'
+        : '#5E2E14'
+      : slot.food
+        ? PALETTE.oilBright
+        : PALETTE.oilMid;
     ctx.fillStyle = oilCol;
     ctx.fillRect(vatX + 2, vatY + 2, vatW - 4, vatH - 4);
     ctx.fillStyle = PALETTE.oilMid;
@@ -2955,6 +3992,11 @@ export class PixelRenderer {
       for (let gx = vatX + 8; gx < vatX + vatW - 4; gx += 8) {
         ctx.fillRect(gx, vatY + 3, 1, vatH - 6);
       }
+    }
+
+    // v3.0 Articulated Auto-Fryer Robotic Claw mounted cleanly above the oil vat!
+    if (autoArmLv >= 1) {
+      drawAutoFryerArmSprite(ctx, vatX + vatW / 2, vatY - 1, armDipPhase, autoArmLv >= 2);
     }
 
     // Bottom action prompt pill (suppress if rascal currently overlaps this fryer)
@@ -3010,15 +4052,21 @@ export class PixelRenderer {
         baseline: 'middle',
       });
     } else {
-      this.queueHdText(30, slot.food ? '热炸中…' : '待下锅', rect.x + rect.w / 2, footerY + 6, {
-        size: 7.2,
-        minCssSize: 11.5,
-        maxLogicalHeight: 10.5,
-        maxWidth: rect.w - 8,
-        color: PALETTE.uiMuted,
-        align: 'center',
-        baseline: 'middle',
-      });
+      this.queueHdText(
+        30,
+        slot.food ? '热炸中…' : autoArmLv >= 1 ? '🦾自动臂就绪' : '待下锅',
+        rect.x + rect.w / 2,
+        footerY + 6,
+        {
+          size: 7.2,
+          minCssSize: 11.5,
+          maxLogicalHeight: 10.5,
+          maxWidth: rect.w - 8,
+          color: autoArmLv >= 1 && !slot.food ? PALETTE.armJoint : PALETTE.uiMuted,
+          align: 'center',
+          baseline: 'middle',
+        },
+      );
     }
   }
 
@@ -3031,6 +4079,7 @@ export class PixelRenderer {
     slot: FryerSlot,
     thermoLv: number,
     hasRazorEdge: boolean,
+    antiBurnActive = false,
   ): void {
     ctx.fillStyle = PALETTE.uiShadow;
     ctx.fillRect(x, y, w, h);
@@ -3042,7 +4091,7 @@ export class PixelRenderer {
     let perfEnd = Math.min(goodEnd - 0.02, 0.77 + bonus * 0.5);
     if (hasRazorEdge) {
       const mid = (perfStart + perfEnd) * 0.5;
-      const half = (perfEnd - perfStart) * 0.5 * 0.82;
+      const half = (perfEnd - perfStart) * 0.5 * 0.88;
       perfStart = mid - half;
       perfEnd = mid + half;
     }
@@ -3066,7 +4115,7 @@ export class PixelRenderer {
     ctx.fillRect(ix + px1, iy - 1, Math.max(2, px2 - px1), ih + 2);
 
     const bx1 = Math.floor(innerW * 0.92);
-    ctx.fillStyle = PALETTE.zxRed;
+    ctx.fillStyle = antiBurnActive ? PALETTE.neonCyan : PALETTE.zxRed;
     ctx.fillRect(ix + bx1, iy, Math.max(2, innerW - bx1), ih);
 
     if (slot.food) {
@@ -4110,8 +5159,328 @@ export class PixelRenderer {
   }
 
   // ==========================================================================
-  // 9. PARTICLES, SERVE ARCS, FLOATING TEXT, BANNERS & UPGRADED TOP HUD
+  // 9. v3.0 CHAIN FX, PARTICLES, SERVE ARCS, AVALANCHES, BANNERS & TOP HUD
   // ==========================================================================
+
+  /**
+   * Draw glowing dotted pixel energy beams (`chain_link` FX) tracing from the exact
+   * card tile in `chainBar` straight to the triggered fryer, customer, pigeon, or counter!
+   */
+  private drawChainBeams(ctx: CanvasRenderingContext2D): void {
+    const logicalW = getLogicalDimensions(this.orientation).width;
+    for (const beam of this.chainBeams) {
+      const alpha = Math.max(0, Math.min(1, beam.life / beam.maxLife));
+      const progress = 1 - alpha;
+      const dx = beam.endX - beam.startX;
+      const dy = beam.endY - beam.startY;
+      const dist = Math.hypot(dx, dy);
+      const steps = Math.max(8, Math.min(40, Math.floor(dist / 6)));
+      const arch = Math.min(26, dist * 0.14) * (beam.endY < beam.startY ? -1 : 1);
+
+      // Scrolling dotted pixel energy laser trail
+      const scrollPhase = Math.floor(this.time * 28);
+      for (let i = 0; i <= steps; i++) {
+        const t = i / steps;
+        if (t > Math.min(1, progress * 2.4 + 0.15)) break;
+        const px = Math.floor(beam.startX + dx * t);
+        const py = Math.floor(beam.startY + dy * t + Math.sin(t * Math.PI) * arch);
+
+        // Soft outer glow
+        ctx.fillStyle = rgba(beam.color, alpha * 0.35);
+        ctx.fillRect(px - 1, py - 1, 4, 4);
+
+        // Dotted bright laser core
+        if ((i + scrollPhase) % 2 === 0) {
+          ctx.fillStyle = rgba(PALETTE.zxWhite, alpha * 0.92);
+          ctx.fillRect(px, py, 2, 2);
+        } else {
+          ctx.fillStyle = rgba(beam.color, alpha * 0.9);
+          ctx.fillRect(px, py, 2, 2);
+        }
+      }
+
+      // Racing spark head streaking along beam!
+      const headT = Math.min(1, progress * 1.65);
+      const hx = Math.floor(beam.startX + dx * headT);
+      const hy = Math.floor(beam.startY + dy * headT + Math.sin(headT * Math.PI) * arch);
+      ctx.fillStyle = rgba(PALETTE.zxWhite, alpha);
+      ctx.fillRect(hx - 2, hy, 5, 1);
+      ctx.fillRect(hx, hy - 2, 1, 5);
+      ctx.fillStyle = rgba(beam.color, alpha);
+      ctx.fillRect(hx - 1, hy - 1, 3, 3);
+
+      // Target impact starburst ring
+      const ex = Math.floor(beam.endX);
+      const ey = Math.floor(beam.endY);
+      const r = Math.floor(4 + progress * 10);
+      ctx.strokeStyle = rgba(beam.color, alpha * 0.85);
+      ctx.lineWidth = 1;
+      ctx.strokeRect(ex - r, ey - r, r * 2, r * 2);
+
+      // Mini tag near target/midpoint (`连环爆锅!`, `香气蔓延!`, `鸽王金币雨!`, `冰火烟花!`)
+      if (beam.label) {
+        const lx = Math.max(36, Math.min(logicalW - 36, beam.startX + dx * 0.72));
+        const ly = Math.max(46, beam.startY + dy * 0.72 + arch * 0.6 - 8 - progress * 8);
+        const tagW = Math.min(86, Math.max(46, beam.label.length * 8.5 + 10));
+        const tagH = 13;
+        this.queueHdDraw(52, (hdCtx, metrics) => {
+          hdCtx.save();
+          hdCtx.globalAlpha = Math.min(1, alpha * 1.4);
+          drawHdBox(
+            hdCtx,
+            lx - tagW / 2,
+            ly - tagH / 2,
+            tagW,
+            tagH,
+            metrics,
+            rgba('#111429', 0.9),
+            beam.color,
+          );
+          drawHdText(hdCtx, beam.label, lx, ly, metrics, {
+            size: this.orientation === 'portrait' ? 9 : 7,
+            minCssSize: 11,
+            maxLogicalHeight: tagH - 2,
+            maxWidth: tagW - 6,
+            color: PALETTE.zxYellowLight,
+            outlineColor: '#070914',
+            outlineWidth: 2.0,
+            align: 'center',
+            baseline: 'middle',
+          });
+          hdCtx.restore();
+        });
+      }
+    }
+  }
+
+  /**
+   * Draw blazing molten gold parabolic splash arcs leaping between oil vats (`oil_chain_arc` FX).
+   */
+  private drawOilChainArcs(ctx: CanvasRenderingContext2D): void {
+    for (const arc of this.oilArcs) {
+      const alpha = Math.max(0, Math.min(1, arc.life / arc.maxLife));
+      const progress = 1 - alpha;
+      const dx = arc.endX - arc.startX;
+      const dy = arc.endY - arc.startY;
+      const arcLift = this.orientation === 'portrait' ? 40 : 34;
+
+      const trailSteps = 14;
+      for (let i = 0; i <= trailSteps; i++) {
+        const t = i / trailSteps;
+        if (t > Math.min(1, progress * 1.4 + 0.1)) break;
+        if (t < Math.max(0, progress - 0.55)) continue;
+        const px = Math.floor(arc.startX + dx * t);
+        const py = Math.floor(arc.startY + dy * t - Math.sin(t * Math.PI) * arcLift);
+        const sz = i % 3 === 0 ? 3 : 2;
+        ctx.fillStyle = rgba(PALETTE.chainBlaze, alpha * 0.55);
+        ctx.fillRect(px - 1, py - 1, sz + 2, sz + 2);
+        ctx.fillStyle = rgba(i % 2 === 0 ? PALETTE.zxYellowLight : PALETTE.ultGold, alpha);
+        ctx.fillRect(px, py, sz, sz);
+      }
+
+      // Leading molten droplet fireball
+      const headT = Math.min(1, progress * 1.35);
+      const hx = Math.floor(arc.startX + dx * headT);
+      const hy = Math.floor(arc.startY + dy * headT - Math.sin(headT * Math.PI) * arcLift);
+      ctx.fillStyle = rgba(PALETTE.zxWhite, alpha);
+      ctx.fillRect(hx - 2, hy - 2, 4, 4);
+      ctx.fillStyle = rgba(PALETTE.ultGold, alpha);
+      ctx.fillRect(hx - 3, hy - 1, 6, 2);
+      ctx.fillRect(hx - 1, hy - 3, 2, 6);
+
+      // Crisp live multiplier pop right above arc apex!
+      if (arc.mult > 1.01) {
+        const mx = arc.startX + dx * 0.5;
+        const my = Math.min(arc.startY, arc.endY) - arcLift * 0.85 - progress * 8;
+        this.queueHdText(52, `🔥×${formatFactor(arc.mult)}`, mx, my, {
+          size: this.orientation === 'portrait' ? 11 : 8.5,
+          minCssSize: 13,
+          color: PALETTE.zxYellowLight,
+          outlineColor: '#4A1202',
+          outlineWidth: 2.6,
+          align: 'center',
+          baseline: 'middle',
+          alpha: Math.min(1, alpha * 1.5),
+        });
+      }
+    }
+  }
+
+  /**
+   * Draw glowing crimson/pink wavy pixel aroma smoke clouds drifting between customers (`aroma_wave` FX)
+   * with floating `上头 +1` badge!
+   */
+  private drawAromaWaves(ctx: CanvasRenderingContext2D): void {
+    const logicalW = getLogicalDimensions(this.orientation).width;
+    for (const wave of this.aromaWaves) {
+      const alpha = Math.max(0, Math.min(1, wave.life / wave.maxLife));
+      const progress = 1 - alpha;
+      const dx = wave.endX - wave.startX;
+      const dy = wave.endY - wave.startY;
+      const puffs = 14;
+
+      for (let i = 0; i <= puffs; i++) {
+        const t = i / puffs;
+        if (t > Math.min(1, progress * 1.55 + 0.15)) break;
+        const env = Math.sin(t * Math.PI);
+        const wobble = Math.sin(t * Math.PI * 3.5 - this.time * 14) * (7 + env * 5);
+        const px = Math.floor(wave.startX + dx * t);
+        const py = Math.floor(wave.startY + dy * t + wobble - env * 6);
+        const sz = 4 + Math.floor(env * 4);
+
+        ctx.fillStyle = rgba(wave.color, alpha * 0.34);
+        ctx.fillRect(px - Math.floor(sz / 2), py - Math.floor(sz / 2), sz, sz);
+        if (i % 2 === 0) {
+          ctx.fillStyle = rgba(PALETTE.zxWhite, alpha * 0.55);
+          ctx.fillRect(px - 1, py - 1, 2, 2);
+        }
+      }
+
+      // Floating `上头 +1` HD badge gliding cleanly along aroma wave!
+      const bx = Math.max(38, Math.min(logicalW - 38, wave.startX + dx * Math.min(1, progress * 1.15)));
+      const by = Math.max(46, wave.startY + dy * progress - 14 - progress * 10);
+      const badgeText = `💨 ${wave.flavorLabel} 上头+1`;
+      this.queueHdText(52, badgeText, bx, by, {
+        size: this.orientation === 'portrait' ? 10 : 8,
+        minCssSize: 12.5,
+        color: '#FFD4E6',
+        outlineColor: '#4A0822',
+        outlineWidth: 2.5,
+        align: 'center',
+        baseline: 'middle',
+        alpha: Math.min(1, alpha * 1.5),
+      });
+    }
+  }
+
+  /**
+   * Render bold, bouncy Progressive Scaling Multiplier Avalanche HD Equation Popups (`z = 88`):
+   * e.g. Top tag `🎆 冰火雪崩!` + Main blazing gold formula `¥24 × 2.2 × 1.8 = +¥95!`
+   */
+  private queueMultiplierAvalanches(): void {
+    const isPortrait = this.orientation === 'portrait';
+    const { width } = getLogicalDimensions(this.orientation);
+
+    for (const av of this.avalanches) {
+      const elapsed = av.maxLife - av.life;
+      const alpha = Math.min(1, Math.min(elapsed / 0.08, av.life / 0.35));
+
+      // Punchy bouncy scale: starts at ~1.35x and smoothly settles to 1.05x!
+      const bounceScale =
+        elapsed < 0.28
+          ? 1.05 + 0.32 * Math.exp(-elapsed * 12) * Math.cos(elapsed * 20)
+          : 1.05;
+
+      const floatY = Math.max(52, av.y - elapsed * 18);
+      const validFactors = av.factors.filter((f) => Number.isFinite(f) && f > 1.01);
+      const factorPart = validFactors.map((f) => `× ${formatFactor(f)}`).join(' ');
+      const formulaText = factorPart
+        ? `¥${Math.round(av.base)} ${factorPart} = +¥${Math.round(av.total)}!`
+        : `¥${Math.round(av.base)} → +¥${Math.round(av.total)}!`;
+
+      const boxW = Math.min(
+        width - 16,
+        Math.max(isPortrait ? 196 : 210, Math.round((formulaText.length * 8.4 + 26) * Math.min(1.18, bounceScale))),
+      );
+      const boxH = Math.round((isPortrait ? 36 : 33) * Math.min(1.14, bounceScale));
+      const cx = Math.max(boxW / 2 + 6, Math.min(width - boxW / 2 - 6, av.x));
+      const bx = cx - boxW / 2;
+      const by = floatY - boxH / 2;
+      const flash = Math.floor(this.time * 14) % 2 === 0;
+
+      this.queueHdDraw(88, (hdCtx, metrics) => {
+        hdCtx.save();
+        hdCtx.globalAlpha = Math.max(0, Math.min(1, alpha));
+
+        drawHdBox(
+          hdCtx,
+          bx,
+          by,
+          boxW,
+          boxH,
+          metrics,
+          rgba('#1A0918', 0.92),
+          flash ? PALETTE.zxYellow : PALETTE.ultAmber,
+          PALETTE.zxYellowLight,
+          1.35,
+        );
+
+        // Top mini tag (`🎆 冰火雪崩!` / `🔥 爆油暴击!` / `⚡ 黄金时刻!`)
+        drawHdText(hdCtx, av.tag, cx, by + boxH * 0.28, metrics, {
+          size: (isPortrait ? 9.5 : 8) * bounceScale,
+          minCssSize: 12.5,
+          maxLogicalHeight: boxH * 0.36,
+          maxWidth: boxW - 12,
+          color: PALETTE.neonCyan,
+          outlineColor: '#0A0614',
+          outlineWidth: 2.3,
+          align: 'center',
+          baseline: 'middle',
+        });
+
+        // Main blazing gold equation formula with thick dark stroke!
+        drawHdText(hdCtx, formulaText, cx, by + boxH * 0.7, metrics, {
+          size: (isPortrait ? 12 : 10.5) * bounceScale,
+          minCssSize: 15.5,
+          maxLogicalHeight: boxH * 0.5,
+          maxWidth: boxW - 10,
+          color: flash ? PALETTE.zxYellowLight : PALETTE.zxYellow,
+          outlineColor: '#2B0804',
+          outlineWidth: 3.6,
+          align: 'center',
+          baseline: 'middle',
+          mono: false,
+        });
+
+        hdCtx.restore();
+      });
+    }
+  }
+
+  /**
+   * Prominent glowing HD banner while 「鸡王黄金时刻」 Ultimate is active (`z = 68`).
+   */
+  private queueGoldenUltBanner(layout: StallLayout, ultTimer: number): void {
+    const isPortrait = layout.orientation === 'portrait';
+    const bw = isPortrait ? 242 : 264;
+    const bh = 18;
+    const bx = Math.floor((layout.width - bw) / 2);
+    const by = isPortrait ? 46 : 30;
+    const pulse = Math.floor(this.time * 12) % 2 === 0;
+
+    this.queueHdDraw(68, (hdCtx, metrics) => {
+      drawHdBox(
+        hdCtx,
+        bx,
+        by,
+        bw,
+        bh,
+        metrics,
+        pulse ? '#6E3904' : '#4F2403',
+        pulse ? PALETTE.zxYellowLight : PALETTE.ultGold,
+        PALETTE.zxWhite,
+        1.3,
+      );
+      drawHdText(
+        hdCtx,
+        `⚡ 鸡王黄金时刻 ${ultTimer.toFixed(1)}s · 2×暴击全自动!`,
+        bx + bw / 2,
+        by + bh / 2,
+        metrics,
+        {
+          size: isPortrait ? 9.5 : 8,
+          minCssSize: 12.5,
+          maxLogicalHeight: bh - 3,
+          maxWidth: bw - 10,
+          color: PALETTE.zxYellowLight,
+          outlineColor: '#2E0F02',
+          outlineWidth: 2.5,
+          align: 'center',
+          baseline: 'middle',
+        },
+      );
+    });
+  }
 
   private drawServeArcs(ctx: CanvasRenderingContext2D): void {
     for (const arc of this.serveArcs) {
@@ -4219,7 +5588,7 @@ export class PixelRenderer {
     const bw = layout.orientation === 'landscape' ? 336 : 304;
     const bh = 34;
     const bx = Math.floor((layout.width - bw) / 2);
-    const by = layout.orientation === 'landscape' ? 78 : 95;
+    const by = layout.orientation === 'landscape' ? 76 : 94;
     const pulse = Math.floor(this.time * 8) % 2 === 0;
 
     this.queueHdDraw(70, (ctx, metrics) => {
@@ -4294,32 +5663,32 @@ export class PixelRenderer {
     const hearts = Math.max(0, Math.min(maxHearts, snapshot.hearts ?? maxHearts));
 
     if (!isPortrait) {
-      // === LANDSCAPE 640x28 SINGLE SLEEK ROW ===
+      // === LANDSCAPE 640x28 SINGLE SLEEK ROW (strictly zero overlap with hudUlt..hudPause!) ===
 
-      // 1. Night & Act Pill (x: 4..76)
+      // 1. Night & Act Pill (x: 4..74)
       drawPixelBox(
         ctx,
         4,
         3,
-        72,
+        70,
         22,
         isBoss ? '#6B0D27' : PALETTE.zxRed,
         isBoss && Math.floor(this.time * 6) % 2 === 0 ? PALETTE.zxWhite : PALETTE.zxYellow,
       );
-      this.queueHdText(55, dayLabel, 40, 14, {
+      this.queueHdText(55, dayLabel, 39, 14, {
         size: 7.5,
         minCssSize: 13,
         maxLogicalHeight: 16,
-        maxWidth: 66,
+        maxWidth: 64,
         color: PALETTE.zxYellow,
         outlineColor: PALETTE.zxRedDeep,
         align: 'center',
         baseline: 'middle',
       });
 
-      // 2. Countdown Timer (x: 80..134)
-      const tx = 80;
-      const tw = 54;
+      // 2. Countdown Timer (x: 77..127)
+      const tx = 77;
+      const tw = 50;
       drawPixelBox(ctx, tx, 3, tw, 22, PALETTE.uiPanel, lowTime ? PALETTE.zxRedLight : PALETTE.uiBorder);
       ctx.fillStyle = lowTime ? PALETTE.zxRed : PALETTE.neonCyanDim;
       ctx.fillRect(tx + 1, 4, Math.round((tw - 2) * timeFrac), 20);
@@ -4334,9 +5703,9 @@ export class PixelRenderer {
         mono: true,
       });
 
-      // 3. Quota Progress Mini-Bar (x: 138..222)
-      const qx = 138;
-      const qw = 84;
+      // 3. Quota Progress Mini-Bar (x: 130..208)
+      const qx = 130;
+      const qw = 78;
       drawPixelBox(
         ctx,
         qx,
@@ -4369,87 +5738,87 @@ export class PixelRenderer {
         },
       );
 
-      // 4. Run Hearts ❤️ (x: 226..282)
-      const hx = 226;
-      const hw = 56;
+      // 4. Run Hearts ❤️ (x: 211..263)
+      const hx = 211;
+      const hw = 52;
       drawPixelBox(ctx, hx, 3, hw, 22, PALETTE.uiPanel, PALETTE.uiBorder);
       this.queueHdDraw(55, (hdCtx, metrics) => {
-        const spacing = maxHearts <= 3 ? 14 : Math.floor((hw - 10) / maxHearts);
+        const spacing = maxHearts <= 3 ? 13 : Math.floor((hw - 8) / maxHearts);
         const startX = hx + hw / 2 - ((maxHearts - 1) * spacing) / 2;
-        const radius = maxHearts <= 3 ? 5.2 : 4.2;
+        const radius = maxHearts <= 3 ? 5.0 : 4.0;
         for (let i = 0; i < maxHearts; i++) {
           drawHdHeart(hdCtx, startX + i * spacing, 14.5, radius, metrics, i < hearts);
         }
       });
 
-      // 5. Coins (x: 286..372)
-      drawPixelBox(ctx, 286, 3, 86, 22, PALETTE.uiPanel, PALETTE.zxYellowDark);
-      drawHudIcon(ctx, 'coin', 296, 14, PALETTE.zxYellow, 1);
-      this.queueHdText(55, `¥${snapshot.money}`, 304, 14, {
-        size: 9,
+      // 5. Coins (x: 266..342)
+      drawPixelBox(ctx, 266, 3, 76, 22, PALETTE.uiPanel, PALETTE.zxYellowDark);
+      drawHudIcon(ctx, 'coin', 276, 14, PALETTE.zxYellow, 1);
+      this.queueHdText(55, `¥${snapshot.money}`, 284, 14, {
+        size: 8.8,
         minCssSize: 13.5,
         maxLogicalHeight: 16,
-        maxWidth: 64,
+        maxWidth: 55,
         color: PALETTE.zxYellow,
         baseline: 'middle',
         mono: true,
       });
 
-      // 6. Combo / Fever + Optional Active Event Chip (x: 376..507)
+      // 6. Combo / Fever + Optional Active Event Chip (x: 345..452)
       const hasCompactEvent = Boolean(snapshot.activeEvent && snapshot.activeEvent.bannerTimer <= 0);
       if (hasCompactEvent && snapshot.activeEvent) {
-        this.drawComboPill(ctx, 376, 3, 68, 22, snapshot, true);
-        drawPixelBox(ctx, 447, 3, 60, 22, '#361229', PALETTE.neonPink);
+        this.drawComboPill(ctx, 345, 3, 55, 22, snapshot, true);
+        drawPixelBox(ctx, 402, 3, 50, 22, '#361229', PALETTE.neonPink);
         this.queueHdText(
           55,
           `${snapshot.activeEvent.name.slice(0, 3)}${Math.ceil(snapshot.activeEvent.remaining)}s`,
-          477,
+          427,
           14,
           {
-            size: 7,
-            minCssSize: 11.5,
+            size: 6.8,
+            minCssSize: 11,
             maxLogicalHeight: 15,
-            maxWidth: 54,
+            maxWidth: 46,
             color: PALETTE.zxYellow,
             align: 'center',
             baseline: 'middle',
           },
         );
       } else {
-        this.drawComboPill(ctx, 376, 3, 131, 22, snapshot, false);
+        this.drawComboPill(ctx, 345, 3, 107, 22, snapshot, false);
       }
     } else {
-      // === PORTRAIT 360x42 CLEAN TWO-ROW HUD ===
+      // === PORTRAIT 360x44 CLEAN TWO-ROW HUD (left 4..206, right 5 buttons 209..355) ===
 
-      // Row 1 (y: 2, h: 18): Night/Act + Timer + Hearts + Coins
+      // Row 1 (y: 3, h: 18): Night/Act + Timer + Hearts + Coins
       drawPixelBox(
         ctx,
         4,
-        2,
-        62,
+        3,
+        54,
         18,
         isBoss ? '#6B0D27' : PALETTE.zxRed,
         isBoss ? PALETTE.zxYellowLight : PALETTE.zxYellow,
       );
-      this.queueHdText(55, dayLabel, 35, 11, {
-        size: 10,
-        minCssSize: 12.5,
+      this.queueHdText(55, dayLabel, 31, 12, {
+        size: 9.5,
+        minCssSize: 12,
         maxLogicalHeight: 14,
-        maxWidth: 56,
+        maxWidth: 48,
         color: PALETTE.zxYellow,
         outlineColor: PALETTE.zxRedDeep,
         align: 'center',
         baseline: 'middle',
       });
 
-      const tx = 69;
-      const tw = 46;
-      drawPixelBox(ctx, tx, 2, tw, 18, PALETTE.uiPanel, lowTime ? PALETTE.zxRedLight : PALETTE.uiBorder);
+      const tx = 60;
+      const tw = 42;
+      drawPixelBox(ctx, tx, 3, tw, 18, PALETTE.uiPanel, lowTime ? PALETTE.zxRedLight : PALETTE.uiBorder);
       ctx.fillStyle = lowTime ? PALETTE.zxRed : PALETTE.neonCyanDim;
-      ctx.fillRect(tx + 1, 3, Math.round((tw - 2) * timeFrac), 16);
-      this.queueHdText(55, formatClock(snapshot.timeRemaining), tx + tw / 2, 11, {
-        size: 11,
-        minCssSize: 13,
+      ctx.fillRect(tx + 1, 4, Math.round((tw - 2) * timeFrac), 16);
+      this.queueHdText(55, formatClock(snapshot.timeRemaining), tx + tw / 2, 12, {
+        size: 10.5,
+        minCssSize: 12.5,
         maxLogicalHeight: 14,
         maxWidth: tw - 4,
         color: PALETTE.zxWhite,
@@ -4458,54 +5827,54 @@ export class PixelRenderer {
         mono: true,
       });
 
-      const hx = 118;
-      const hw = 46;
-      drawPixelBox(ctx, hx, 2, hw, 18, PALETTE.uiPanel, PALETTE.uiBorder);
+      const hx = 104;
+      const hw = 44;
+      drawPixelBox(ctx, hx, 3, hw, 18, PALETTE.uiPanel, PALETTE.uiBorder);
       this.queueHdDraw(55, (hdCtx, metrics) => {
-        const spacing = maxHearts <= 3 ? 12 : Math.floor((hw - 8) / maxHearts);
+        const spacing = maxHearts <= 3 ? 11.5 : Math.floor((hw - 6) / maxHearts);
         const startX = hx + hw / 2 - ((maxHearts - 1) * spacing) / 2;
-        const radius = maxHearts <= 3 ? 4.3 : 3.5;
+        const radius = maxHearts <= 3 ? 4.1 : 3.3;
         for (let i = 0; i < maxHearts; i++) {
-          drawHdHeart(hdCtx, startX + i * spacing, 11.5, radius, metrics, i < hearts);
+          drawHdHeart(hdCtx, startX + i * spacing, 12.5, radius, metrics, i < hearts);
         }
       });
 
-      drawPixelBox(ctx, 167, 2, 66, 18, PALETTE.uiPanel, PALETTE.zxYellowDark);
-      drawHudIcon(ctx, 'coin', 176, 11, PALETTE.zxYellow, 1);
-      this.queueHdText(55, `¥${snapshot.money}`, 183, 11, {
-        size: 11,
-        minCssSize: 13,
+      drawPixelBox(ctx, 150, 3, 56, 18, PALETTE.uiPanel, PALETTE.zxYellowDark);
+      drawHudIcon(ctx, 'coin', 158, 12, PALETTE.zxYellow, 1);
+      this.queueHdText(55, `¥${snapshot.money}`, 165, 12, {
+        size: 10.5,
+        minCssSize: 12.5,
         maxLogicalHeight: 14,
-        maxWidth: 47,
+        maxWidth: 38,
         color: PALETTE.zxYellow,
         baseline: 'middle',
         mono: true,
       });
 
-      // Row 2 (y: 22, h: 18): Quota Mini-Bar + Combo/Fever
+      // Row 2 (y: 23, h: 18): Quota Mini-Bar + Combo/Fever
       const qx = 4;
-      const qw = 111;
+      const qw = 102;
       drawPixelBox(
         ctx,
         qx,
-        22,
+        23,
         qw,
         18,
         PALETTE.uiPanel,
         quotaMet ? PALETTE.neonGreen : PALETTE.uiBorder,
       );
       ctx.fillStyle = quotaMet ? '#1B7A43' : '#254D6E';
-      ctx.fillRect(qx + 1, 23, Math.round((qw - 2) * quotaFrac), 16);
+      ctx.fillRect(qx + 1, 24, Math.round((qw - 2) * quotaFrac), 16);
       this.queueHdText(
         55,
         quotaMet
           ? `✓达标 ¥${snapshot.shiftEarnings}`
           : `目标 ¥${snapshot.shiftEarnings}/${quota}`,
         qx + qw / 2,
-        31,
+        32,
         {
-          size: 10,
-          minCssSize: 12.5,
+          size: 9.8,
+          minCssSize: 12,
           maxLogicalHeight: 14,
           maxWidth: qw - 6,
           color: quotaMet ? PALETTE.zxWhite : PALETTE.zxYellowLight,
@@ -4514,10 +5883,11 @@ export class PixelRenderer {
         },
       );
 
-      this.drawComboPill(ctx, 118, 22, 115, 18, snapshot, false);
+      this.drawComboPill(ctx, 109, 23, 97, 18, snapshot, false);
     }
 
-    // 4 Clean Top-Right HUD Buttons (`hud_build`, `hud_mute`, `hud_settings`, `hud_pause`)
+    // 5 Clean Top-Right HUD Buttons (`hud_ult`, `hud_build`, `hud_mute`, `hud_settings`, `hud_pause`)
+    this.drawUltHudButton(ctx, zones.hudUlt, snapshot, this.hoverHitboxId === 'hud_ult');
     this.drawBuildHudButton(ctx, zones.hudBuild, snapshot.totalCardCount ?? 0, this.hoverHitboxId === 'hud_build');
     this.drawHudButton(ctx, zones.hudMute, 'sound', this.hoverHitboxId === 'hud_mute');
     this.drawHudButton(ctx, zones.hudSettings, 'settings', this.hoverHitboxId === 'hud_settings');
@@ -4527,6 +5897,94 @@ export class PixelRenderer {
       snapshot.phase === 'paused' ? 'play' : 'pause',
       this.hoverHitboxId === 'hud_pause',
     );
+  }
+
+  /**
+   * Glowing 「鸡王黄金时刻 [X]」 Ultimate Charge Button (`hud_ult`)
+   */
+  private drawUltHudButton(
+    ctx: CanvasRenderingContext2D,
+    rect: Rect,
+    snapshot: HudSnapshot,
+    hovered: boolean,
+  ): void {
+    const isPortrait = this.orientation === 'portrait';
+    const charge = Math.max(0, Math.min(100, snapshot.ultCharge ?? 0));
+    const ultActive = (snapshot.ultActiveTimer ?? 0) > 0;
+    const isReady = charge >= 100 && !ultActive;
+    const pulse = Math.floor(this.time * 10) % 2 === 0;
+
+    if (ultActive || isReady) {
+      // Radiant outer glow aura
+      ctx.fillStyle = rgba(pulse ? PALETTE.zxYellowLight : PALETTE.ultGold, 0.3);
+      ctx.fillRect(rect.x - 1, rect.y - 1, rect.w + 2, rect.h + 2);
+    }
+
+    const bg = ultActive
+      ? pulse
+        ? '#8C4D06'
+        : '#663404'
+      : isReady
+        ? pulse
+          ? '#7D4A05'
+          : '#5E3204'
+        : hovered
+          ? '#242F57'
+          : '#141B36';
+    const border =
+      ultActive || isReady
+        ? pulse
+          ? PALETTE.zxWhite
+          : PALETTE.zxYellow
+        : hovered
+          ? PALETTE.ultGold
+          : '#4E5C8A';
+
+    drawPixelBox(ctx, rect.x, rect.y, rect.w, rect.h, bg, border, ultActive || isReady ? PALETTE.zxYellowLight : undefined);
+
+    // Animated charge fill bar inside button (`0%..100%`)
+    const innerW = rect.w - 2;
+    const innerH = rect.h - 2;
+    if (ultActive) {
+      const activeFrac = Math.max(0, Math.min(1, (snapshot.ultActiveTimer ?? 0) / 6));
+      ctx.fillStyle = pulse ? PALETTE.ultGold : PALETTE.ultAmber;
+      ctx.fillRect(rect.x + 1, rect.y + 1, Math.round(innerW * activeFrac), innerH);
+    } else if (isReady) {
+      ctx.fillStyle = pulse ? PALETTE.ultGold : PALETTE.ultAmber;
+      ctx.fillRect(rect.x + 1, rect.y + 1, innerW, innerH);
+      // Shimmering diagonal sweep highlight across ready Ultimate button!
+      const sweepX = rect.x + 1 + Math.floor((this.time * 48) % Math.max(6, innerW));
+      ctx.fillStyle = rgba(PALETTE.zxWhite, 0.55);
+      ctx.fillRect(sweepX, rect.y + 1, Math.min(4, rect.x + rect.w - 1 - sweepX), innerH);
+    } else if (charge > 0) {
+      const fillW = Math.round(innerW * (charge / 100));
+      ctx.fillStyle = '#6B4610';
+      ctx.fillRect(rect.x + 1, rect.y + 1, fillW, innerH);
+      ctx.fillStyle = PALETTE.ultAmber;
+      ctx.fillRect(rect.x + 1, rect.y + innerH - 2, fillW, 3);
+    }
+
+    const label = ultActive
+      ? `⚡${(snapshot.ultActiveTimer ?? 0).toFixed(1)}s`
+      : isReady
+        ? isPortrait
+          ? '⚡大招'
+          : '⚡大招[X]'
+        : isPortrait
+          ? `⚡${Math.floor(charge)}%`
+          : `⚡${Math.floor(charge)}%[X]`;
+
+    this.queueHdText(55, label, rect.x + rect.w / 2, rect.y + rect.h / 2, {
+      size: isPortrait ? 10 : 7.3,
+      minCssSize: 12,
+      maxLogicalHeight: rect.h - 5,
+      maxWidth: rect.w - 4,
+      color: isReady || ultActive ? '#1C0A02' : PALETTE.zxYellowLight,
+      outlineColor: isReady || ultActive ? PALETTE.zxYellowLight : '#080B18',
+      outlineWidth: isReady || ultActive ? 1.8 : 2.1,
+      align: 'center',
+      baseline: 'middle',
+    });
   }
 
   private drawBuildHudButton(
@@ -4566,15 +6024,15 @@ export class PixelRenderer {
         },
       );
     } else {
-      // Portrait 36x28 crisp badge
+      // Portrait 30x28 crisp badge
       this.queueHdText(
         55,
         cardCount > 0 ? `卡${cardCount}` : '流派',
         rect.x + rect.w / 2,
         rect.y + rect.h / 2,
         {
-          size: 11,
-          minCssSize: 13,
+          size: 10.5,
+          minCssSize: 12.5,
           maxLogicalHeight: 16,
           maxWidth: rect.w - 4,
           color: PALETTE.zxYellow,
@@ -4695,6 +6153,33 @@ export class PixelRenderer {
     );
   }
 
+  private drawGoldenUltBorder(ctx: CanvasRenderingContext2D, w: number, h: number): void {
+    const step = 10;
+    const phase = Math.floor(this.time * 18);
+    // Warm translucent golden edge glow
+    ctx.fillStyle = rgba(PALETTE.ultGold, 0.14);
+    ctx.fillRect(0, 0, w, 5);
+    ctx.fillRect(0, h - 5, w, 5);
+    ctx.fillRect(0, 0, 5, h);
+    ctx.fillRect(w - 5, 0, 5, h);
+
+    // Chasing blazing gold/white/amber double marquee dashes
+    for (let x = 0, idx = 0; x < w; x += step, idx++) {
+      const m = (idx + phase) % 3;
+      const col = m === 0 ? PALETTE.zxWhite : m === 1 ? PALETTE.ultGold : PALETTE.ultAmber;
+      ctx.fillStyle = col;
+      ctx.fillRect(x, 0, Math.min(step - 1, w - x), 3);
+      ctx.fillRect(x, h - 3, Math.min(step - 1, w - x), 3);
+    }
+    for (let y = 0, idx = 0; y < h; y += step, idx++) {
+      const m = (idx + phase) % 3;
+      const col = m === 0 ? PALETTE.ultGold : m === 1 ? PALETTE.zxWhite : PALETTE.ultAmber;
+      ctx.fillStyle = col;
+      ctx.fillRect(0, y, 3, Math.min(step - 1, h - y));
+      ctx.fillRect(w - 3, y, 3, Math.min(step - 1, h - y));
+    }
+  }
+
   private drawFeverBorder(ctx: CanvasRenderingContext2D, w: number, h: number): void {
     const step = 12;
     const phase = Math.floor(this.time * 14);
@@ -4712,3 +6197,4 @@ export class PixelRenderer {
     }
   }
 }
+

@@ -1,9 +1,9 @@
 /**
- * Dual-orientation responsive pixel geometry & hitbox engine for 《正新鸡排：像素深夜摊》 v2.0.
+ * Dual-orientation responsive pixel geometry & hitbox engine for 《正新鸡排：像素深夜摊》 v3.0.
  * Landscape: 640x360 logical pixels.
  * Portrait:  360x640 logical pixels.
- * Every button, slot, and zone is mathematically placed with zero overlap across all upgrade
- * levels and Boss battle states, while preserving enlarged mobile touch targets.
+ * Every button, slot, chain bar, ultimate button, and zone is mathematically placed with zero
+ * overlap across all upgrade levels and Boss battle states, preserving >= 24px CSS mobile targets.
  */
 
 import { FOODS, SEASONINGS, SEASONING_LIST } from '../config/gameData';
@@ -30,12 +30,14 @@ export interface StallLayout {
   customerSlots: Array<{ x: number; y: number; w: number; h: number }>;
   fryerRects: Array<{ x: number; y: number; w: number; h: number }>;
   platingRects: Array<{ x: number; y: number; w: number; h: number }>;
+  chainBar: Rect;
   counterY: number;
   stallRoofY: number;
 }
 
 export interface StallZoneBoxes {
   hudBar: Rect;
+  hudUlt: Rect;
   hudBuild: Rect;
   hudMute: Rect;
   hudSettings: Rect;
@@ -45,6 +47,8 @@ export interface StallZoneBoxes {
   comboSign: Rect;
   tutorialBar: Rect;
   bossBar: Rect;
+  chainBar: Rect;
+  smartSpaceCue: Rect;
   prepZone: Rect;
   flourRect: Rect;
   rawCutletRect: Rect;
@@ -80,66 +84,72 @@ export function getStallZones(
 ): StallZoneBoxes {
   if (orientation === 'landscape') {
     const rawCutletRect: Rect = hasDrumstickNuggets
-      ? { x: 10, y: 250, w: 112, h: 32 }
-      : { x: 10, y: 252, w: 112, h: 56 };
-    const rawDrumstickRect: Rect = { x: 10, y: 285, w: 112, h: 32 };
-    const rawNuggetsRect: Rect = { x: 10, y: 320, w: 112, h: 32 };
-    const rawLockedRect: Rect = { x: 10, y: 312, w: 112, h: 40 };
+      ? { x: 10, y: 249, w: 112, h: 33 }
+      : { x: 10, y: 250, w: 112, h: 56 };
+    const rawDrumstickRect: Rect = { x: 10, y: 285, w: 112, h: 33 };
+    const rawNuggetsRect: Rect = { x: 10, y: 321, w: 112, h: 32 };
+    const rawLockedRect: Rect = { x: 10, y: 310, w: 112, h: 42 };
 
     return {
       hudBar: { x: 0, y: 0, w: 640, h: 28 },
-      hudBuild: { x: 511, y: 2, w: 44, h: 24 },
+      hudUlt: { x: 455, y: 2, w: 54, h: 24 },
+      hudBuild: { x: 512, y: 2, w: 43, h: 24 },
       hudMute: { x: 558, y: 2, w: 24, h: 24 },
       hudSettings: { x: 585, y: 2, w: 24, h: 24 },
       hudPause: { x: 612, y: 2, w: 24, h: 24 },
-      signboard: { x: 168, y: 30, w: 304, h: 33 },
-      helperSpot: { x: 8, y: 120, w: 46, h: 62 },
+      signboard: { x: 168, y: 29, w: 304, h: 32 },
+      helperSpot: { x: 8, y: 115, w: 46, h: 62 },
       comboSign: { x: 6, y: 66, w: 86, h: 18 },
-      tutorialBar: { x: 96, y: 78, w: 448, h: 15 },
-      bossBar: { x: 60, y: 77, w: 564, h: 19 },
-      prepZone: { x: 6, y: 194, w: 120, h: 162 },
-      flourRect: { x: 10, y: 208, w: 112, h: 38 },
+      tutorialBar: { x: 96, y: 76, w: 448, h: 14 },
+      bossBar: { x: 60, y: 75, w: 564, h: 18 },
+      chainBar: { x: 6, y: 180, w: 510, h: 16 },
+      smartSpaceCue: { x: 520, y: 180, w: 114, h: 16 },
+      prepZone: { x: 6, y: 197, w: 120, h: 159 },
+      flourRect: { x: 10, y: 210, w: 112, h: 36 },
       rawCutletRect,
       rawDrumstickRect,
       rawNuggetsRect,
       rawLockedRect,
-      fryerZone: { x: 132, y: 194, w: 194, h: 162 },
-      platingZone: { x: 332, y: 194, w: 184, h: 162 },
+      fryerZone: { x: 132, y: 197, w: 194, h: 159 },
+      platingZone: { x: 332, y: 197, w: 184, h: 159 },
       seasonRects: [
-        { x: 335, y: 293, w: 43, h: 28 },
-        { x: 380, y: 293, w: 43, h: 28 },
-        { x: 425, y: 293, w: 43, h: 28 },
-        { x: 470, y: 293, w: 43, h: 28 },
+        { x: 335, y: 291, w: 43, h: 29 },
+        { x: 380, y: 291, w: 43, h: 29 },
+        { x: 425, y: 291, w: 43, h: 29 },
+        { x: 470, y: 291, w: 43, h: 29 },
       ],
-      burgerRect: { x: 335, y: 324, w: 178, h: 28 },
-      sidesZone: { x: 522, y: 194, w: 112, h: 162 },
-      sausageRect: { x: 525, y: 208, w: 106, h: 56 },
-      plumRect: { x: 525, y: 268, w: 51, h: 84 },
-      lemonRect: { x: 580, y: 268, w: 51, h: 84 },
+      burgerRect: { x: 335, y: 323, w: 178, h: 30 },
+      sidesZone: { x: 522, y: 197, w: 112, h: 159 },
+      sausageRect: { x: 525, y: 210, w: 106, h: 55 },
+      plumRect: { x: 525, y: 269, w: 51, h: 84 },
+      lemonRect: { x: 580, y: 269, w: 51, h: 84 },
     };
   }
 
   // Portrait: 360x640
   const rawCutletRect: Rect = hasDrumstickNuggets
-    ? { x: 66, y: 245, w: 114, h: 26 }
-    : { x: 66, y: 245, w: 114, h: 50 };
-  const rawDrumstickRect: Rect = { x: 66, y: 273, w: 114, h: 26 };
-  const rawNuggetsRect: Rect = { x: 66, y: 301, w: 114, h: 26 };
-  const rawLockedRect: Rect = { x: 66, y: 299, w: 114, h: 28 };
+    ? { x: 66, y: 247, w: 114, h: 26 }
+    : { x: 66, y: 247, w: 114, h: 50 };
+  const rawDrumstickRect: Rect = { x: 66, y: 275, w: 114, h: 26 };
+  const rawNuggetsRect: Rect = { x: 66, y: 303, w: 114, h: 26 };
+  const rawLockedRect: Rect = { x: 66, y: 301, w: 114, h: 28 };
 
   return {
-    hudBar: { x: 0, y: 0, w: 360, h: 42 },
-    hudBuild: { x: 237, y: 7, w: 36, h: 28 },
-    hudMute: { x: 276, y: 7, w: 25, h: 28 },
-    hudSettings: { x: 304, y: 7, w: 25, h: 28 },
-    hudPause: { x: 332, y: 7, w: 25, h: 28 },
-    signboard: { x: 65, y: 44, w: 230, h: 34 },
-    helperSpot: { x: 25, y: 47, w: 26, h: 30 },
-    comboSign: { x: 136, y: 95, w: 88, h: 15 },
-    tutorialBar: { x: 6, y: 95, w: 348, h: 16 },
-    bossBar: { x: 6, y: 95, w: 348, h: 19 },
-    prepZone: { x: 4, y: 232, w: 179, h: 100 },
-    flourRect: { x: 8, y: 245, w: 54, h: 82 },
+    hudBar: { x: 0, y: 0, w: 360, h: 44 },
+    hudUlt: { x: 209, y: 8, w: 36, h: 28 },
+    hudBuild: { x: 247, y: 8, w: 30, h: 28 },
+    hudMute: { x: 279, y: 8, w: 24, h: 28 },
+    hudSettings: { x: 305, y: 8, w: 24, h: 28 },
+    hudPause: { x: 331, y: 8, w: 24, h: 28 },
+    signboard: { x: 65, y: 45, w: 230, h: 33 },
+    helperSpot: { x: 24, y: 48, w: 28, h: 30 },
+    comboSign: { x: 136, y: 94, w: 88, h: 15 },
+    tutorialBar: { x: 6, y: 94, w: 348, h: 16 },
+    bossBar: { x: 6, y: 94, w: 348, h: 18 },
+    chainBar: { x: 4, y: 218, w: 352, h: 14 },
+    smartSpaceCue: { x: 232, y: 465, w: 120, h: 11 },
+    prepZone: { x: 4, y: 234, w: 179, h: 99 },
+    flourRect: { x: 8, y: 247, w: 54, h: 82 },
     rawCutletRect,
     rawDrumstickRect,
     rawNuggetsRect,
@@ -153,11 +163,57 @@ export function getStallZones(
       { x: 270, y: 554, w: 84, h: 40 },
     ],
     burgerRect: { x: 6, y: 598, w: 348, h: 34 },
-    sidesZone: { x: 187, y: 232, w: 169, h: 100 },
-    sausageRect: { x: 190, y: 245, w: 54, h: 82 },
-    plumRect: { x: 247, y: 245, w: 51, h: 82 },
-    lemonRect: { x: 301, y: 245, w: 51, h: 82 },
+    sidesZone: { x: 187, y: 234, w: 169, h: 99 },
+    sausageRect: { x: 190, y: 247, w: 54, h: 82 },
+    plumRect: { x: 247, y: 247, w: 51, h: 82 },
+    lemonRect: { x: 301, y: 247, w: 51, h: 82 },
   };
+}
+
+/**
+ * Compute exact tile rect inside the Build 连锁触发栏 for card index 0..5.
+ * Shared by `renderChainBar` and `chain_link` pixel energy beams!
+ */
+export function getChainCardTileRect(
+  chainBar: Rect,
+  index: number,
+  orientation: LayoutOrientation,
+): Rect {
+  const tileW = orientation === 'landscape' ? 35 : 29;
+  const gap = 2;
+  const padY = 1;
+  return {
+    x: chainBar.x + 2 + index * (tileW + gap),
+    y: chainBar.y + padY,
+    w: tileW,
+    h: Math.max(10, chainBar.h - padY * 2),
+  };
+}
+
+/**
+ * Compute smooth circling flight position along the upper awning lane for recruited
+ * Worker Pigeons or the evolved 👑 金冠鸽王.
+ */
+export function getWorkerPigeonPosition(
+  orientation: LayoutOrientation,
+  time: number,
+  index: number,
+  total: number,
+  isGoldKing: boolean,
+): { x: number; y: number; vx: number } {
+  const { width } = getLogicalDimensions(orientation);
+  const centerX = width * 0.5;
+  const rx = orientation === 'landscape' ? width * 0.39 : width * 0.37;
+  const baseY = orientation === 'landscape' ? 63 : 82;
+  const ry = orientation === 'landscape' ? 4.5 : 4;
+  const count = Math.max(1, total);
+  const speed = isGoldKing ? 0.72 : 0.88;
+  const angle = time * speed + (index * Math.PI * 2) / count;
+
+  const x = centerX + Math.cos(angle) * rx;
+  const y = baseY + Math.sin(angle * (isGoldKing ? 2 : 1)) * ry;
+  const vx = -Math.sin(angle) * rx * speed;
+  return { x, y, vx };
 }
 
 /**
@@ -196,11 +252,14 @@ export function getRascalCenter(
       ? (fryerRects[rascal.targetFryerIndex] ?? fryerRects[0])
       : zones.flourRect;
 
-  let cx = Math.round(targetRect.x + targetRect.w * 0.5);
+  const cx = Math.round(targetRect.x + targetRect.w * 0.5);
   let cy = Math.round(targetRect.y + targetRect.h * 0.5);
 
   if (rascal.phase === 'incoming') {
-    const incomingOffset = Math.max(0, Math.min(18, Math.round((1 - Math.min(1, rascal.timer * 2.5)) * 18)));
+    const incomingOffset = Math.max(
+      0,
+      Math.min(18, Math.round((1 - Math.min(1, rascal.timer * 2.5)) * 18)),
+    );
     cy -= incomingOffset;
   } else if (rascal.phase === 'flicked') {
     cy -= Math.round(Math.min(48, Math.max(0, rascal.timer) * 60));
@@ -239,38 +298,38 @@ export function computeLayout(
 
   const zones = getStallZones(orientation, hasDrumstickNuggets);
 
-  // Shift customer top cleanly below the dedicated Boss Bar when a Boss battle is active
+  // Shift customer top cleanly below the dedicated Boss Bar while ending strictly above chainBar!
   const customerSlots: Rect[] =
     orientation === 'landscape'
       ? hasBoss
         ? [
-            { x: 60, y: 98, w: 184, h: 86 },
-            { x: 250, y: 98, w: 184, h: 86 },
-            { x: 440, y: 98, w: 184, h: 86 },
+            { x: 60, y: 95, w: 184, h: 84 },
+            { x: 250, y: 95, w: 184, h: 84 },
+            { x: 440, y: 95, w: 184, h: 84 },
           ]
         : [
-            { x: 60, y: 94, w: 184, h: 90 },
-            { x: 250, y: 94, w: 184, h: 90 },
-            { x: 440, y: 94, w: 184, h: 90 },
+            { x: 60, y: 92, w: 184, h: 87 },
+            { x: 250, y: 92, w: 184, h: 87 },
+            { x: 440, y: 92, w: 184, h: 87 },
           ]
       : hasBoss
         ? [
-            { x: 5, y: 116, w: 114, h: 106 },
-            { x: 123, y: 116, w: 114, h: 106 },
-            { x: 241, y: 116, w: 114, h: 106 },
+            { x: 5, y: 114, w: 114, h: 102 },
+            { x: 123, y: 114, w: 114, h: 102 },
+            { x: 241, y: 114, w: 114, h: 102 },
           ]
         : [
-            { x: 5, y: 113, w: 114, h: 109 },
-            { x: 123, y: 113, w: 114, h: 109 },
-            { x: 241, y: 113, w: 114, h: 109 },
+            { x: 5, y: 111, w: 114, h: 105 },
+            { x: 123, y: 111, w: 114, h: 105 },
+            { x: 241, y: 111, w: 114, h: 105 },
           ];
 
   const fryerRects: Rect[] =
     orientation === 'landscape'
       ? [
-          { x: 135, y: 208, w: 60, h: 144 },
-          { x: 199, y: 208, w: 60, h: 144 },
-          { x: 263, y: 208, w: 60, h: 144 },
+          { x: 135, y: 210, w: 60, h: 143 },
+          { x: 199, y: 210, w: 60, h: 143 },
+          { x: 263, y: 210, w: 60, h: 143 },
         ]
       : [
           { x: 6, y: 350, w: 112, h: 106 },
@@ -281,10 +340,10 @@ export function computeLayout(
   const platingRects: Rect[] =
     orientation === 'landscape'
       ? [
-          { x: 334, y: 208, w: 88, h: 38 },
-          { x: 426, y: 208, w: 88, h: 38 },
-          { x: 334, y: 250, w: 88, h: 38 },
-          { x: 426, y: 250, w: 88, h: 38 },
+          { x: 334, y: 210, w: 88, h: 37 },
+          { x: 426, y: 210, w: 88, h: 37 },
+          { x: 334, y: 250, w: 88, h: 37 },
+          { x: 426, y: 250, w: 88, h: 37 },
         ]
       : [
           { x: 6, y: 478, w: 84, h: 68 },
@@ -295,8 +354,14 @@ export function computeLayout(
 
   const hitboxes: HitboxRect[] = [];
 
-  // 1. 4 Clean Top-Right HUD Buttons (always accessible during active shift)
+  // 1. 5 Clean Top-Right HUD Buttons (`hud_ult`, `hud_build`, `hud_mute`, `hud_settings`, `hud_pause`)
   hitboxes.push(
+    {
+      id: 'hud_ult',
+      ...zones.hudUlt,
+      action: { type: 'activate_ult' },
+      label: '鸡王黄金时刻 [X]',
+    },
     {
       id: 'hud_build',
       ...zones.hudBuild,
@@ -323,6 +388,16 @@ export function computeLayout(
     },
   );
 
+  // 1B. Landscape Smart Space Quick-Action Pill in Counter Rail (>= 24px CSS on Desktop)
+  if (orientation === 'landscape') {
+    hitboxes.push({
+      id: 'smart_space',
+      ...zones.smartSpaceCue,
+      action: { type: 'smart_space' },
+      label: '一键收锅/出餐 [Space]',
+    });
+  }
+
   // 2. Customer Serve Slots
   for (let i = 0; i < customerSlots.length; i++) {
     const c = snapshot.customers[i];
@@ -336,7 +411,7 @@ export function computeLayout(
     }
   }
 
-  // 3. Prep & Flour Station
+  // 3. Prep & Flour Station (`prep_cutlet` uses v3 `smart_prep` while keeping ID compatible!)
   hitboxes.push({
     id: 'refill_flour',
     ...zones.flourRect,
@@ -346,8 +421,8 @@ export function computeLayout(
   hitboxes.push({
     id: 'prep_cutlet',
     ...zones.rawCutletRect,
-    action: { type: 'prep_fried', food: 'cutlet' },
-    label: FOODS.cutlet.shortName,
+    action: { type: 'smart_prep' },
+    label: hasDrumstickNuggets ? '智能下锅 [Q]' : `${FOODS.cutlet.shortName} [Q]`,
   });
   if (hasDrumstickNuggets) {
     hitboxes.push(
@@ -455,7 +530,7 @@ export function computeLayout(
     hitboxes.push({
       id: 'shoo_pigeon',
       x: Math.max(4, Math.min(width - pw - 4, Math.floor(pCenter.x - pw / 2))),
-      y: Math.max(38, Math.min(height - ph - 4, Math.floor(pCenter.y - ph / 2))),
+      y: Math.max(46, Math.min(height - ph - 4, Math.floor(pCenter.y - ph / 2))),
       w: pw,
       h: ph,
       action: { type: 'shoo_pigeon' },
@@ -474,7 +549,7 @@ export function computeLayout(
     hitboxes.push({
       id: 'flick_rascal',
       x: Math.max(4, Math.min(width - rw - 4, Math.floor(rCenter.x - rw / 2))),
-      y: Math.max(38, Math.min(height - rh - 4, Math.floor(rCenter.y - rh / 2))),
+      y: Math.max(46, Math.min(height - rh - 4, Math.floor(rCenter.y - rh / 2))),
       w: rw,
       h: rh,
       action: { type: 'flick_rascal' },
@@ -490,8 +565,9 @@ export function computeLayout(
     customerSlots,
     fryerRects,
     platingRects,
-    counterY: orientation === 'landscape' ? 186 : 224,
-    stallRoofY: orientation === 'landscape' ? 75 : 92,
+    chainBar: zones.chainBar,
+    counterY: orientation === 'landscape' ? 180 : 217,
+    stallRoofY: orientation === 'landscape' ? 74 : 91,
   };
 }
 

@@ -6,10 +6,13 @@ import {
   HIDDEN_COMBOS,
   META_TALENTS,
   NIGHT_CONTRACTS,
+  PRICE_BOOSTS,
   ROGUE_CARD_MAP,
   SEASONINGS,
   STARTERS,
   STARTER_MAP,
+  TACTICAL_ITEMS,
+  TACTICAL_MAP,
   UPGRADES,
   UPGRADE_MAP,
   getDayConfig,
@@ -20,21 +23,26 @@ import type {
   CardRarity,
   DifficultyMode,
   GameMode,
+  GamePhase,
   HeatLevel,
   HudSnapshot,
   MetaTalentId,
   NightContractId,
+  PriceBoostId,
   RogueArchetype,
+  RogueCardDef,
   RogueCardId,
   RunOverSummary,
   SaveData,
   ShiftRank,
   ShiftSummary,
   StarterId,
+  TacticalItemId,
+  UpgradeDefinition,
   UpgradeId,
 } from '../types/game';
 
-export type ShopTab = 'equipment' | 'menu' | 'build';
+export type ShopTab = 'cards' | 'tacticals' | 'prices' | 'upgrades' | 'build';
 export type MetaTab = 'starters' | 'talents' | 'codex';
 
 export interface OverlayCallbacks {
@@ -54,7 +62,17 @@ export interface OverlayCallbacks {
   onRerollDraft: () => { ok: boolean; reason?: string };
   onSkipDraft: () => void;
 
-  // Shop
+  // Shop (Rogue Grand Market)
+  onBuyShopCard: (index: number) => {
+    ok: boolean;
+    cardId?: RogueCardId;
+    newLevel?: number;
+    reason?: string;
+  };
+  onRerollShopMarket: () => { ok: boolean; reason?: string };
+  onBuyTacticalItem: (id: TacticalItemId) => { ok: boolean; reason?: string };
+  onBuyPriceBoost: (id: PriceBoostId) => { ok: boolean; newLevel?: number; reason?: string };
+  getPriceBoostCost: (id: PriceBoostId) => number;
   onBuyUpgrade: (id: UpgradeId) => { ok: boolean; reason?: string };
   getUpgradeCost: (id: UpgradeId) => number | null;
   onProceedFromShop: () => void;
@@ -90,13 +108,22 @@ const RARITY_LABELS: Record<CardRarity, string> = {
   cursed: '诅咒遗物',
 };
 
-const ARCHETYPE_INFO: Record<RogueArchetype, { icon: string; name: string }> = {
-  blaze: { icon: '🔥', name: '猛火暴击流' },
-  spice: { icon: '🌶️', name: '撒粉玄学流' },
-  side: { icon: '👑', name: '副业帮手流' },
-  curse: { icon: '💀', name: '高危诅咒流' },
-  flex: { icon: '🌟', name: '通用策略流' },
+const CHAIN_ROLE_INFO: Record<RogueCardDef['chainRole'], { label: string; cls: string }> = {
+  core: { label: '核心件', cls: 'role-core' },
+  trigger: { label: '触发器', cls: 'role-trigger' },
+  multiplier: { label: '乘区雪崩', cls: 'role-multiplier' },
+  cursed: { label: '诅咒遗物', cls: 'role-cursed' },
 };
+
+const ARCHETYPE_INFO: Record<RogueArchetype, { icon: string; name: string }> = {
+  blaze: { icon: '🔥', name: '爆油连环流' },
+  spice: { icon: '🌶️', name: '香气蔓延流' },
+  side: { icon: '🕊️', name: '鸽王冰火流' },
+  curse: { icon: '💀', name: '高危诅咒流' },
+  flex: { icon: '🌟', name: '通用乘区流' },
+};
+
+const AUTOMATION_GOD_GEAR_ORDER: UpgradeId[] = ['auto_fryer_arm', 'smart_conveyor', 'helper_king'];
 
 const ACT_LABELS: Record<1 | 2 | 3 | 4, string> = {
   1: '第一幕 · 烟火初起',
@@ -120,6 +147,54 @@ function formatHearts(current: number, max: number): string {
   const safeMax = Math.max(1, max);
   const safeCur = Math.max(0, Math.min(safeMax, current));
   return `${'❤️'.repeat(safeCur)}${'🖤'.repeat(safeMax - safeCur)}`;
+}
+
+function getCardLevelDesc(card: RogueCardDef, level: number): string {
+  const idx = Math.max(0, Math.min(card.levelDescs.length - 1, level - 1));
+  return card.levelDescs[idx] ?? card.desc;
+}
+
+function renderStarBadgeHtml(level: number): string {
+  if (level >= 3) {
+    return '<span class="star-badge star-3">★★★ 金卡</span>';
+  }
+  if (level === 2) {
+    return '<span class="star-badge star-2">★★ Lv.2</span>';
+  }
+  return '<span class="star-badge star-1">★ Lv.1</span>';
+}
+
+function formatPriceBoostCumulative(id: PriceBoostId, level: number): string {
+  if (level <= 0) {
+    return '尚未提价 · 无限叠加无上限';
+  }
+  switch (id) {
+    case 'cutlet_price':
+      return `已累计：招牌大鸡排单价 +¥${level * 6}`;
+    case 'fry_sides_price':
+      return `已累计：炸鸡腿 / 鸡块单价 +¥${level * 5}`;
+    case 'burger_price':
+      return `已累计：招牌鸡腿堡单价 +¥${level * 8}`;
+    case 'sides_drinks_price':
+      return `已累计：烤肠 / 冰饮单价 +¥${level * 4}`;
+    case 'spice_crit_price':
+      return `已累计：全流派连锁/暴击总倍率 +${level * 15}%`;
+  }
+}
+
+function formatPriceBoostCompact(id: PriceBoostId, level: number): string {
+  switch (id) {
+    case 'cutlet_price':
+      return `+¥${level * 6}`;
+    case 'fry_sides_price':
+      return `+¥${level * 5}`;
+    case 'burger_price':
+      return `+¥${level * 8}`;
+    case 'sides_drinks_price':
+      return `+¥${level * 4}`;
+    case 'spice_crit_price':
+      return `+${level * 15}%`;
+  }
 }
 
 function getChickenKingEmblemSvg(): string {
@@ -182,9 +257,10 @@ export class UIOverlays {
   private settingsOpen = false;
   private metaOpen = false;
   private buildOpen = false;
-  private shopTab: ShopTab = 'equipment';
+  private shopTab: ShopTab = 'cards';
   private metaTab: MetaTab = 'starters';
   private confirmResetPending = false;
+  private lastPhase: GamePhase | null = null;
   private lastRenderKey = '';
 
   private lastSnapshot: HudSnapshot | null = null;
@@ -317,6 +393,15 @@ export class UIOverlays {
     summary: ShiftSummary | null,
     runOver: RunOverSummary | null = null,
   ): void {
+    if (
+      snapshot.phase === 'shop' &&
+      this.lastPhase !== 'shop' &&
+      this.lastPhase !== 'contract'
+    ) {
+      this.shopTab = 'cards';
+    }
+    this.lastPhase = snapshot.phase;
+
     this.lastSnapshot = snapshot;
     this.lastSave = save;
     this.lastSummary = summary;
@@ -390,12 +475,18 @@ export class UIOverlays {
       const build = this.callbacks.getBuildSummary();
       const cardsSig = build.cards.map((c) => `${c.id}:${c.stacks}`).join(',');
       const upgSig = UPGRADES.map((u) => build.upgrades[u.id] ?? 0).join(',');
+      const priceSig = PRICE_BOOSTS.map((p) => build.priceBoosts?.[p.id] ?? 0).join(',');
+      const tactSig = (build.activeTacticals ?? []).join(',');
       return [
         'build',
         build.starterId,
         build.heat,
         build.activeContract ?? '',
         build.dominantArchetype ?? '',
+        build.pigeonWorkers ?? 0,
+        build.pigeonKingTier ?? 0,
+        tactSig,
+        priceSig,
         cardsSig,
         upgSig,
       ].join('|');
@@ -455,7 +546,10 @@ export class UIOverlays {
           save.money,
           save.reputation,
         ].join('|');
-      case 'draft':
+      case 'draft': {
+        const cardSig = Object.entries(snapshot.cards)
+          .map(([k, v]) => `${k}:${v}`)
+          .join(',');
         return [
           'draft',
           snapshot.day,
@@ -465,20 +559,42 @@ export class UIOverlays {
           snapshot.draft?.freeRerollsLeft ?? 0,
           snapshot.draft?.rerollCost ?? 0,
           snapshot.draft?.rerollCount ?? 0,
+          cardSig,
         ].join('|');
+      }
       case 'shop': {
-        const upgSig = UPGRADES.map((u) => save.upgrades[u.id] ?? 0).join(',');
+        const upgSig = UPGRADES.map((u) => snapshot.upgrades[u.id] ?? save.upgrades[u.id] ?? 0).join(
+          ',',
+        );
         const cardSig = Object.entries(snapshot.cards)
           .map(([k, v]) => `${k}:${v}`)
           .join(',');
+        const marketOffersSig = (snapshot.shopMarket?.cardOffers ?? [])
+          .map((o) => `${o.cardId}:${o.price}:${o.sold ? 1 : 0}`)
+          .join(',');
+        const marketBoughtSig = (snapshot.shopMarket?.boughtTacticals ?? []).join(',');
+        const activeTactSig = (snapshot.activeTacticals ?? []).join(',');
+        const priceSig = PRICE_BOOSTS.map((p) => snapshot.priceBoosts?.[p.id] ?? 0).join(',');
+        const pigeonSig = snapshot.pigeonSquad
+          ? `${snapshot.pigeonSquad.workers}:${snapshot.pigeonSquad.kingEvolved ? 1 : 0}:${snapshot.pigeonSquad.kingTier}`
+          : '0:0:0';
         return [
           'shop',
           this.shopTab,
           snapshot.day,
+          snapshot.money,
           save.money,
           snapshot.hearts,
           snapshot.maxHearts,
           save.reputation,
+          snapshot.ultCharge,
+          snapshot.shopMarket?.rerollCount ?? 0,
+          snapshot.shopMarket?.rerollCost ?? 0,
+          marketOffersSig,
+          marketBoughtSig,
+          activeTactSig,
+          priceSig,
+          pigeonSig,
           upgSig,
           cardSig,
         ].join('|');
@@ -569,7 +685,7 @@ export class UIOverlays {
     const statusLine =
       meta.runsCompleted > 0 || meta.defeatedBossesEver.length > 0
         ? `累计封神 ${meta.runsCompleted} 次 · 击破 Boss ${meta.defeatedBossesEver.length}/3 · 最高热度 热度 ${meta.highestHeatCleared}`
-        : '暖湿雨夜，热油滋滋！12 夜三幕深夜肉鸽构筑，卡点金脆连击出餐，迎战三大街角群像 Boss！';
+        : '极简操作 × 四大连锁永动机！Q智能下锅、Space一键爽出餐、X鸡王黄金时刻，升满三星金卡横扫三大Boss！';
 
     const starterChipsHtml = STARTERS.map((starter) => {
       const unlocked = meta.unlockedStarters.includes(starter.id);
@@ -617,7 +733,7 @@ export class UIOverlays {
               <div class="title-badge-row">
                 <span class="px-tag hot">12夜三幕肉鸽</span>
                 <span class="px-tag gold">三大群像Boss</span>
-                <span class="px-tag">高清像素层</span>
+                <span class="px-tag">极简爽玩 · 自动化神装</span>
                 <span class="px-tag emblem" data-testid="title-star-emblems">⭐ ${meta.starEmblems} 鸡王星徽</span>
               </div>
               <h1 class="title-main-h1">正新鸡排：像素深夜摊</h1>
@@ -645,22 +761,22 @@ export class UIOverlays {
               <div class="heat-desc-line">${escapeHtml(selectedHeatDef.name)}：${escapeHtml(selectedHeatDef.desc)}</div>
             </div>
 
-            <div class="guide-grid" aria-label="3秒上手指南">
+            <div class="guide-grid" aria-label="极简爽玩上手指南">
               <div class="guide-step">
-                <div class="guide-step-num">① 裹粉下锅</div>
-                <div class="guide-step-desc">点生料裹粉入热油</div>
+                <div class="guide-step-num">Q 智能下锅</div>
+                <div class="guide-step-desc">按需裹粉自动补最急炸物</div>
               </div>
               <div class="guide-step">
-                <div class="guide-step-num">② 卡点金脆</div>
-                <div class="guide-step-desc">进金黄区咔嚓起锅</div>
+                <div class="guide-step-num">Space 一键爽键</div>
+                <div class="guide-step-desc">弹熊孩子/收鸽/收全锅/飞袋</div>
               </div>
               <div class="guide-step">
-                <div class="guide-step-num">③ 撒料构筑</div>
-                <div class="guide-step-desc">撒粉配餐叠加流派卡</div>
+                <div class="guide-step-num">X 鸡王黄金时刻</div>
+                <div class="guide-step-desc">6秒全自动金脆×暴富狂欢</div>
               </div>
               <div class="guide-step">
-                <div class="guide-step-num">④ 连击破Boss</div>
-                <div class="guide-step-desc">闯12夜迎战三大群像Boss</div>
+                <div class="guide-step-num">Tab 查Build升星</div>
+                <div class="guide-step-desc">大市场升Lv.3金卡破Boss</div>
               </div>
             </div>
           </div>
@@ -704,7 +820,8 @@ export class UIOverlays {
                 data-testid="btn-open-meta"
                 class="px-btn"
               >
-                👑 摊主传承大厅 (⭐ ${meta.starEmblems})
+                <span>👑 摊主传承大厅 ·</span>
+                <span class="meta-emblem-pill">★ ${meta.starEmblems}</span>
               </button>
               <button
                 type="button"
@@ -1340,34 +1457,46 @@ export class UIOverlays {
             .map((cardId, idx) => {
               const card = ROGUE_CARD_MAP[cardId];
               const owned = snapshot.cards[cardId] ?? 0;
+              const nextLv = Math.min(card.maxStacks, owned + 1);
+              const isStarUp = owned === 1 && nextLv === 2;
+              const isGoldEvo = owned >= 2 && nextLv >= 3;
+              const role = CHAIN_ROLE_INFO[card.chainRole];
+              const evoClass = isGoldEvo ? 'is-gold-evo' : isStarUp ? 'is-star-up' : '';
+              const nextDesc = getCardLevelDesc(card, nextLv);
+
+              const starProgHtml = isGoldEvo
+                ? '<span class="star-prog-badge gold-evo">★ 金卡质变 Lv.2 → Lv.3!</span>'
+                : isStarUp
+                  ? '<span class="star-prog-badge star-up">⬆ 升星 Lv.1 → Lv.2</span>'
+                  : '<span class="star-prog-badge new-card">✦ 新卡 Lv.1</span>';
+
+              const ctaLabel = isGoldEvo
+                ? '★ 升满 Lv.3 金卡质变 →'
+                : isStarUp
+                  ? '⬆ 升星至 ★★ Lv.2 →'
+                  : '点击收入构筑 →';
+
               return `
                 <button
                   type="button"
                   id="btn-pick-card-${idx}"
                   data-testid="btn-pick-card-${idx}"
-                  class="draft-card card-${card.rarity}"
+                  class="draft-card card-${card.rarity} ${evoClass}"
                 >
                   <div style="display:flex;flex-direction:column;gap:8px;">
                     <div class="draft-card-head">
                       <span class="rarity-badge ${card.rarity}">${escapeHtml(RARITY_LABELS[card.rarity])}</span>
-                      <span class="px-tag">${escapeHtml(card.shortTag)}</span>
+                      <span class="chain-role-badge ${role.cls}">${escapeHtml(role.label)}</span>
                     </div>
+                    ${starProgHtml}
                     <div class="draft-card-hero">
                       <div class="draft-card-icon" aria-hidden="true">${escapeHtml(card.icon)}</div>
                       <div style="min-width:0;flex:1;">
                         <div class="draft-card-title">${escapeHtml(card.name)}</div>
-                        <div class="draft-card-tag">
-                          ${
-                            owned > 0
-                              ? `已持有 ${owned}/${card.maxStacks} 层`
-                              : card.maxStacks > 1
-                                ? `最多叠加 ${card.maxStacks} 层`
-                                : '唯一流派核心'
-                          }
-                        </div>
+                        <div class="draft-card-tag">${escapeHtml(card.shortTag)}</div>
                       </div>
                     </div>
-                    <p class="draft-card-desc">${escapeHtml(card.desc)}</p>
+                    <p class="draft-card-desc">${escapeHtml(nextDesc)}</p>
                     ${
                       card.riskNote
                         ? `<div class="risk-box">⚠️ ${escapeHtml(card.riskNote)}</div>`
@@ -1375,7 +1504,7 @@ export class UIOverlays {
                     }
                   </div>
                   <div class="draft-card-cta">
-                    ${owned > 0 ? `点击叠加至 Lv.${owned + 1} →` : '点击收入构筑 →'}
+                    ${escapeHtml(ctaLabel)}
                   </div>
                 </button>
               `;
@@ -1383,7 +1512,7 @@ export class UIOverlays {
             .join('')
         : `
           <div class="diary-box" style="grid-column:1/-1;text-align:center;">
-            🎉 本局已集齐卡池中全部可用流派卡！可直接跳过领取 +¥20 进货金！
+            🎉 本局已集齐并升满卡池中全部流派金卡！可直接跳过领取 +¥20 进货金！
           </div>
         `;
 
@@ -1408,7 +1537,7 @@ export class UIOverlays {
 
           <div class="px-panel-body">
             <p style="font-size:12px;color:var(--zx-cream);">
-              从以下流派强化中任选 1 张收入本局构筑！稀有与诅咒遗物可大幅改变玩法并放大爆金上限。
+              挑选 1 张流派强化收入构筑！重复拿取同一张卡可升星至 <strong style="color:var(--zx-yellow);">★★★ Lv.3 金卡质变</strong>，引爆连锁永动机！
             </p>
             <div class="draft-grid">
               ${cardsHtml}
@@ -1441,9 +1570,17 @@ export class UIOverlays {
     options.forEach((cardId, idx) => {
       this.bindClick(`btn-pick-card-${idx}`, () => {
         const card = ROGUE_CARD_MAP[cardId];
+        const prevLv = snapshot.cards[cardId] ?? 0;
+        const nextLv = Math.min(card.maxStacks, prevLv + 1);
         const ok = this.callbacks.onPickDraftCard(cardId);
         if (ok) {
-          this.showToast(`🎴 已获得「${card.name}」！进入摊位补给铺`);
+          if (nextLv >= 3) {
+            this.showToast(`🌟 金卡质变！「${card.name}」晋升 ★★★ Lv.3！进入深夜肉鸽大市场`);
+          } else if (nextLv === 2) {
+            this.showToast(`⭐ 升星成功！「${card.name}」晋升 ★★ Lv.2！进入深夜肉鸽大市场`);
+          } else {
+            this.showToast(`🎴 已获得「${card.name}」！进入深夜肉鸽大市场`);
+          }
         }
       });
     });
@@ -1471,49 +1608,92 @@ export class UIOverlays {
   }
 
   private renderShopModal(snapshot: HudSnapshot, save: SaveData): void {
-    const bodyHtml =
-      this.shopTab === 'build'
-        ? this.buildInspectorHtml(this.callbacks.getBuildSummary())
-        : this.buildUpgradeGridHtml(save, this.shopTab);
+    const liveMoney = snapshot.money;
+    const activeTacticals = snapshot.activeTacticals ?? [];
+    const boughtTacticals = snapshot.shopMarket?.boughtTacticals ?? [];
+    const preparedCount = new Set([...activeTacticals, ...boughtTacticals]).size;
+    const totalPriceLv = PRICE_BOOSTS.reduce(
+      (sum, p) => sum + (snapshot.priceBoosts?.[p.id] ?? 0),
+      0,
+    );
+
+    let bodyHtml = '';
+    switch (this.shopTab) {
+      case 'cards':
+        bodyHtml = this.buildShopCardsHtml(snapshot, liveMoney);
+        break;
+      case 'tacticals':
+        bodyHtml = this.buildShopTacticalsHtml(snapshot, liveMoney);
+        break;
+      case 'prices':
+        bodyHtml = this.buildShopPricesHtml(snapshot, liveMoney);
+        break;
+      case 'upgrades':
+        bodyHtml = this.buildShopUpgradesHtml(snapshot, save, liveMoney);
+        break;
+      case 'build':
+        bodyHtml = this.buildInspectorHtml(this.callbacks.getBuildSummary());
+        break;
+    }
 
     this.root.innerHTML = `
       <div class="px-backdrop" data-testid="overlay-shop">
-        <section class="px-panel wide" role="dialog" aria-label="局内摊位补给铺">
+        <section class="px-panel xl" role="dialog" aria-label="深夜肉鸽大市场">
           <header class="px-panel-header">
-            <h2 class="px-panel-title">🏮 局内摊位补给铺</h2>
+            <h2 class="px-panel-title">🏪 深夜肉鸽大市场</h2>
             <div class="px-header-right">
-              <span class="px-tag gold" data-testid="shop-money">¥${save.money}</span>
-              <span class="px-tag hot">${formatHearts(snapshot.hearts, snapshot.maxHearts)}</span>
-              <span class="px-tag">口碑 ★${save.reputation}</span>
+              <span class="px-tag gold" data-testid="shop-money">¥${liveMoney}</span>
+              <span class="px-tag hot" data-testid="shop-hearts">${formatHearts(snapshot.hearts, snapshot.maxHearts)}</span>
+              <span class="px-tag" data-testid="shop-day">第 ${snapshot.day} 夜休整 · ★${save.reputation}</span>
             </div>
           </header>
 
           <div class="px-panel-body">
-            <div class="px-tabs" role="tablist" aria-label="补给铺分页">
+            <div class="px-tabs shop-tabs" role="tablist" aria-label="肉鸽大市场分页">
               <button
                 type="button"
-                id="tab-equipment"
-                data-testid="tab-equipment"
+                id="tab-shop-cards"
+                data-testid="tab-shop-cards"
                 role="tab"
-                aria-selected="${this.shopTab === 'equipment'}"
-                class="px-tab ${this.shopTab === 'equipment' ? 'active' : ''}"
+                aria-selected="${this.shopTab === 'cards'}"
+                class="px-tab ${this.shopTab === 'cards' ? 'active' : ''}"
               >
-                🔧 摊位设备
+                🎴 强化卡货架
               </button>
               <button
                 type="button"
-                id="tab-menu"
-                data-testid="tab-menu"
+                id="tab-shop-tacticals"
+                data-testid="tab-shop-tacticals"
                 role="tab"
-                aria-selected="${this.shopTab === 'menu'}"
-                class="px-tab ${this.shopTab === 'menu' ? 'active' : ''}"
+                aria-selected="${this.shopTab === 'tacticals'}"
+                class="px-tab ${this.shopTab === 'tacticals' ? 'active' : ''}"
               >
-                🍗 新品菜单
+                🎒 战术道具${preparedCount > 0 ? ` (${preparedCount})` : ''}
               </button>
               <button
                 type="button"
-                id="tab-build"
-                data-testid="tab-build"
+                id="tab-shop-prices"
+                data-testid="tab-shop-prices"
+                role="tab"
+                aria-selected="${this.shopTab === 'prices'}"
+                class="px-tab ${this.shopTab === 'prices' ? 'active' : ''}"
+              >
+                📈 金牌提价${totalPriceLv > 0 ? ` (+${totalPriceLv})` : ''}
+              </button>
+              <button
+                type="button"
+                id="tab-shop-upgrades"
+                data-testid="tab-shop-upgrades"
+                role="tab"
+                aria-selected="${this.shopTab === 'upgrades'}"
+                class="px-tab ${this.shopTab === 'upgrades' ? 'active' : ''}"
+              >
+                ⚡ 神装与菜单
+              </button>
+              <button
+                type="button"
+                id="tab-shop-build"
+                data-testid="tab-shop-build"
                 role="tab"
                 aria-selected="${this.shopTab === 'build'}"
                 class="px-tab ${this.shopTab === 'build' ? 'active' : ''}"
@@ -1547,17 +1727,27 @@ export class UIOverlays {
       </div>
     `;
 
-    this.bindClick('tab-equipment', () => {
+    this.bindClick('tab-shop-cards', () => {
       this.callbacks.onUiClick();
-      this.shopTab = 'equipment';
+      this.shopTab = 'cards';
       this.forceRender();
     });
-    this.bindClick('tab-menu', () => {
+    this.bindClick('tab-shop-tacticals', () => {
       this.callbacks.onUiClick();
-      this.shopTab = 'menu';
+      this.shopTab = 'tacticals';
       this.forceRender();
     });
-    this.bindClick('tab-build', () => {
+    this.bindClick('tab-shop-prices', () => {
+      this.callbacks.onUiClick();
+      this.shopTab = 'prices';
+      this.forceRender();
+    });
+    this.bindClick('tab-shop-upgrades', () => {
+      this.callbacks.onUiClick();
+      this.shopTab = 'upgrades';
+      this.forceRender();
+    });
+    this.bindClick('tab-shop-build', () => {
       this.callbacks.onUiClick();
       this.shopTab = 'build';
       this.forceRender();
@@ -1572,13 +1762,72 @@ export class UIOverlays {
       this.callbacks.onProceedFromShop();
     });
 
-    if (this.shopTab !== 'build') {
-      const items = UPGRADES.filter((u) => u.category === this.shopTab);
-      for (const upg of items) {
+    if (this.shopTab === 'cards') {
+      this.bindClick('btn-shop-reroll', () => {
+        const res = this.callbacks.onRerollShopMarket();
+        if (res.ok) {
+          this.showToast('🔄 已刷新肉鸽大市场货架，4 张新强化卡上架！');
+          this.forceRender();
+        } else {
+          this.showToast(res.reason ?? '资金不足，无法刷新货架！');
+        }
+      });
+
+      const offers = snapshot.shopMarket?.cardOffers ?? [];
+      offers.forEach((offer, idx) => {
+        this.bindClick(`btn-shop-card-${idx}`, () => {
+          const card = ROGUE_CARD_MAP[offer.cardId];
+          const res = this.callbacks.onBuyShopCard(idx);
+          if (res.ok) {
+            const newLv = res.newLevel ?? 1;
+            if (newLv >= 3) {
+              this.showToast(`🌟 金卡质变！「${card.name}」升满 ★★★ Lv.3！`);
+            } else if (newLv === 2) {
+              this.showToast(`⭐ 升星成功！「${card.name}」晋升 ★★ Lv.2！`);
+            } else {
+              this.showToast(`🎴 已购入「${card.name}」Lv.1！`);
+            }
+            this.forceRender();
+          } else {
+            this.showToast(res.reason ?? '资金不足，多炸两锅再来吧！');
+          }
+        });
+      });
+    } else if (this.shopTab === 'tacticals') {
+      for (const item of TACTICAL_ITEMS) {
+        this.bindClick(`btn-buy-tactical-${item.id}`, () => {
+          const res = this.callbacks.onBuyTacticalItem(item.id);
+          if (res.ok) {
+            this.showToast(`🎒 已购入战术道具「${item.name}」！`);
+            this.forceRender();
+          } else {
+            this.showToast(res.reason ?? '资金不足或本夜已备妥！');
+          }
+        });
+      }
+    } else if (this.shopTab === 'prices') {
+      for (const boost of PRICE_BOOSTS) {
+        this.bindClick(`btn-buy-price-${boost.id}`, () => {
+          const res = this.callbacks.onBuyPriceBoost(boost.id);
+          if (res.ok) {
+            const nextLv = res.newLevel ?? (snapshot.priceBoosts?.[boost.id] ?? 0) + 1;
+            this.showToast(`📈 「${boost.name}」升至 Lv.${nextLv}！全单暴利再攀新高！`);
+            this.forceRender();
+          } else {
+            this.showToast(res.reason ?? '资金不足，无法提价！');
+          }
+        });
+      }
+    } else if (this.shopTab === 'upgrades') {
+      for (const upg of UPGRADES) {
         this.bindClick(`btn-buy-${upg.id}`, () => {
           const result = this.callbacks.onBuyUpgrade(upg.id);
           if (result.ok) {
-            this.showToast(`🎉 已升级「${upg.name}」！摊位火力升级！`);
+            this.showToast(
+              upg.category === 'automation'
+                ? `⚡ 自动化神装「${upg.name}」安装完毕！彻底解放双手！`
+                : `🎉 已升级「${upg.name}」！摊位火力升级！`,
+            );
             this.forceRender();
           } else {
             this.showToast(result.reason ?? '资金不足，多炸两锅再来吧！');
@@ -1586,6 +1835,315 @@ export class UIOverlays {
         });
       }
     }
+  }
+
+  private buildShopCardsHtml(snapshot: HudSnapshot, liveMoney: number): string {
+    const market = snapshot.shopMarket;
+    const offers = market?.cardOffers ?? [];
+    const rerollCost = market?.rerollCost ?? 45;
+    const canReroll = Boolean(market) && liveMoney >= rerollCost;
+
+    const shelfHtml =
+      offers.length > 0
+        ? offers
+            .map((offer, idx) => {
+              const card = ROGUE_CARD_MAP[offer.cardId];
+              const owned = snapshot.cards[offer.cardId] ?? 0;
+              const isMaxedOwned = owned >= card.maxStacks;
+              const nextLv = Math.min(card.maxStacks, owned + 1);
+              const isStarUp = !offer.sold && owned === 1 && nextLv === 2;
+              const isGoldEvo = !offer.sold && owned >= 2 && nextLv >= 3 && !isMaxedOwned;
+              const role = CHAIN_ROLE_INFO[card.chainRole];
+              const canAfford = !offer.sold && !isMaxedOwned && liveMoney >= offer.price;
+              const displayDesc = getCardLevelDesc(card, offer.sold ? Math.max(1, owned) : nextLv);
+
+              const cardStateClass = offer.sold
+                ? 'is-sold'
+                : isGoldEvo
+                  ? 'is-gold-evo'
+                  : isStarUp
+                    ? 'is-star-up'
+                    : '';
+
+              const starProgHtml = offer.sold
+                ? '<span class="star-prog-badge sold">✓ 已售罄</span>'
+                : isMaxedOwned
+                  ? '<span class="star-prog-badge gold-max">★★★ 已升满金卡</span>'
+                  : isGoldEvo
+                    ? '<span class="star-prog-badge gold-evo">★升满 Lv.3 金卡质变!</span>'
+                    : isStarUp
+                      ? '<span class="star-prog-badge star-up">⬆ 升星 Lv.1 → Lv.2</span>'
+                      : '<span class="star-prog-badge new-card">新卡 Lv.1</span>';
+
+              const btnClass = offer.sold || isMaxedOwned
+                ? 'px-btn success sm'
+                : isGoldEvo && canAfford
+                  ? 'px-btn gold-evo-btn sm'
+                  : isStarUp && canAfford
+                    ? 'px-btn sm'
+                    : canAfford
+                      ? 'px-btn primary sm'
+                      : 'px-btn secondary sm';
+
+              const btnText = offer.sold
+                ? '已售罄'
+                : isMaxedOwned
+                  ? '★★★ 已满星'
+                  : isGoldEvo
+                    ? `★ 升星 ¥${offer.price}`
+                    : isStarUp
+                      ? `⬆ 升星 ¥${offer.price}`
+                      : `购买 ¥${offer.price}`;
+
+              return `
+                <article class="market-card card-${card.rarity} ${cardStateClass}">
+                  <div style="display:flex;flex-direction:column;gap:7px;">
+                    <div class="market-card-badges">
+                      <div class="market-card-top-left">
+                        <span class="rarity-badge ${card.rarity}">${escapeHtml(RARITY_LABELS[card.rarity])}</span>
+                        <span class="chain-role-badge ${role.cls}">${escapeHtml(role.label)}</span>
+                      </div>
+                      ${starProgHtml}
+                    </div>
+                    <div class="draft-card-hero">
+                      <div class="draft-card-icon" aria-hidden="true">${escapeHtml(card.icon)}</div>
+                      <div style="min-width:0;flex:1;">
+                        <div class="draft-card-title">${escapeHtml(card.name)}</div>
+                        <div class="draft-card-tag">${escapeHtml(card.shortTag)}</div>
+                      </div>
+                    </div>
+                    <p class="draft-card-desc">${escapeHtml(displayDesc)}</p>
+                    ${
+                      card.riskNote
+                        ? `<div class="risk-box">⚠️ ${escapeHtml(card.riskNote)}</div>`
+                        : ''
+                    }
+                  </div>
+                  <button
+                    type="button"
+                    id="btn-shop-card-${idx}"
+                    data-testid="btn-shop-card-${idx}"
+                    class="${btnClass}"
+                    ${offer.sold || isMaxedOwned || !canAfford ? 'disabled' : ''}
+                  >
+                    ${escapeHtml(btnText)}
+                  </button>
+                </article>
+              `;
+            })
+            .join('')
+        : `
+          <div class="diary-box" style="grid-column:1/-1;text-align:center;">
+            🎴 当前货架已售罄或卡池已满星！点击右上角刷新货架或前往「金牌提价」无限堆叠收益！
+          </div>
+        `;
+
+    return `
+      <div style="display:flex;flex-direction:column;gap:10px;">
+        <div class="market-shelf-header">
+          <div>
+            <div class="market-shelf-title">🎴 深夜肉鸽强化卡货架（每夜精选 4 张）</div>
+            <div class="market-shelf-sub">
+              买重已持有卡片自动升星，Lv.3 触发 <strong style="color:var(--zx-yellow);">★★★ 金卡质变</strong>！
+            </div>
+          </div>
+          <button
+            type="button"
+            id="btn-shop-reroll"
+            data-testid="btn-shop-reroll"
+            class="px-btn ${canReroll ? '' : 'secondary'} sm"
+            ${canReroll ? '' : 'disabled'}
+          >
+            🔄 刷新货架 (¥${rerollCost})
+          </button>
+        </div>
+        <div class="market-card-grid">
+          ${shelfHtml}
+        </div>
+      </div>
+    `;
+  }
+
+  private buildShopTacticalsHtml(snapshot: HudSnapshot, liveMoney: number): string {
+    const boughtSet = new Set(snapshot.shopMarket?.boughtTacticals ?? []);
+    const activeSet = new Set(snapshot.activeTacticals ?? []);
+
+    const cardsHtml = TACTICAL_ITEMS.map((item) => {
+      const isPrepared = boughtSet.has(item.id) || activeSet.has(item.id);
+      const canAfford = !isPrepared && liveMoney >= item.cost;
+      const isFullHearts = snapshot.hearts >= snapshot.maxHearts;
+      const extraNote =
+        item.id === 'emergency_soda'
+          ? isFullHearts
+            ? `当前已满心 (${snapshot.hearts}/${snapshot.maxHearts})：购买将转为次夜 +35% 大招初始充能！`
+            : `当前护盾：${formatHearts(snapshot.hearts, snapshot.maxHearts)} (${snapshot.hearts}/${snapshot.maxHearts})，购买立回 +1 ❤️`
+          : '单夜消耗品：下一夜开摊自动生效';
+
+      return `
+        <article class="shop-card tactical-card ${isPrepared ? 'prepared' : ''}">
+          <div style="display:flex;flex-direction:column;gap:6px;">
+            <div class="shop-card-top">
+              <div class="shop-card-name">${escapeHtml(item.icon)} ${escapeHtml(item.name)}</div>
+              <span class="px-tag ${isPrepared ? 'green' : 'gold'}">
+                ${isPrepared ? '✓ 本夜已备妥' : escapeHtml(item.shortEffect)}
+              </span>
+            </div>
+            <p class="shop-card-desc">${escapeHtml(item.desc)}</p>
+            <p class="shop-card-meta">${escapeHtml(extraNote)}</p>
+          </div>
+          <button
+            type="button"
+            id="btn-buy-tactical-${item.id}"
+            data-testid="btn-buy-tactical-${item.id}"
+            class="px-btn sm ${isPrepared ? 'success' : canAfford ? 'primary' : 'secondary'}"
+            ${isPrepared || !canAfford ? 'disabled' : ''}
+          >
+            ${isPrepared ? '本夜已备妥 ✓' : `购买 ¥${item.cost}`}
+          </button>
+        </article>
+      `;
+    }).join('');
+
+    return `
+      <div style="display:flex;flex-direction:column;gap:9px;">
+        <div class="market-shelf-header">
+          <div>
+            <div class="market-shelf-title">🎒 单夜战术补给道具（应对 Boss 夜与高危契约神器）</div>
+            <div class="market-shelf-sub">每款道具单夜限备 1 份，立即在下一夜或当下生效！</div>
+          </div>
+        </div>
+        <div class="shop-grid">${cardsHtml}</div>
+      </div>
+    `;
+  }
+
+  private buildShopPricesHtml(snapshot: HudSnapshot, liveMoney: number): string {
+    const cardsHtml = PRICE_BOOSTS.map((boost) => {
+      const lv = snapshot.priceBoosts?.[boost.id] ?? 0;
+      const cost = this.callbacks.getPriceBoostCost(boost.id);
+      const canAfford = liveMoney >= cost;
+
+      return `
+        <article class="shop-card price-boost-card">
+          <div style="display:flex;flex-direction:column;gap:6px;">
+            <div class="shop-card-top">
+              <div class="shop-card-name">${escapeHtml(boost.icon)} ${escapeHtml(boost.name)}</div>
+              <span class="shop-card-lv">Lv.${lv} · ∞</span>
+            </div>
+            <span class="price-cumulative-pill">${escapeHtml(formatPriceBoostCumulative(boost.id, lv))}</span>
+            <p class="shop-card-desc">
+              <strong style="color:var(--zx-cyan);">每级效果：</strong>${escapeHtml(boost.effectPerLevel)}
+            </p>
+            <p class="shop-card-meta">${escapeHtml(boost.desc)}</p>
+          </div>
+          <button
+            type="button"
+            id="btn-buy-price-${boost.id}"
+            data-testid="btn-buy-price-${boost.id}"
+            class="px-btn sm ${canAfford ? 'primary' : 'secondary'}"
+            ${canAfford ? '' : 'disabled'}
+          >
+            提价 ¥${cost}
+          </button>
+        </article>
+      `;
+    }).join('');
+
+    return `
+      <div style="display:flex;flex-direction:column;gap:9px;">
+        <div class="market-shelf-header">
+          <div>
+            <div class="market-shelf-title">📈 招牌金牌提价 · 无限成长无上限</div>
+            <div class="market-shelf-sub">后期坐拥 ¥1000+ 也能持续堆叠招牌底价与全流派乘区，越炸越暴富！</div>
+          </div>
+        </div>
+        <div class="shop-grid">${cardsHtml}</div>
+      </div>
+    `;
+  }
+
+  private buildShopUpgradesHtml(
+    snapshot: HudSnapshot,
+    save: SaveData,
+    liveMoney: number,
+  ): string {
+    const automationItems: UpgradeDefinition[] = AUTOMATION_GOD_GEAR_ORDER.map(
+      (id) => UPGRADE_MAP[id],
+    ).filter((u): u is UpgradeDefinition => Boolean(u));
+    const equipmentItems = UPGRADES.filter((u) => u.category === 'equipment');
+    const menuItems = UPGRADES.filter((u) => u.category === 'menu');
+
+    const renderUpgradeCard = (upg: UpgradeDefinition, isGodGear: boolean): string => {
+      const level = snapshot.upgrades[upg.id] ?? save.upgrades[upg.id] ?? 0;
+      const isMaxed = level >= upg.maxLevel;
+      const cost = this.callbacks.getUpgradeCost(upg.id);
+      const canAfford = cost !== null && liveMoney >= cost;
+      const desc = upg.descriptions[Math.min(level, upg.descriptions.length - 1)];
+
+      const btnClass = isMaxed
+        ? 'px-btn success sm'
+        : canAfford
+          ? isGodGear
+            ? 'px-btn gold-evo-btn sm'
+            : 'px-btn primary sm'
+          : 'px-btn secondary sm';
+      const btnText = isMaxed || cost === null ? '✓ 已满级' : `升级 ¥${cost}`;
+
+      return `
+        <article class="shop-card ${isGodGear ? 'god-gear' : ''} ${isMaxed ? 'maxed' : ''}">
+          <div style="display:flex;flex-direction:column;gap:6px;">
+            ${isGodGear ? '<span class="god-gear-badge">⚡ 自动化解放双手!</span>' : ''}
+            <div class="shop-card-top">
+              <div class="shop-card-name">${escapeHtml(upg.icon)} ${escapeHtml(upg.name)}</div>
+              <span class="shop-card-lv">Lv.${level} / ${upg.maxLevel}</span>
+            </div>
+            <p class="shop-card-desc">${escapeHtml(desc)}</p>
+            <p class="shop-card-meta">视觉变化：${escapeHtml(upg.visualChange)}</p>
+          </div>
+          <button
+            type="button"
+            id="btn-buy-${upg.id}"
+            data-testid="btn-buy-${upg.id}"
+            class="${btnClass}"
+            ${isMaxed || !canAfford ? 'disabled' : ''}
+          >
+            ${escapeHtml(btnText)}
+          </button>
+        </article>
+      `;
+    };
+
+    return `
+      <div style="display:flex;flex-direction:column;gap:14px;">
+        <div>
+          <div class="section-subhead">
+            <span>⚡ 后期自动化神装（自动起锅 · 自动补炸 · 自动飞袋）</span>
+            <span class="px-tag god-gear-tag">自动化解放双手!</span>
+          </div>
+          <div class="shop-grid">
+            ${automationItems.map((u) => renderUpgradeCard(u, true)).join('')}
+          </div>
+        </div>
+
+        <div>
+          <div class="section-subhead">
+            <span>🔧 经典摊位设备</span>
+          </div>
+          <div class="shop-grid">
+            ${equipmentItems.map((u) => renderUpgradeCard(u, false)).join('')}
+          </div>
+        </div>
+
+        <div>
+          <div class="section-subhead">
+            <span>🍗 新品菜单拓展（自动顺手打包，零额外按键）</span>
+          </div>
+          <div class="shop-grid">
+            ${menuItems.map((u) => renderUpgradeCard(u, false)).join('')}
+          </div>
+        </div>
+      </div>
+    `;
   }
 
   private renderContractModal(snapshot: HudSnapshot): void {
@@ -1678,7 +2236,7 @@ export class UIOverlays {
               data-testid="btn-contract-back-shop"
               class="px-btn secondary sm"
             >
-              ← 返回补给铺
+              ← 返回肉鸽大市场
             </button>
             <button
               type="button"
@@ -1719,7 +2277,7 @@ export class UIOverlays {
 
     this.root.innerHTML = `
       <div class="px-backdrop" data-testid="overlay-build">
-        <section class="px-panel wide" role="dialog" aria-label="当前流派 Build 面板">
+        <section class="px-panel xl" role="dialog" aria-label="当前流派 Build 面板">
           <header class="px-panel-header">
             <h2 class="px-panel-title">🃏 当前流派 Build 面板</h2>
             <button
@@ -1767,6 +2325,57 @@ export class UIOverlays {
     const contract = build.activeContract ? NIGHT_CONTRACTS[build.activeContract] : null;
     const domInfo = build.dominantArchetype ? ARCHETYPE_INFO[build.dominantArchetype] : null;
 
+    const pigeonWorkers = build.pigeonWorkers ?? 0;
+    const pigeonKingTier = build.pigeonKingTier ?? 0;
+    const kingEvolved = pigeonKingTier > 0 || pigeonWorkers >= 3;
+    const pigeonStatusHtml = kingEvolved
+      ? `
+        <div class="build-status-card king-evolved">
+          <div class="build-status-title">
+            <span>👑 金冠鸽王 · 已合体进化！</span>
+            <span class="px-tag gold">皇冠阶 Tier ${Math.max(1, pigeonKingTier)}</span>
+          </div>
+          <div class="build-status-desc">
+            3 只打工鸽已合体晋升金冠鸽王！定时叼来烤肠/鸡块、主动飞袋送餐并狂洒皇冠金币雨！
+          </div>
+        </div>
+      `
+      : `
+        <div class="build-status-card">
+          <div class="build-status-title">
+            <span>🕊️ 打工鸽编队</span>
+            <span class="px-tag">${pigeonWorkers} / 3 只</span>
+          </div>
+          <div class="build-status-desc">
+            ${
+              pigeonWorkers > 0
+                ? `已有 ${pigeonWorkers} 只打工鸽在棚顶盘旋打工，再收编 ${3 - pigeonWorkers} 只即可合体进化「👑 金冠鸽王」！`
+                : '持有「鸽子收编令」并按 Space / 点击肥鸽即可收编盘旋打工！'
+            }
+          </div>
+        </div>
+      `;
+
+    const activeTacticals = build.activeTacticals ?? [];
+    const tacticalStatusHtml = `
+      <div class="build-status-card">
+        <div class="build-status-title">
+          <span>🎒 本夜生效战术道具</span>
+          <span class="px-tag ${activeTacticals.length > 0 ? 'green' : ''}">${activeTacticals.length} 项</span>
+        </div>
+        ${
+          activeTacticals.length > 0
+            ? `<div class="build-upgrade-strip">${activeTacticals
+                .map((id) => {
+                  const t = TACTICAL_MAP[id];
+                  return `<span class="px-tag green">${escapeHtml(t.icon)} ${escapeHtml(t.name)} · ${escapeHtml(t.shortEffect)}</span>`;
+                })
+                .join('')}</div>`
+            : '<div class="build-status-desc" style="color:var(--text-muted);">暂未装备单夜战术道具，可在肉鸽大市场「战术道具」页备货。</div>'
+        }
+      </div>
+    `;
+
     const cardsHtml =
       build.cards.length > 0
         ? `
@@ -1774,16 +2383,19 @@ export class UIOverlays {
             ${build.cards
               .map(({ id, stacks }) => {
                 const card = ROGUE_CARD_MAP[id];
+                const role = CHAIN_ROLE_INFO[card.chainRole];
+                const activeDesc = getCardLevelDesc(card, stacks);
+                const isGold = stacks >= 3;
                 return `
-                  <article class="build-card-item card-${card.rarity}">
+                  <article class="build-card-item card-${card.rarity} ${isGold ? 'is-gold-card' : ''}">
                     <div class="shop-card-top">
                       <div class="shop-card-name">${escapeHtml(card.icon)} ${escapeHtml(card.name)}</div>
-                      <div style="display:flex;gap:4px;align-items:center;">
-                        <span class="rarity-badge ${card.rarity}">${escapeHtml(RARITY_LABELS[card.rarity])}</span>
-                        ${stacks > 1 ? `<span class="px-tag gold">×${stacks}</span>` : ''}
+                      <div style="display:flex;gap:4px;align-items:center;flex-wrap:wrap;justify-content:flex-end;">
+                        ${renderStarBadgeHtml(stacks)}
+                        <span class="chain-role-badge ${role.cls}">${escapeHtml(role.label)}</span>
                       </div>
                     </div>
-                    <p class="shop-card-desc">${escapeHtml(card.desc)}</p>
+                    <p class="shop-card-desc">${escapeHtml(activeDesc)}</p>
                     ${card.riskNote ? `<div class="risk-box">⚠️ ${escapeHtml(card.riskNote)}</div>` : ''}
                   </article>
                 `;
@@ -1793,9 +2405,24 @@ export class UIOverlays {
         `
         : `
           <div class="diary-box" style="text-align:center;">
-            暂未收入肉鸽流派卡 —— 每夜打烊后可从 3 张流派卡中选择构筑你的最强套路！
+            暂未收入肉鸽流派卡 —— 每夜打烊 3 选 1 或在肉鸽大市场淘卡，重复拿取可升至 ★★★ 金卡质变！
           </div>
         `;
+
+    const ownedPriceBoosts = PRICE_BOOSTS.filter((p) => (build.priceBoosts?.[p.id] ?? 0) > 0);
+    const priceBoostsHtml =
+      ownedPriceBoosts.length > 0
+        ? `
+          <div class="build-upgrade-strip">
+            ${ownedPriceBoosts
+              .map((p) => {
+                const lv = build.priceBoosts[p.id] ?? 0;
+                return `<span class="px-tag gold">${escapeHtml(p.icon)} ${escapeHtml(p.name)} Lv.${lv} (${escapeHtml(formatPriceBoostCompact(p.id, lv))})</span>`;
+              })
+              .join('')}
+          </div>
+        `
+        : `<span style="font-size:12px;color:var(--text-muted);">尚未在肉鸽大市场购买金牌提价</span>`;
 
     const ownedUpgrades = UPGRADES.filter((u) => (build.upgrades[u.id] ?? 0) > 0);
     const upgradesHtml =
@@ -1806,12 +2433,13 @@ export class UIOverlays {
               .map((u) => {
                 const lv = build.upgrades[u.id] ?? 0;
                 const upgDef = UPGRADE_MAP[u.id];
-                return `<span class="px-tag gold">${escapeHtml(upgDef.icon)} ${escapeHtml(upgDef.name)} Lv.${lv}</span>`;
+                const isGodGear = upgDef.category === 'automation';
+                return `<span class="px-tag ${isGodGear ? 'god-gear-tag' : 'gold'}">${escapeHtml(upgDef.icon)} ${escapeHtml(upgDef.name)} Lv.${lv}</span>`;
               })
               .join('')}
           </div>
         `
-        : `<span style="font-size:12px;color:var(--text-muted);">尚未购置摊位设备或拓展菜单</span>`;
+        : `<span style="font-size:12px;color:var(--text-muted);">尚未购置摊位神装、设备或拓展菜单</span>`;
 
     return `
       <div style="display:flex;flex-direction:column;gap:12px;">
@@ -1834,6 +2462,11 @@ export class UIOverlays {
           </div>
         </div>
 
+        <div class="build-status-grid">
+          ${pigeonStatusHtml}
+          ${tacticalStatusHtml}
+        </div>
+
         <div>
           <div class="section-subhead">
             <span>🎴 已收集流派卡 & 诅咒遗物 (${build.totalCards} 张)</span>
@@ -1843,7 +2476,14 @@ export class UIOverlays {
 
         <div>
           <div class="section-subhead">
-            <span>🔧 已安装摊位设备与菜单 (${ownedUpgrades.length} 项)</span>
+            <span>📈 金牌提价与全局乘区 (${ownedPriceBoosts.length} 项)</span>
+          </div>
+          ${priceBoostsHtml}
+        </div>
+
+        <div>
+          <div class="section-subhead">
+            <span>⚡ 已安装自动化神装、设备与菜单 (${ownedUpgrades.length} 项)</span>
           </div>
           ${upgradesHtml}
         </div>
@@ -1888,14 +2528,17 @@ export class UIOverlays {
                 .map(({ id, stacks }) => {
                   const c = ROGUE_CARD_MAP[id];
                   const cls =
-                    c.rarity === 'legendary'
-                      ? 'hot'
-                      : c.rarity === 'rare'
-                        ? 'gold'
-                        : c.rarity === 'cursed'
-                          ? 'violet'
-                          : '';
-                  return `<span class="px-tag ${cls}">${escapeHtml(c.icon)} ${escapeHtml(c.name)}${stacks > 1 ? ` ×${stacks}` : ''}</span>`;
+                    stacks >= 3
+                      ? 'emblem'
+                      : c.rarity === 'legendary'
+                        ? 'hot'
+                        : c.rarity === 'rare'
+                          ? 'gold'
+                          : c.rarity === 'cursed'
+                            ? 'violet'
+                            : '';
+                  const starTxt = stacks >= 3 ? ' ★★★金卡' : stacks === 2 ? ' ★★' : '';
+                  return `<span class="px-tag ${cls}">${escapeHtml(c.icon)} ${escapeHtml(c.name)}${starTxt}</span>`;
                 })
                 .join('')}
             </div>
@@ -1991,7 +2634,8 @@ export class UIOverlays {
                 data-testid="btn-runover-meta"
                 class="px-btn ${runOver.canContinueEndless ? '' : 'primary'}"
               >
-                👑 前往摊主传承大厅消费星徽
+                <span>👑 摊主传承大厅 ·</span>
+                <span class="meta-emblem-pill">★ ${meta.starEmblems}</span>
               </button>
               <button
                 type="button"
@@ -2096,8 +2740,14 @@ export class UIOverlays {
             </div>
 
             <div class="diary-box" aria-label="键盘快捷键速查">
-              <strong style="color:var(--zx-yellow);">⌨ 快捷键速查：</strong><br />
-              Q/W/E 下锅 · A/S/D 起锅 · J/K/L/U 撒料 · B 汉堡 · R 烤肠 · T/Y 冰饮 · 1/2/3 出餐 · F 补粉 · Space 弹走熊孩子/赶鸽/一键起锅 · Tab/I 查看Build · M 静音 · P/Esc 暂停
+              <strong style="color:var(--zx-yellow);">⌨ 极简爽玩快捷键：</strong><br />
+              <strong style="color:var(--zx-cyan);">Q</strong> 智能按需下锅 ·
+              <strong style="color:var(--zx-yellow);">Space</strong> 终极一键爽键（弹熊孩子/收编鸽子/收全锅/飞袋出餐）·
+              <strong style="color:var(--zx-amber);">X</strong> 鸡王黄金时刻大招 ·
+              <strong style="color:var(--zx-green);">Tab / I</strong> 查看Build<br />
+              <span style="color:var(--text-muted);font-size:11px;">
+                旧快捷键全保留：W/E 鸡腿鸡块 · A/S/D 起锅 · J/K/L/U 撒料 · B 汉堡 · R 烤肠 · T/Y 冰饮 · 1/2/3 出餐 · F 补粉 · M 静音 · P/Esc 暂停
+              </span>
             </div>
           </div>
         </section>
@@ -2124,50 +2774,6 @@ export class UIOverlays {
       this.callbacks.onUiClick();
       this.callbacks.onReturnToTitle();
     });
-  }
-
-  private buildUpgradeGridHtml(save: SaveData, category: 'equipment' | 'menu'): string {
-    const items = UPGRADES.filter((u) => u.category === category);
-    const cards = items
-      .map((upg) => {
-        const level = save.upgrades[upg.id] ?? 0;
-        const isMaxed = level >= upg.maxLevel;
-        const cost = this.callbacks.getUpgradeCost(upg.id);
-        const canAfford = cost !== null && save.money >= cost;
-        const desc = upg.descriptions[Math.min(level, upg.descriptions.length - 1)];
-
-        const btnClass = isMaxed
-          ? 'px-btn success sm'
-          : canAfford
-            ? 'px-btn primary sm'
-            : 'px-btn secondary sm';
-        const btnText = isMaxed || cost === null ? '✓ 已满级' : `升级 ¥${cost}`;
-
-        return `
-          <article class="shop-card ${isMaxed ? 'maxed' : ''}">
-            <div style="display:flex;flex-direction:column;gap:6px;">
-              <div class="shop-card-top">
-                <div class="shop-card-name">${escapeHtml(upg.icon)} ${escapeHtml(upg.name)}</div>
-                <span class="shop-card-lv">Lv.${level} / ${upg.maxLevel}</span>
-              </div>
-              <p class="shop-card-desc">${escapeHtml(desc)}</p>
-              <p class="shop-card-meta">视觉变化：${escapeHtml(upg.visualChange)}</p>
-            </div>
-            <button
-              type="button"
-              id="btn-buy-${upg.id}"
-              data-testid="btn-buy-${upg.id}"
-              class="${btnClass}"
-              ${isMaxed || !canAfford ? 'disabled' : ''}
-            >
-              ${escapeHtml(btnText)}
-            </button>
-          </article>
-        `;
-      })
-      .join('');
-
-    return `<div class="shop-grid">${cards}</div>`;
   }
 
   private renderSettingsModal(save: SaveData): void {

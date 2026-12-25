@@ -15,12 +15,14 @@ import type {
   MetaData,
   MetaTalentId,
   NightContractId,
+  PriceBoostId,
   RandomEventId,
   RogueCardId,
   RunOverSummary,
   SaveData,
   ShiftSummary,
   StarterId,
+  TacticalItemId,
   UpgradeId,
 } from './types/game';
 import { type MetaTab, UIOverlays } from './ui/overlays';
@@ -79,6 +81,23 @@ interface GameDebugBridge {
   getBuildSummary: () => BuildSummary;
   getMetaData: () => MetaData;
   getRunOverSummary: () => RunOverSummary | null;
+
+  // v3 Rogue Grand Market, Simplified Controls, Pigeon Squad & Golden Time Ultimate Hooks
+  giveCard: (cardId: RogueCardId, level?: number) => void;
+  setUltFull: () => void;
+  activateUltimate: () => boolean;
+  buyShopCard: (index: number) => {
+    ok: boolean;
+    cardId?: RogueCardId;
+    newLevel?: number;
+    reason?: string;
+  };
+  buyTactical: (id: TacticalItemId) => { ok: boolean; reason?: string };
+  buyPriceBoost: (id: PriceBoostId) => { ok: boolean; newLevel?: number; reason?: string };
+  rerollShop: () => { ok: boolean; reason?: string };
+  smartSpace: () => boolean;
+  smartPrep: () => boolean;
+  recruitPigeon: () => void;
 }
 
 declare global {
@@ -272,6 +291,31 @@ function bootstrap(): void {
       engine.skipDraft();
       syncNow(true);
     },
+    onBuyShopCard: (index: number) => {
+      sound.unlock();
+      const result = engine.buyShopCard(index);
+      syncNow();
+      return result;
+    },
+    onRerollShopMarket: () => {
+      sound.unlock();
+      const result = engine.rerollShopMarket();
+      syncNow();
+      return result;
+    },
+    onBuyTacticalItem: (id: TacticalItemId) => {
+      sound.unlock();
+      const result = engine.buyTacticalItem(id);
+      syncNow();
+      return result;
+    },
+    onBuyPriceBoost: (id: PriceBoostId) => {
+      sound.unlock();
+      const result = engine.buyPriceBoost(id);
+      syncNow();
+      return result;
+    },
+    getPriceBoostCost: (id: PriceBoostId) => engine.getPriceBoostCost(id),
     onBuyUpgrade: (id: UpgradeId) => {
       sound.unlock();
       const result = engine.buyUpgrade(id);
@@ -441,6 +485,21 @@ function bootstrap(): void {
         sound.playCue({ type: 'ui_click' });
         openBuildModal();
         return true;
+      case 'smart_prep': {
+        const handled = engine.smartPrepFried();
+        flushEffectsAndAudio();
+        return handled;
+      }
+      case 'smart_space': {
+        const handled = engine.smartSpaceAction();
+        flushEffectsAndAudio();
+        return handled;
+      }
+      case 'activate_ult': {
+        const handled = engine.activateUltimate();
+        flushEffectsAndAudio();
+        return handled;
+      }
       default: {
         const handled = engine.handleAction(action);
         flushEffectsAndAudio();
@@ -500,43 +559,6 @@ function bootstrap(): void {
       dispatchHitboxAction(hit.action);
     }
   });
-
-  const handleSmartSpaceAction = (snapshot: HudSnapshot): void => {
-    // Priority 1: Flick Boss 3 Rascal Kid mischief
-    if (
-      snapshot.rascal.active &&
-      (snapshot.rascal.phase === 'incoming' || snapshot.rascal.phase === 'mischief')
-    ) {
-      dispatchHitboxAction({ type: 'flick_rascal' });
-      return;
-    }
-
-    // Priority 2: Shoo chubby pigeon thief
-    if (
-      snapshot.pigeon.active &&
-      (snapshot.pigeon.phase === 'swooping' || snapshot.pigeon.phase === 'stealing')
-    ) {
-      dispatchHitboxAction({ type: 'shoo_pigeon' });
-      return;
-    }
-
-    // Priority 3: Smart pull ready fryer (perfect -> good -> overcooked -> burnt)
-    const priority: Array<'perfect' | 'good' | 'overcooked' | 'burnt'> = [
-      'perfect',
-      'good',
-      'overcooked',
-      'burnt',
-    ];
-    for (const targetQuality of priority) {
-      const slot = snapshot.fryers.find(
-        (f) => f.unlocked && f.food !== null && f.quality === targetQuality,
-      );
-      if (slot) {
-        dispatchHitboxAction({ type: 'pull_fryer', index: slot.id });
-        return;
-      }
-    }
-  };
 
   window.addEventListener('keydown', (e: KeyboardEvent) => {
     if (e.ctrlKey || e.metaKey || e.altKey) return;
@@ -624,7 +646,7 @@ function bootstrap(): void {
 
     switch (code) {
       case 'KeyQ':
-        dispatchHitboxAction({ type: 'prep_fried', food: 'cutlet' });
+        dispatchHitboxAction({ type: 'smart_prep' });
         break;
       case 'KeyW':
         dispatchHitboxAction({ type: 'prep_fried', food: 'drumstick' });
@@ -668,6 +690,9 @@ function bootstrap(): void {
       case 'KeyY':
         dispatchHitboxAction({ type: 'pour_drink', kind: 'lemon_tea' });
         break;
+      case 'KeyX':
+        dispatchHitboxAction({ type: 'activate_ult' });
+        break;
       case 'Digit1':
         dispatchHitboxAction({ type: 'serve_customer', slotIndex: 0 });
         break;
@@ -679,7 +704,7 @@ function bootstrap(): void {
         break;
       case 'Space':
         e.preventDefault();
-        handleSmartSpaceAction(snapshot);
+        dispatchHitboxAction({ type: 'smart_space' });
         break;
     }
   });
@@ -884,6 +909,55 @@ function bootstrap(): void {
     getBuildSummary: () => engine.getBuildSummary(),
     getMetaData: () => engine.getMetaData(),
     getRunOverSummary: () => engine.getRunOverSummary(),
+
+    // v3 Rogue Grand Market, Simplified Controls, Pigeon Squad & Golden Time Ultimate Hooks
+    giveCard: (cardId: RogueCardId, level?: number) => {
+      engine.giveDebugCard(cardId, level);
+      syncNow(true);
+    },
+    setUltFull: () => {
+      engine.setDebugUltFull();
+      syncNow(true);
+    },
+    activateUltimate: () => {
+      const ok = engine.activateUltimate();
+      syncNow(true);
+      return ok;
+    },
+    buyShopCard: (index: number) => {
+      const res = engine.buyShopCard(index);
+      syncNow(true);
+      return res;
+    },
+    buyTactical: (id: TacticalItemId) => {
+      const res = engine.buyTacticalItem(id);
+      syncNow(true);
+      return res;
+    },
+    buyPriceBoost: (id: PriceBoostId) => {
+      const res = engine.buyPriceBoost(id);
+      syncNow(true);
+      return res;
+    },
+    rerollShop: () => {
+      const res = engine.rerollShopMarket();
+      syncNow(true);
+      return res;
+    },
+    smartSpace: () => {
+      const ok = engine.smartSpaceAction();
+      syncNow(true);
+      return ok;
+    },
+    smartPrep: () => {
+      const ok = engine.smartPrepFried();
+      syncNow(true);
+      return ok;
+    },
+    recruitPigeon: () => {
+      engine.forceRecruitPigeon();
+      syncNow(true);
+    },
   };
 
   // Main animation loop
@@ -910,6 +984,7 @@ function bootstrap(): void {
       fever: isPlaying && snapshot.feverTimer > 0,
       rush: isPlaying && isRush,
       boss: isBossActive,
+      ultActive: isPlaying && snapshot.ultActiveTimer > 0,
       rainIntensity: snapshot.rainIntensity,
       activeFryers: isPlaying ? engine.getActiveFryingCount() : 0,
     });

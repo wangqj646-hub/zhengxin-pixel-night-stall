@@ -1091,7 +1091,183 @@ body {
   line-height: 1.5;
 }
 
-/* Tabs & Shop */
+/* High-Contrast Emblem Pill on Yellow Buttons */
+.meta-emblem-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 2px 8px;
+  background: #5c0912;
+  color: var(--zx-yellow);
+  border: 1.5px solid #2b0407;
+  box-shadow: inset 0 1px 0 rgba(255, 110, 120, 0.32);
+  font-size: 11px;
+  font-weight: 900;
+  line-height: 1.2;
+  letter-spacing: 0.3px;
+}
+
+.px-btn.primary .meta-emblem-pill {
+  background: #2b0610;
+  border-color: var(--zx-yellow);
+}
+
+/* Chain-Role & Star Evolution Badges (Draft + Market + Build) */
+.chain-role-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 2px 7px;
+  font-size: 11px;
+  font-weight: 900;
+  border: 1px solid currentColor;
+  white-space: nowrap;
+}
+
+.chain-role-badge.role-core {
+  background: #13354f;
+  color: #5ce6ff;
+  border-color: #38e2f2;
+}
+
+.chain-role-badge.role-trigger {
+  background: #143b2a;
+  color: #7bffae;
+  border-color: #4be37d;
+}
+
+.chain-role-badge.role-multiplier {
+  background: #4a2608;
+  color: #ffd952;
+  border-color: #ffaa2b;
+}
+
+.chain-role-badge.role-cursed {
+  background: #3d1252;
+  color: #f3b5ff;
+  border-color: #c25bff;
+}
+
+.star-prog-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  padding: 3px 8px;
+  font-size: 11px;
+  font-weight: 900;
+  letter-spacing: 0.3px;
+  border: 1.5px solid var(--border-pixel);
+  align-self: flex-start;
+  max-width: 100%;
+}
+
+.star-prog-badge.new-card {
+  background: rgba(12, 22, 48, 0.85);
+  border-color: #4fb8ff;
+  color: #9ddcff;
+}
+
+.star-prog-badge.star-up {
+  background: linear-gradient(90deg, #5c3900 0%, #9c6500 50%, #5c3900 100%);
+  border-color: var(--zx-yellow);
+  color: #fff6b0;
+  box-shadow: 0 0 10px rgba(255, 228, 30, 0.38);
+}
+
+.star-prog-badge.gold-evo {
+  background: linear-gradient(90deg, #b8151d 0%, #e08e00 50%, #b8151d 100%);
+  border-color: #fff394;
+  color: #fffde0;
+  text-shadow: 1px 1px 0 #591100;
+  box-shadow: 0 0 14px rgba(255, 228, 30, 0.58);
+  animation: goldPulse 1.5s ease-in-out infinite;
+}
+
+.star-prog-badge.gold-max {
+  background: linear-gradient(90deg, #4b3100, #8a5e00);
+  border-color: var(--zx-yellow);
+  color: var(--zx-yellow);
+}
+
+.star-prog-badge.sold {
+  background: #143627;
+  border-color: var(--zx-green);
+  color: #a6ffc5;
+}
+
+@keyframes goldPulse {
+  0%,
+  100% {
+    box-shadow: 0 0 10px rgba(255, 228, 30, 0.42);
+    filter: brightness(1);
+  }
+  50% {
+    box-shadow: 0 0 18px rgba(255, 228, 30, 0.8);
+    filter: brightness(1.12);
+  }
+}
+
+.star-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  font-size: 11px;
+  font-weight: 900;
+  white-space: nowrap;
+  border: 1.5px solid currentColor;
+}
+
+.star-badge.star-1 {
+  background: #13254a;
+  color: #98d8ff;
+  border-color: #4fb8ff;
+}
+
+.star-badge.star-2 {
+  background: #473207;
+  color: #ffe41e;
+  border-color: #ffaa2b;
+}
+
+.star-badge.star-3 {
+  background: linear-gradient(90deg, #9c1118 0%, #d48600 50%, #9c1118 100%);
+  color: #fffce0;
+  border-color: #ffe41e;
+  box-shadow: 0 0 10px rgba(255, 228, 30, 0.45);
+}
+
+.draft-card.is-star-up,
+.market-card.is-star-up {
+  border-color: var(--zx-yellow);
+  box-shadow:
+    inset 0 0 0 1px rgba(255, 228, 30, 0.55),
+    0 0 16px rgba(255, 212, 40, 0.34),
+    0 5px 0 #070a18;
+}
+
+.draft-card.is-gold-evo,
+.market-card.is-gold-evo,
+.build-card-item.is-gold-card {
+  border-color: #fff066;
+  box-shadow:
+    0 0 0 2px #ff8c00,
+    0 0 22px rgba(255, 228, 30, 0.5),
+    0 5px 0 #070a18;
+}
+
+.px-btn.gold-evo-btn {
+  background: linear-gradient(180deg, #ffe94d 0%, #ff9d1c 100%);
+  color: #360708;
+  border-color: #fff6b0;
+  box-shadow:
+    inset -2px -3px 0 #b85d00,
+    inset 2px 2px 0 #fffbd0,
+    0 0 12px rgba(255, 210, 40, 0.48),
+    0 3px 0 #5a070b;
+}
+
+/* Tabs & Rogue Grand Market Shop */
 .px-tabs {
   display: flex;
   gap: 6px;
@@ -1102,7 +1278,7 @@ body {
 .px-tab {
   flex: 1;
   min-height: 36px;
-  padding: 4px 6px;
+  padding: 5px 7px;
   border: 2px solid var(--border-pixel);
   background: var(--bg-panel-deep);
   color: var(--text-muted);
@@ -1110,12 +1286,86 @@ body {
   font-weight: 800;
   font-size: 12px;
   cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  text-align: center;
+  line-height: 1.2;
+  transition: border-color 90ms ease, color 90ms ease, background 90ms ease;
+}
+
+.px-tab:hover:not(.active) {
+  border-color: var(--zx-cyan);
+  color: var(--text-main);
 }
 
 .px-tab.active {
   background: var(--zx-red);
   border-color: var(--zx-yellow);
   color: var(--zx-yellow);
+  box-shadow: 0 0 10px rgba(220, 22, 30, 0.35);
+}
+
+.market-shelf-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  background: var(--bg-panel-deep);
+  border: 2px solid var(--border-pixel);
+  padding: 8px 10px;
+}
+
+.market-shelf-title {
+  font-size: 13px;
+  font-weight: 900;
+  color: var(--zx-yellow);
+}
+
+.market-shelf-sub {
+  font-size: 11px;
+  color: var(--text-muted);
+  margin-top: 2px;
+}
+
+.market-card-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.market-card {
+  background: linear-gradient(180deg, #1b2750 0%, #111834 100%);
+  border: 3px solid var(--border-pixel);
+  padding: 10px 11px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+  position: relative;
+}
+
+.market-card.is-sold {
+  opacity: 0.68;
+  filter: saturate(0.65);
+}
+
+.market-card-badges {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.market-card-top-left {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
 }
 
 .shop-grid {
@@ -1138,6 +1388,109 @@ body {
 .shop-card.maxed {
   border-color: var(--zx-green);
   background: #132829;
+}
+
+.shop-card.god-gear {
+  border: 2.5px solid var(--zx-cyan);
+  background: linear-gradient(180deg, #122d48 0%, #1c1d42 62%, #241935 100%);
+  box-shadow:
+    inset 0 0 0 1px rgba(255, 228, 30, 0.35),
+    0 0 14px rgba(56, 226, 242, 0.25);
+}
+
+.shop-card.god-gear.maxed {
+  border-color: var(--zx-yellow);
+  box-shadow:
+    inset 0 0 0 1px rgba(75, 227, 125, 0.4),
+    0 0 16px rgba(255, 228, 30, 0.3);
+}
+
+.god-gear-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  font-size: 10px;
+  font-weight: 900;
+  background: linear-gradient(90deg, #0d445c 0%, #4d3808 100%);
+  border: 1.5px solid var(--zx-cyan);
+  color: #d6fbff;
+  align-self: flex-start;
+  box-shadow: 0 0 8px rgba(56, 226, 242, 0.3);
+}
+
+.px-tag.god-gear-tag {
+  border-color: var(--zx-cyan);
+  background: linear-gradient(90deg, #103b52, #382a0a);
+  color: #ffe969;
+  box-shadow: 0 0 8px rgba(56, 226, 242, 0.24);
+}
+
+.price-boost-card {
+  border-color: #d68b22;
+  background: linear-gradient(180deg, #272245 0%, #161d3a 100%);
+}
+
+.price-cumulative-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 8px;
+  font-size: 11px;
+  font-weight: 900;
+  background: rgba(12, 22, 48, 0.85);
+  border: 1.5px solid var(--zx-amber);
+  color: var(--zx-yellow);
+  align-self: flex-start;
+}
+
+.tactical-card {
+  border-color: #3a6ea8;
+  background: linear-gradient(180deg, #162b4d 0%, #121b38 100%);
+}
+
+.tactical-card.prepared {
+  border-color: var(--zx-green);
+  background: linear-gradient(180deg, #13352b 0%, #11222d 100%);
+}
+
+/* Build Inspector v3 Status Widgets (Pigeon Squad + Active Tacticals) */
+.build-status-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.build-status-card {
+  background: var(--bg-panel-deep);
+  border: 2px solid var(--border-pixel);
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+}
+
+.build-status-card.king-evolved {
+  border-color: var(--zx-yellow);
+  background: linear-gradient(180deg, #36250b 0%, #171936 100%);
+  box-shadow: 0 0 12px rgba(255, 228, 30, 0.22);
+}
+
+.build-status-title {
+  font-size: 12px;
+  font-weight: 900;
+  color: var(--zx-yellow);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.build-status-desc {
+  font-size: 11px;
+  color: var(--zx-cream);
+  line-height: 1.4;
 }
 
 .shop-card-top {
@@ -1184,6 +1537,7 @@ body {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
   gap: 8px;
 }
 
@@ -1249,6 +1603,8 @@ body {
     grid-template-columns: 1fr;
     gap: 9px;
   }
+  .market-card-grid,
+  .build-status-grid,
   .starter-grid,
   .talent-grid,
   .build-card-grid {
@@ -1257,6 +1613,17 @@ body {
   .meta-stats-bar,
   .build-meta-strip {
     grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .px-tabs.shop-tabs {
+    flex-wrap: wrap;
+    gap: 5px;
+  }
+  .px-tabs.shop-tabs .px-tab {
+    flex: 1 1 calc(33.33% - 5px);
+    min-width: 0;
+    min-height: 36px;
+    font-size: 11px;
+    padding: 5px 4px;
   }
 }
 
@@ -1308,6 +1675,22 @@ body {
   }
   .px-panel-footer {
     padding: 6px 10px;
+  }
+  .px-tabs {
+    gap: 4px;
+    padding-bottom: 5px;
+  }
+  .px-tab {
+    min-height: 34px;
+    padding: 4px 5px;
+    font-size: 11px;
+  }
+  .market-shelf-header {
+    padding: 5px 8px;
+  }
+  .market-card {
+    padding: 7px 8px;
+    gap: 5px;
   }
   .title-hero {
     gap: 3px;
