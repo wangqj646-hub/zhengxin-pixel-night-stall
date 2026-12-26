@@ -462,12 +462,69 @@ function extractUrlLabel(url: string): string {
   }
 }
 
+function isIosWebKit(): boolean {
+  if (typeof navigator === 'undefined') return false;
+  const ua = navigator.userAgent || '';
+  if (/iPad|iPhone|iPod/i.test(ua)) return true;
+  const platform = navigator.platform || '';
+  const maxTouchPoints = typeof navigator.maxTouchPoints === 'number' ? navigator.maxTouchPoints : 0;
+  return platform === 'MacIntel' && maxTouchPoints > 1;
+}
+
+let cachedSilentWavDataUri: string | null = null;
+
+function getSilentWavDataUri(): string {
+  if (cachedSilentWavDataUri) return cachedSilentWavDataUri;
+  // 0.1s of 22050 Hz 16-bit mono PCM digital silence (44-byte WAV header + 4410 zero bytes)
+  const sampleRate = 22050;
+  const numSamples = 2205;
+  const numChannels = 1;
+  const bitsPerSample = 16;
+  const blockAlign = numChannels * (bitsPerSample / 8);
+  const byteRate = sampleRate * blockAlign;
+  const dataSize = numSamples * blockAlign;
+  const buffer = new Uint8Array(44 + dataSize);
+  const view = new DataView(buffer.buffer);
+
+  // "RIFF"
+  view.setUint32(0, 0x52494646, false);
+  view.setUint32(4, 36 + dataSize, true);
+  // "WAVE"
+  view.setUint32(8, 0x57415645, false);
+  // "fmt "
+  view.setUint32(12, 0x666d7420, false);
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true); // PCM
+  view.setUint16(22, numChannels, true);
+  view.setUint32(24, sampleRate, true);
+  view.setUint32(28, byteRate, true);
+  view.setUint16(32, blockAlign, true);
+  view.setUint16(34, bitsPerSample, true);
+  // "data"
+  view.setUint32(36, 0x64617461, false);
+  view.setUint32(40, dataSize, true);
+
+  let binary = '';
+  const chunkSize = 0x1000;
+  for (let i = 0; i < buffer.length; i += chunkSize) {
+    const slice = buffer.subarray(i, Math.min(buffer.length, i + chunkSize));
+    binary += String.fromCharCode(...slice);
+  }
+  const base64 = typeof btoa === 'function' ? btoa(binary) : '';
+  cachedSilentWavDataUri = base64 ? `data:audio/wav;base64,${base64}` : '';
+  return cachedSilentWavDataUri;
+}
+
 /**
  * Pure Web Audio API 16-bit retro chiptune BGM, continuous stall ambience, and tactile foley synth.
  * Zero external audio dependencies; safely resilient in headless/no-audio browsers.
  */
 export class SoundEngine {
   private ctx: AudioContext | null = null;
+  private ctxStateChangeHandler: (() => void) | null = null;
+  private contextKicked = false;
+  private contextWasRunning = false;
+  private pageHidden = false;
   private masterGain: GainNode | null = null;
   private bgmBus: GainNode | null = null;
   private bgmLeadFilter: BiquadFilterNode | null = null;
@@ -526,6 +583,9 @@ export class SoundEngine {
   private coinVacuumBurstDepth = 0;
   private lastCoinVacuumEventTime = 0;
 
+  // iOS WebKit fallback silent <audio> element to switch AVAudioSession to Playback when navigator.audioSession is absent
+  private iosSilentAudio: HTMLAudioElement | null = null;
+
   // Custom BGM (<audio>) state
   private customAudio: HTMLAudioElement | null = null;
   private customAudioErrorHandler: (() => void) | null = null;
@@ -539,11 +599,18 @@ export class SoundEngine {
   }
 
   /**
-   * Lazily creates and resumes AudioContext on the first user gesture.
+   * Lazily creates and resumes AudioContext on user gestures (including touchend/click/pointerup on mobile).
+   * Handles iOS Safari's 'playback' AudioSession (to bypass the physical silent switch), WebKit's
+   * 'interrupted' context state, and synchronous 1-sample silent-buffer wake-up.
    * Completely safe in headless browsers or environments without Web Audio.
    */
   public unlock(): void {
     if (this.disposed) return;
+
+    // Declare 'playback' audio session BEFORE creating or resuming AudioContext (iOS 16.4+/17+ Safari)
+    if (!this.muted) {
+      this.ensurePlaybackAudioSession();
+    }
 
     if (!this.ctx) {
       this.initAudioGraph();
@@ -551,12 +618,14 @@ export class SoundEngine {
 
     if (this.ctx) {
       try {
-        if (this.ctx.state === 'suspended') {
+        const state = this.ctx.state as string;
+        if (state !== 'running' && state !== 'closed') {
+          this.kickAudioContext(this.ctx);
           const resumePromise = this.ctx.resume();
           if (resumePromise && typeof resumePromise.then === 'function') {
             resumePromise
               .then(() => {
-                if (!this.disposed) {
+                if (!this.disposed && this.ctx && this.ctx.state === 'running') {
                   this.onContextRunning();
                 }
               })
@@ -564,15 +633,66 @@ export class SoundEngine {
                 // Ignore autoplay rejections in headless or locked contexts.
               });
           }
-        } else if (this.ctx.state === 'running') {
-          this.onContextRunning();
+        } else if (state === 'running') {
+          if (!this.contextKicked) {
+            this.kickAudioContext(this.ctx);
+          }
+          if (!this.contextWasRunning) {
+            this.onContextRunning();
+          } else {
+            this.syncSchedulers();
+          }
         }
       } catch {
         // Ignore resume errors gracefully.
       }
     }
 
-    // Retry custom BGM playback if it was waiting on user gesture.
+    // Unlock iOS WKWebView playback channel (for browsers without navigator.audioSession) and retry custom BGM.
+    this.syncIosSilentChannel(true);
+    this.syncCustomBgmPlayback();
+  }
+
+  /**
+   * Handles mobile browser tab-switch / lock-screen visibility transitions cleanly.
+   */
+  public handleVisibilityChange(hidden: boolean): void {
+    if (this.disposed) return;
+    this.pageHidden = Boolean(hidden);
+
+    if (this.pageHidden) {
+      this.pauseIosSilentChannel();
+      return;
+    }
+
+    if (!this.muted) {
+      this.ensurePlaybackAudioSession();
+      if (this.ctx) {
+        const state = this.ctx.state as string;
+        if (state !== 'running' && state !== 'closed') {
+          try {
+            const resumePromise = this.ctx.resume();
+            if (resumePromise && typeof resumePromise.then === 'function') {
+              resumePromise
+                .then(() => {
+                  if (!this.disposed && this.ctx && this.ctx.state === 'running') {
+                    this.onContextRunning();
+                  }
+                })
+                .catch(() => {
+                  // Mobile Safari may require the next tap to resume; capture listeners will handle it.
+                });
+            }
+          } catch {
+            // Safe ignore.
+          }
+        } else if (state === 'running') {
+          this.onContextRunning();
+        }
+      }
+    }
+
+    this.syncIosSilentChannel(false);
     this.syncCustomBgmPlayback();
   }
 
@@ -599,12 +719,16 @@ export class SoundEngine {
       }
     }
 
-    if (!this.muted && !this.ctx && this.bgmState.playing) {
-      this.unlock();
+    if (!this.muted && this.bgmState.playing) {
+      this.ensurePlaybackAudioSession();
+      if (!this.ctx || (this.ctx.state as string) !== 'running') {
+        this.unlock();
+      }
     }
 
     this.applyAmbientAndMixTargets(true);
     this.syncSchedulers();
+    this.syncIosSilentChannel(false);
     this.syncCustomBgmPlayback();
   }
 
@@ -673,6 +797,7 @@ export class SoundEngine {
 
     this.syncSchedulers();
     if (nextPlaying !== wasPlaying) {
+      this.syncIosSilentChannel(false);
       this.syncCustomBgmPlayback();
     }
   }
@@ -758,10 +883,19 @@ export class SoundEngine {
     if (!this.ctx || !this.sfxBus) return;
 
     try {
-      if (this.ctx.state === 'suspended') {
+      const state = this.ctx.state as string;
+      if (state !== 'running' && state !== 'closed') {
+        this.ensurePlaybackAudioSession();
+        this.kickAudioContext(this.ctx);
         const resumePromise = this.ctx.resume();
-        if (resumePromise && typeof resumePromise.catch === 'function') {
-          resumePromise.catch(() => {});
+        if (resumePromise && typeof resumePromise.then === 'function') {
+          resumePromise
+            .then(() => {
+              if (!this.disposed && this.ctx && this.ctx.state === 'running') {
+                this.onContextRunning();
+              }
+            })
+            .catch(() => {});
         }
       }
 
@@ -945,6 +1079,7 @@ export class SoundEngine {
     this.stopCrackleTimer();
     this.customLoadToken += 1;
     this.teardownCustomAudio();
+    this.teardownIosSilentAudio();
     this.hasActiveCustomBgm = false;
     this.customBgmLabel = '';
 
@@ -976,7 +1111,16 @@ export class SoundEngine {
 
     if (this.ctx) {
       const closingCtx = this.ctx;
+      const stateHandler = this.ctxStateChangeHandler;
       this.ctx = null;
+      this.ctxStateChangeHandler = null;
+      if (stateHandler && typeof closingCtx.removeEventListener === 'function') {
+        try {
+          closingCtx.removeEventListener('statechange', stateHandler);
+        } catch {
+          // Ignore listener cleanup errors.
+        }
+      }
       try {
         const closePromise = closingCtx.close();
         if (closePromise && typeof closePromise.catch === 'function') {
@@ -987,6 +1131,8 @@ export class SoundEngine {
       }
     }
 
+    this.contextKicked = false;
+    this.contextWasRunning = false;
     this.masterGain = null;
     this.bgmBus = null;
     this.bgmLeadFilter = null;
@@ -1005,6 +1151,122 @@ export class SoundEngine {
   }
 
   // ---------------------------------------------------------------------------
+  // Mobile / iOS Audio Session & Hardware Unlock Helpers
+  // ---------------------------------------------------------------------------
+
+  private ensurePlaybackAudioSession(): boolean {
+    if (typeof navigator === 'undefined') return false;
+    const nav = navigator as Navigator & { audioSession?: { type?: string } };
+    const session = nav.audioSession;
+    if (!session) return false;
+    try {
+      if (session.type !== 'playback') {
+        session.type = 'playback';
+      }
+      return session.type === 'playback';
+    } catch {
+      return false;
+    }
+  }
+
+  private kickAudioContext(ctx: AudioContext): void {
+    try {
+      const buf = ctx.createBuffer(1, 1, Math.max(8000, Math.min(48000, ctx.sampleRate || 22050)));
+      const src = ctx.createBufferSource();
+      src.buffer = buf;
+      src.connect(ctx.destination);
+      src.start(0);
+      this.contextKicked = true;
+    } catch {
+      // Safe fallback in constrained environments.
+    }
+  }
+
+  private syncIosSilentChannel(fromUserGesture: boolean): void {
+    if (this.disposed) return;
+
+    const hasNativeSession = !this.muted && this.ensurePlaybackAudioSession();
+    if (hasNativeSession || !isIosWebKit() || typeof Audio === 'undefined') {
+      this.pauseIosSilentChannel();
+      return;
+    }
+
+    const shouldPlay = !this.muted && !this.pageHidden && (this.bgmState.playing || fromUserGesture);
+    if (!shouldPlay) {
+      this.pauseIosSilentChannel();
+      return;
+    }
+
+    if (!this.iosSilentAudio) {
+      const silentUri = getSilentWavDataUri();
+      if (!silentUri) return;
+      try {
+        const audio = new Audio();
+        audio.loop = true;
+        audio.preload = 'auto';
+        audio.muted = false;
+        audio.volume = 1;
+        (audio as HTMLAudioElement & { playsInline?: boolean }).playsInline = true;
+        audio.setAttribute?.('playsinline', '');
+        audio.setAttribute?.('webkit-playsinline', '');
+        audio.src = silentUri;
+        this.iosSilentAudio = audio;
+      } catch {
+        this.iosSilentAudio = null;
+        return;
+      }
+    }
+
+    try {
+      if (this.iosSilentAudio.paused) {
+        const audio = this.iosSilentAudio;
+        const playPromise = audio.play();
+        if (playPromise && typeof playPromise.then === 'function') {
+          playPromise
+            .then(() => {
+              if (this.disposed || this.muted || this.pageHidden || !this.bgmState.playing) {
+                try {
+                  audio.pause();
+                } catch {
+                  // Safe ignore.
+                }
+              }
+            })
+            .catch(() => {
+              // Autoplay blocked until next gesture; capture listeners will retry cleanly.
+            });
+        }
+      }
+    } catch {
+      // Safe ignore.
+    }
+  }
+
+  private pauseIosSilentChannel(): void {
+    if (!this.iosSilentAudio) return;
+    try {
+      if (!this.iosSilentAudio.paused) {
+        this.iosSilentAudio.pause();
+      }
+    } catch {
+      // Safe ignore.
+    }
+  }
+
+  private teardownIosSilentAudio(): void {
+    if (!this.iosSilentAudio) return;
+    const audio = this.iosSilentAudio;
+    this.iosSilentAudio = null;
+    try {
+      audio.pause();
+      audio.removeAttribute?.('src');
+      audio.load?.();
+    } catch {
+      // Ignore teardown issues in headless environments.
+    }
+  }
+
+  // ---------------------------------------------------------------------------
   // Audio Graph & Ambient Initialization
   // ---------------------------------------------------------------------------
 
@@ -1019,6 +1281,36 @@ export class SoundEngine {
     try {
       const ctx = new AudioCtxCtor();
       this.ctx = ctx;
+      this.contextKicked = false;
+      this.contextWasRunning = ctx.state === 'running';
+
+      const handleStateChange = (): void => {
+        if (this.disposed || this.ctx !== ctx) return;
+        if (ctx.state === 'running') {
+          if (this.bgmBus) {
+            this.onContextRunning();
+          }
+        } else {
+          this.contextWasRunning = false;
+        }
+      };
+      this.ctxStateChangeHandler = handleStateChange;
+      if (typeof ctx.addEventListener === 'function') {
+        ctx.addEventListener('statechange', handleStateChange);
+      }
+
+      // Trigger synchronous WebKit unlock + resume immediately inside the gesture stack before buffer allocation
+      this.kickAudioContext(ctx);
+      if ((ctx.state as string) !== 'running' && ctx.state !== 'closed') {
+        try {
+          const resumePromise = ctx.resume();
+          if (resumePromise && typeof resumePromise.catch === 'function') {
+            resumePromise.catch(() => {});
+          }
+        } catch {
+          // Ignore resume errors during initial construction.
+        }
+      }
 
       // Soft dynamics compressor keeps dense combos + BGM + sizzle punchy without clipping
       const compressor = ctx.createDynamicsCompressor();
@@ -1072,8 +1364,13 @@ export class SoundEngine {
       // Build continuous sizzling oil & rain drizzle layers
       this.initAmbientLayers(ctx);
       this.applyAmbientAndMixTargets(true);
+
+      if (ctx.state === 'running') {
+        this.onContextRunning();
+      }
     } catch {
       this.ctx = null;
+      this.ctxStateChangeHandler = null;
     }
   }
 
@@ -1263,8 +1560,12 @@ export class SoundEngine {
   }
 
   private onContextRunning(): void {
+    this.contextWasRunning = true;
     this.applyAmbientAndMixTargets(true);
     this.syncSchedulers();
+    if (this.bgmTimerId !== null) {
+      this.tickBgmScheduler();
+    }
   }
 
   private applyAmbientAndMixTargets(force: boolean): void {
@@ -2043,6 +2344,9 @@ export class SoundEngine {
       audio.preload = 'auto';
       audio.muted = this.muted;
       audio.volume = this.muted ? 0 : CUSTOM_BGM_VOLUME;
+      (audio as HTMLAudioElement & { playsInline?: boolean }).playsInline = true;
+      audio.setAttribute?.('playsinline', '');
+      audio.setAttribute?.('webkit-playsinline', '');
 
       let timeoutId: ReturnType<typeof setTimeout> | null = null;
 

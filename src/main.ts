@@ -482,11 +482,24 @@ function bootstrap(): void {
   window.addEventListener('resize', resizeCanvas);
   window.addEventListener('orientationchange', resizeCanvas);
 
-  // Unlock Web Audio on any first gesture (including overlay clicks)
-  const unlockOnce = (): void => {
+  // Unlock Web Audio & iOS playback session across all reliable mobile/desktop gesture events
+  // (iOS Safari & mobile Chrome require touchend / pointerup / click / keydown; pointerdown alone is often ignored)
+  const unlockOnGesture = (): void => {
     sound.unlock();
   };
-  window.addEventListener('pointerdown', unlockOnce, { capture: true, passive: true });
+  const unlockEvents = ['touchstart', 'touchend', 'pointerdown', 'pointerup', 'click', 'keydown'] as const;
+  for (const evt of unlockEvents) {
+    window.addEventListener(evt, unlockOnGesture, { capture: true, passive: true });
+  }
+
+  const handleVisibilityChange = (): void => {
+    sound.handleVisibilityChange(document.hidden);
+  };
+  const handlePageShow = (): void => {
+    sound.handleVisibilityChange(false);
+  };
+  document.addEventListener('visibilitychange', handleVisibilityChange);
+  window.addEventListener('pageshow', handlePageShow);
 
   // Always map CSS pointer coordinates cleanly back into logical pixel coordinates (lw x lh)
   const toLogicalCoords = (clientX: number, clientY: number): { x: number; y: number } | null => {
@@ -1108,6 +1121,11 @@ function bootstrap(): void {
 
   window.addEventListener('beforeunload', () => {
     window.cancelAnimationFrame(rafId);
+    for (const evt of unlockEvents) {
+      window.removeEventListener(evt, unlockOnGesture, true);
+    }
+    document.removeEventListener('visibilitychange', handleVisibilityChange);
+    window.removeEventListener('pageshow', handlePageShow);
     overlays.dispose();
     sound.dispose();
   });
