@@ -40,6 +40,14 @@ export type LayoutOrientation = 'landscape' | 'portrait';
 
 export type FryerQuality = 'raw' | 'good' | 'perfect' | 'overcooked' | 'burnt';
 
+export interface FryWindow {
+  goodStart: number;
+  perfectStart: number;
+  perfectEnd: number;
+  goodEnd: number;
+  burnAt: number;
+}
+
 export interface FryerSlot {
   id: number;
   unlocked: boolean;
@@ -214,6 +222,8 @@ export interface SpectacleState {
   currentMult: number;
   /** Accumulated payout awarded across this spectacle */
   accumulatedPayout: number;
+  /** Coin particles in the final burst, based on active cards at launch. */
+  climaxCoins: number;
   /** Climax explosion fired flag (around 80% progress) */
   climaxFired: boolean;
   /** Chip IDs flying into center line for aurora_chip_nuke (or featured deck cards) */
@@ -236,6 +246,7 @@ export interface PigeonSquadState {
   workers: number;
   kingEvolved: boolean;
   kingTier: number;
+  working: boolean;
   workProgress: number;
   lastActionText: string;
   actionFlashTimer: number;
@@ -672,6 +683,7 @@ export interface ShiftSummary {
   contractBonus: number;
   wastePenalty: number;
   netProfit: number;
+  supplyAward: number;
   nightQuota: number;
   quotaMet: boolean;
   revenueRatio: number; // e.g. 2.4 = 240%
@@ -773,6 +785,7 @@ export interface SaveData {
   upgrades: Record<UpgradeId, number>;
   achievements: string[];
   muted: boolean;
+  autoUltimate: boolean;
   difficulty: DifficultyMode;
   customBgmUrl: string;
   meta: MetaData;
@@ -829,7 +842,8 @@ export interface HudSnapshot {
   simSpeed: SimSpeed; // 1 or 1.5
   /** Elapsed shift seconds (purely informational / animation clock) */
   shiftElapsed: number;
-  money: number;
+  money: number; // 进货金, carried between nights
+  runRevenue: number; // total sales including the live shift
   shiftEarnings: number;
   nightQuota: number;
   /** Top Revenue Bar fire tier: 0 (<100%), 1 (100% Gold), 2 (200% Blue Flame), 3 (500% Purple-Gold Lightning!) */
@@ -841,6 +855,7 @@ export interface HudSnapshot {
   maxCombo: number;
   feverTimer: number;
   ultCharge: number;
+  autoUltimate: boolean;
   ultActiveTimer: number;
   /** Active Spectacle Ultimate corresponding to player's dominant archetype */
   activeSpectacleKind: SpectacleKind;
@@ -875,6 +890,7 @@ export interface HudSnapshot {
   cards: Partial<Record<RogueCardId, number>>;
   totalCardCount: number;
   starEmblems: number;
+  fryWindow: FryWindow;
   fryers: FryerSlot[];
   plating: PlatedItem[];
   selectedPlatingIndex: number;

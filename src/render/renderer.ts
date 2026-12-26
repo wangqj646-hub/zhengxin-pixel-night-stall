@@ -30,6 +30,7 @@ import type {
   CustomerEntity,
   FoodKind,
   FryerSlot,
+  FryWindow,
   HudSnapshot,
   InspectionAuditState,
   LayoutOrientation,
@@ -4458,39 +4459,54 @@ export class PixelRenderer {
       cursorX += pill.w + 2;
     }
 
-    // Landscape visual keyboard cue badge `Space 一键收锅/出餐` beside chainBar!
-    if (!isPortrait) {
-      const sc = zones.smartSpaceCue;
-      const hasReadyAction =
-        snapshot.fryers.some(
-          (f) => f.unlocked && f.food !== null && (f.quality === 'perfect' || f.quality === 'good'),
-        ) ||
-        snapshot.customers.some(
-          (c) => c !== null && inspectCustomerServability(c, snapshot).anyReady,
-        );
-      const pulse = hasReadyAction && Math.floor(this.time * 7) % 2 === 0;
-
-      drawPixelBox(
-        ctx,
-        sc.x,
-        sc.y,
-        sc.w,
-        sc.h,
-        pulse ? '#3D2E0A' : '#141D38',
-        pulse ? PALETTE.zxYellow : hasReadyAction ? PALETTE.neonGreen : PALETTE.steelMid,
-      );
-      this.queueHdText(42, 'Space 一键收锅/出餐', sc.x + sc.w / 2, sc.y + sc.h / 2, {
-        size: 7,
-        minCssSize: 11,
-        maxLogicalHeight: sc.h - 3,
-        maxWidth: sc.w - 6,
-        color: hasReadyAction ? PALETTE.zxYellowLight : PALETTE.steelBright,
-        outlineColor: '#070A17',
-        outlineWidth: 1.8,
-        align: 'center',
-        baseline: 'middle',
-      });
+    if (!snapshot.spectacle?.active) {
+      this.drawSmartSpaceButton(ctx, zones.smartSpaceButton, snapshot);
     }
+  }
+
+  private drawSmartSpaceButton(ctx: CanvasRenderingContext2D, rect: Rect, snapshot: HudSnapshot): void {
+    const { x, y, w, h } = rect;
+    const portrait = this.orientation === 'portrait';
+    const occupied = snapshot.fryers.filter((f) => f.unlocked && f.food !== null);
+    const finished = snapshot.shiftReadyToClose;
+    const threat = snapshot.rascals.some((r) => r.active && (r.phase === 'incoming' || r.phase === 'mischief')) ||
+      (snapshot.pigeon.active && (snapshot.pigeon.phase === 'swooping' || snapshot.pigeon.phase === 'stealing'));
+    const perfect = occupied.some((f) => f.quality === 'perfect');
+    const late = occupied.some((f) => f.progress > snapshot.fryWindow.perfectEnd);
+    const early = occupied.some((f) => f.quality === 'good' && f.progress < snapshot.fryWindow.perfectStart);
+    const serve = snapshot.plating.some((item) => item.seasoning === null) ||
+      snapshot.customers.some((c) => c && inspectCustomerServability(c, snapshot).anyReady);
+    const canDrop = snapshot.fryers.some((f) => f.unlocked && f.food === null);
+    let hint = '等金黄再点';
+    if (finished) hint = '点上方打烊';
+    else if (threat) hint = '点我护摊！';
+    else if (perfect) hint = '金脆起锅！';
+    else if (late) hint = '马上收锅！';
+    else if (early) hint = '快到金黄了';
+    else if (serve) hint = '撒料装袋';
+    else if (canDrop) {
+      const squad = snapshot.pigeonSquad;
+      hint = squad.workers > 0 && !squad.working ? '下锅唤醒鸽群' : '点我下锅';
+    }
+
+    const hot = !finished && (threat || perfect || late || (serve && !early));
+    const fill = finished ? '#18203A' : hot ? '#FFCB20' : '#C91A24';
+    const edge = finished ? PALETTE.steelMid : hot ? '#FFF6A0' : '#FFD44B';
+    drawPixelBox(ctx, x, y, w, h, fill, edge);
+    ctx.fillStyle = hot ? '#C46A0C' : finished ? PALETTE.steelDark : '#801020';
+    ctx.fillRect(x + 2, y + h - 5, w - 4, 3);
+    ctx.fillStyle = hot ? '#FFE96B' : finished ? PALETTE.steelMid : '#FF6050';
+    ctx.fillRect(x + 2, y + 2, w - 4, 2);
+    const text = {
+      align: 'center' as const, baseline: 'middle' as const,
+      minCssSize: 11, maxWidth: w - 8, maxLogicalHeight: h * 0.36,
+    };
+    this.queueHdText(42, finished ? '本夜清场' : '一键出餐', x + w / 2, y + h * 0.35, {
+      ...text, size: portrait ? 16 : 11, color: hot ? '#56170B' : PALETTE.zxWhite,
+    });
+    this.queueHdText(42, portrait || finished ? hint : hint + ' [Space]', x + w / 2, y + h * 0.72, {
+      ...text, size: portrait ? 11 : 8, color: hot ? '#7D2400' : PALETTE.zxYellowLight,
+    });
   }
 
   private drawZoneFrame(ctx: CanvasRenderingContext2D, rect: Rect, title: string): void {
@@ -4772,7 +4788,6 @@ export class PixelRenderer {
     const thermoLv = snapshot.upgrades.thermo_basket ?? 0;
     const autoArmLv = snapshot.upgrades.auto_fryer_arm ?? 0;
     const hasPhoenix = (snapshot.cards?.blaze_phoenix_oil ?? 0) >= 1;
-    const hasRazorEdge = (snapshot.cards?.blaze_razor_edge ?? 0) === 1;
     const antiBurnActive = Boolean(snapshot.activeTacticals?.includes('anti_burn_gel'));
     const frenzyHeat = Math.max(0, Math.min(100, snapshot.frenzyHeat ?? 0));
     const overclockTimer = Math.max(0, snapshot.overclockTimer ?? 0);
@@ -4932,7 +4947,7 @@ export class PixelRenderer {
           thermoLv,
           snapshot.powerDim > 0,
           hasPhoenix,
-          hasRazorEdge,
+          snapshot.fryWindow,
           rascalHere,
           autoArmLv,
           armDipPhase,
@@ -4978,7 +4993,7 @@ export class PixelRenderer {
     thermoLv: number,
     powerDim: boolean,
     hasPhoenix: boolean,
-    hasRazorEdge: boolean,
+    fryWindow: FryWindow,
     rascalHere: boolean,
     autoArmLv: number,
     armDipPhase: number,
@@ -5096,8 +5111,7 @@ export class PixelRenderer {
       barW,
       barH,
       slot,
-      thermoLv,
-      hasRazorEdge,
+      fryWindow,
       antiBurnActive,
     );
 
@@ -5287,25 +5301,13 @@ export class PixelRenderer {
     w: number,
     h: number,
     slot: FryerSlot,
-    thermoLv: number,
-    hasRazorEdge: boolean,
+    fryWindow: FryWindow,
     antiBurnActive = false,
   ): void {
     ctx.fillStyle = PALETTE.uiShadow;
     ctx.fillRect(x, y, w, h);
 
-    const bonus = thermoLv * 0.045;
-    const goodStart = Math.max(0.42, 0.55 - bonus);
-    const goodEnd = Math.min(0.92, 0.84 + bonus * 0.6);
-    let perfStart = Math.max(goodStart + 0.03, 0.64 - bonus * 0.6);
-    let perfEnd = Math.min(goodEnd - 0.02, 0.77 + bonus * 0.5);
-    if (hasRazorEdge) {
-      const mid = (perfStart + perfEnd) * 0.5;
-      const half = (perfEnd - perfStart) * 0.5 * 0.88;
-      perfStart = mid - half;
-      perfEnd = mid + half;
-    }
-
+    const { goodStart, goodEnd, perfectStart: perfStart, perfectEnd: perfEnd } = fryWindow;
     const innerW = w - 2;
     const ix = x + 1;
     const iy = y + 2;
@@ -5659,7 +5661,7 @@ export class PixelRenderer {
       drawFoodSprite(ctx, 'burger', br.x + 22, br.y + br.h / 2, { scale: 1 });
       this.queueHdText(
         30,
-        canPress ? '★ 现压鸡腿堡 [B]' : '夹鸡腿堡 [B] (选中炸鸡)',
+        canPress ? '★ 现压鸡腿堡 [B]' : isPortrait ? '选中炸鸡压堡' : '夹鸡腿堡 [B] (选中炸鸡)',
         br.x + 36 + (br.w - 40) / 2,
         br.y + br.h / 2,
         {
@@ -5674,7 +5676,7 @@ export class PixelRenderer {
       );
     } else {
       drawPixelBox(ctx, br.x, br.y, br.w, br.h, '#0E1429', '#253257');
-      this.queueHdText(30, '现烤鸡腿堡压板 (商店解锁)', br.x + br.w / 2, br.y + br.h / 2, {
+      this.queueHdText(30, isPortrait ? '鸡腿堡 · 商店解锁' : '现烤鸡腿堡压板 (商店解锁)', br.x + br.w / 2, br.y + br.h / 2, {
         size: isPortrait ? 11 : 7.5,
         minCssSize: 12.5,
         maxLogicalHeight: br.h - 6,
@@ -9046,7 +9048,7 @@ export class PixelRenderer {
         }
       });
 
-      // 5. Wallet Balance (`zones.hudWalletRect`: x: 285..351) with CN Big Numbers & Coin Vacuum Flash!
+      // 5. Live run revenue (`zones.hudWalletRect`: x: 285..351) with CN Big Numbers & Coin Vacuum Flash!
       const wr = zones.hudWalletRect;
       drawPixelBox(
         ctx,
@@ -9058,7 +9060,7 @@ export class PixelRenderer {
         walletFlash ? PALETTE.zxWhite : PALETTE.zxYellowDark,
       );
       drawHudIcon(ctx, 'coin', wr.x + 9, wr.y + wr.h / 2, walletFlash ? PALETTE.zxWhite : PALETTE.zxYellow, 1);
-      this.queueHdText(55, formatCNMoney(snapshot.money, true), wr.x + 16, wr.y + wr.h / 2, {
+      this.queueHdText(55, formatCNMoney(snapshot.runRevenue, true), wr.x + 16, wr.y + wr.h / 2, {
         size: 8.4,
         minCssSize: 13,
         maxLogicalHeight: 16,
@@ -9163,7 +9165,7 @@ export class PixelRenderer {
         walletFlash ? '#4A3106' : PALETTE.uiPanel,
         walletFlash ? PALETTE.zxWhite : PALETTE.zxYellowDark,
       );
-      this.queueHdText(55, formatCNMoney(snapshot.money, true), wr.x + wr.w / 2, wr.y + wr.h / 2, {
+      this.queueHdText(55, formatCNMoney(snapshot.runRevenue, true), wr.x + wr.w / 2, wr.y + wr.h / 2, {
         size: 9.8,
         minCssSize: 12,
         maxLogicalHeight: 14,
@@ -9479,15 +9481,21 @@ export class PixelRenderer {
       ? `${icon}${Math.max(0, snapshot.spectacle.duration - snapshot.spectacle.elapsed).toFixed(1)}s`
       : ultActive
         ? `${icon}${(snapshot.ultActiveTimer ?? 0).toFixed(1)}s`
-        : isReady
-          ? isPortrait
-            ? `${icon}大招`
-            : `${icon}大招[X]`
-          : isPortrait
-            ? `${icon}${Math.floor(charge)}%`
-            : `${icon}${Math.floor(charge)}%[X]`;
+        : snapshot.autoUltimate
+          ? isPortrait ? '自动' : `${icon}自动 ${Math.floor(charge)}%`
+          : isReady
+            ? isPortrait ? `${icon}大招` : `${icon}大招[X]`
+            : isPortrait ? `${icon}${Math.floor(charge)}%` : `${icon}${Math.floor(charge)}%[X]`;
 
-    this.queueHdText(55, label, rect.x + rect.w / 2, rect.y + rect.h / 2, {
+    const twoLines = snapshot.autoUltimate && isPortrait && !ultActive;
+    if (twoLines) {
+      this.queueHdText(55, `${Math.floor(charge)}%`, rect.x + rect.w / 2, rect.y + 20, {
+        size: 9, minCssSize: 10, maxLogicalHeight: 11, maxWidth: rect.w - 3,
+        color: isReady ? '#251404' : PALETTE.zxWhite, align: 'center', baseline: 'middle',
+      });
+    }
+
+    this.queueHdText(55, label, rect.x + rect.w / 2, rect.y + (twoLines ? 8 : rect.h / 2), {
       size: isPortrait ? 9.5 : 7.2,
       minCssSize: 12,
       maxLogicalHeight: rect.h - 5,

@@ -6,6 +6,7 @@ import {
   FOODS,
   getCardSellRefund,
   getDayConfig,
+  getSupplyAward,
   MAX_CORE_CARD_SLOTS,
   META_TALENT_MAP,
   ROGUE_CARD_MAP,
@@ -14,6 +15,7 @@ import {
   TACTICAL_MAP,
   UPGRADE_MAP,
 } from '../../config/gameData';
+import { computeLayout, hitTest } from '../../render/layout';
 import type {
   ActiveRunSave,
   CustomerEntity,
@@ -172,9 +174,9 @@ function simulateShiftBot(
     const singleActionMode = actionDelay > 0;
     let acted = false;
 
-    // Activate Full-Screen Spectacle Ultimate whenever ready & customers present!
+    // Only press the manual key when automatic ultimates are disabled.
     const hasWaiting = snap.customers.some((c) => c !== null && !c.leaving && !c.satisfied);
-    if ((!singleActionMode || !acted) && snap.ultCharge >= 100 && hasWaiting) {
+    if (!snap.autoUltimate && snap.ultCharge >= 100 && hasWaiting) {
       if (engine.activateUltimate()) {
         acted = true;
       }
@@ -1512,6 +1514,8 @@ describe('5. 🕊️ Worker Pigeon Squad -> Golden Crown Pigeon King Archetype',
       cards: { side_king_turbo: 3 },
       seed: 2206,
     });
+    // Let a customer time out without an automatic ultimate clearing the queue.
+    engine.setAutoUltimate(false);
     engine.startShift({ day: 1 });
 
     engine.forceTriggerEvent('pigeon_thief');
@@ -3197,6 +3201,8 @@ describe('14. v5.0 Three Rule-Rewriting Bosses (1500 / 25000 / 350000)', () => {
       upgrades: { dual_fryer: 1, auto_seasoner: 2 },
       seed: 9954,
     });
+    // Count manual orders individually, without the automatic serving aura.
+    engine.setAutoUltimate(false);
     engine.startShift({ day: 12 });
     expect(engine.getSnapshot().boss!.servesUntilNextSeal).toBe(4);
     expect(engine.getSnapshot().boss!.sealedCardId).toBeNull();
@@ -3411,3 +3417,191 @@ describe('16. Zero-Deadlock Plating (Deficit Conveyor, Takeout Overflow & Arriva
 });
 
 
+describe('Automatic ultimates and one-touch service', () => {
+  it('defaults old saves to auto, and keeps a manual preference across reloads and new runs', () => {
+    const legacy = createInitialSave();
+    Reflect.deleteProperty(legacy, 'autoUltimate');
+    legacy.money = 12345;
+    const engine = new GameEngine(legacy);
+    expect(engine.getSnapshot()).toMatchObject({ autoUltimate: true, money: 12345 });
+    engine.setAutoUltimate(false);
+    const restored = new GameEngine(engine.getSaveData());
+    restored.startNewRun();
+    advanceUntilCustomers(restored);
+    restored.setDebugUltFull();
+    restored.update(0.5);
+    expect(restored.getSnapshot()).toMatchObject({ autoUltimate: false, ultCharge: 100, spectacle: null });
+    expect(restored.handleAction({ type: 'activate_ult' })).toBe(true);
+    expect(restored.getSnapshot().spectacle?.active).toBe(true);
+  });
+
+  it.each([
+    ['classic_flame', 'golden_oil_tower'],
+    ['devil_recipe', 'chili_street_takeover'],
+    ['lucky_bell', 'hundred_pigeon_raid'],
+    ['midnight_gambler', 'aurora_chip_nuke'],
+  ] as const)('holds charge through a lull and pause, fires %s once, and ignores repeated inputs', (starterId, kind) => {
+    const engine = createEngineWithBuild({ starterId });
+    engine.startShift();
+    engine.setDebugUltFull();
+    engine.update(0.1);
+    expect(engine.getSnapshot()).toMatchObject({ ultCharge: 100, spectacle: null, queueActive: 0 });
+    engine.setPaused(true);
+    engine.update(2);
+    expect(engine.getSnapshot().spectacle).toBeNull();
+    engine.setPaused(false);
+    engine.update(0.4);
+    const snapshot = engine.getSnapshot();
+    expect(snapshot.spectacle).toMatchObject({ kind, active: true });
+    expect(snapshot.ultCharge).toBe(0);
+    expect(computeLayout('portrait', snapshot).hitboxes.some((h) => h.id === 'smart_space')).toBe(false);
+    expect(engine.handleAction({ type: 'smart_space' })).toBe(false);
+    expect(engine.handleAction({ type: 'prep_fried', food: 'cutlet' })).toBe(false);
+    expect(engine.handleAction({ type: 'activate_ult' })).toBe(false);
+    engine.update(4);
+    expect(engine.drainAudioCues().filter((c) => c.type === 'ult_activate')).toHaveLength(1);
+    engine.forceFinishWaveToClose();
+    engine.setDebugUltFull();
+    engine.update(1);
+    expect(engine.getSnapshot().spectacle).toBeNull();
+    expect(engine.smartSpaceAction()).toBe(false);
+    expect(engine.closeShift()?.spectaclesFired).toBe(1);
+  });
+
+  it('rechecks a full manual meter when automatic mode is enabled from pause', () => {
+    const engine = createEngineWithBuild();
+    engine.setAutoUltimate(false);
+    engine.startShift();
+    advanceUntilCustomers(engine);
+    engine.setDebugUltFull();
+    engine.setPaused(true);
+    engine.setAutoUltimate(true);
+    engine.update(0.5);
+    expect(engine.getSnapshot().spectacle).toBeNull();
+    engine.setPaused(false);
+    engine.update(0.05);
+    expect(engine.getSnapshot().spectacle?.active).toBe(true);
+  });
+
+  it('grows the final coin fountains with active card levels and caps their combined size', () => {
+    const countCoins = (cards: Partial<Record<RogueCardId, number>>) => {
+      const engine = createEngineWithBuild({ cards });
+      engine.startShift();
+      advanceUntilCustomers(engine);
+      engine.setDebugUltFull();
+      engine.update(0.1);
+      const spec = engine.getSnapshot().spectacle!;
+      engine.drainVisualEffects();
+      engine.update(spec.duration);
+      const coins = engine.drainVisualEffects()
+        .filter((ev) => ev.type === 'coin_waterfall')
+        .filter((ev) => ev.valuePerCoin !== undefined);
+      expect(coins).toHaveLength(3);
+      const count = coins.reduce((sum, ev) => sum + ev.count, 0);
+      expect(count).toBe(spec.climaxCoins);
+      return count;
+    };
+    expect(countCoins({ blaze_overclock: 1 })).toBe(48);
+    expect(countCoins({ blaze_overclock: 1, side_king_turbo: 1, side_pigeon_bounty: 2 })).toBe(84);
+    expect(countCoins({ blaze_overclock: 3, blaze_flash_fry: 3, blaze_chain_explosion: 3, blaze_razor_edge: 3 })).toBe(168);
+  });
+
+  it.each(['portrait', 'landscape'] as const)('serves a full order with the %s touch button', (orientation) => {
+    const engine = createEngineWithBuild();
+    engine.startShift();
+    advanceUntilCustomers(engine);
+    const tap = () => {
+      const layout = computeLayout(orientation, engine.getSnapshot());
+      const button = layout.hitboxes.find((h) => h.id === 'smart_space')!;
+      const hit = hitTest(layout, button.x + button.w / 2, button.y + button.h / 2);
+      expect(hit?.action.type).toBe('smart_space');
+      expect(engine.handleAction(hit!.action)).toBe(true);
+    };
+    tap();
+    expect(engine.getSnapshot().fryers[0].food).toBe('cutlet');
+    for (let i = 0; i < 60 && engine.getSnapshot().fryers[0].quality !== 'perfect'; i++) {
+      engine.update(0.1);
+    }
+    tap();
+    tap();
+    expect(engine.getSnapshot().serveCount).toBe(1);
+    const fullyEquipped = createEngineWithBuild({
+      upgrades: { dual_fryer: 2, unlock_sausage: 1, unlock_drinks: 1, unlock_burger: 1, unlock_drumstick_nuggets: 1 },
+    });
+    fullyEquipped.startShift();
+    const layout = computeLayout(orientation, fullyEquipped.getSnapshot());
+    const btn = layout.hitboxes.find((h) => h.id === 'smart_space')!;
+    const overlaps = layout.hitboxes.filter((h) =>
+      h !== btn && h.x < btn.x + btn.w && h.y < btn.y + btn.h && h.x + h.w > btn.x && h.y + h.h > btn.y,
+    );
+    expect(overlaps).toEqual([]);
+  });
+});
+
+describe('Shop budget and shift revenue', () => {
+  it('prevents the night-three pigeon build from clearing an idle shift with free drops alone', () => {
+    const engine = createEngineWithBuild({
+      day: 3,
+      cards: { blaze_overclock: 1, side_pigeon_bounty: 2, side_king_turbo: 1, side_iced_combo: 1 },
+      upgrades: { thermo_basket: 1, dual_fryer: 1 },
+      pigeonWorkers: 3,
+      pigeonKingTier: 1,
+      activeContract: 'storm_flicker',
+      seed: 812,
+    });
+    engine.startShift({ day: 3 });
+    engine.update(600);
+    const summary = engine.closeShift()!;
+    expect(summary.customersLost).toBeGreaterThan(0);
+    expect(summary.spectaclesFired).toBe(0);
+    expect(summary.quotaMet).toBe(false);
+  });
+
+  it('restarts pigeon work on a new batch, including automatic conveyor drops', () => {
+    const engine = createEngineWithBuild({ cards: { side_pigeon_bounty: 2 }, money: 1000 });
+    engine.startShift();
+    engine.update(9);
+    const resting = engine.getSnapshot().pigeonSquad;
+    expect(resting.working).toBe(false);
+    engine.update(1);
+    expect(engine.getSnapshot().pigeonSquad.workProgress).toBe(resting.workProgress);
+    expect(engine.prepFried('cutlet')).toBe(true);
+    expect(engine.getSnapshot().pigeonSquad.working).toBe(true);
+    engine.update(9);
+    expect(engine.getSnapshot().pigeonSquad.working).toBe(false);
+    engine.pullFryer(0);
+    expect(engine.buyUpgrade('smart_conveyor').ok).toBe(true);
+    engine.update(2);
+    expect(engine.getSnapshot().pigeonSquad.working).toBe(true);
+  });
+
+  it('credits supply once, preserves it across saves and excludes it from revenue', () => {
+    const engine = new GameEngine(createInitialSave(), createSeededRng(812));
+    engine.startNewRun();
+    engine.setDebugShiftEarnings(50_000_000);
+    expect(engine.getSnapshot()).toMatchObject({ runRevenue: 50_000_000, money: 50 });
+    engine.forceFinishWaveToClose();
+    expect(engine.closeShift()?.supplyAward).toBe(200);
+    expect(engine.closeShift()).toBeNull();
+    expect(engine.getSnapshot()).toMatchObject({ runRevenue: 50_000_000, money: 250 });
+    engine.proceedFromSettlement();
+    engine.skipDraft();
+    const resumed = new GameEngine(engine.getSaveData());
+    resumed.continueActiveRun();
+    expect(resumed.getSnapshot()).toMatchObject({ phase: 'shop', runRevenue: 50_000_000, money: 270 });
+    expect(resumed.buyUpgrade('auto_fryer_arm').ok).toBe(false);
+    expect(resumed.buyUpgrade('dual_fryer').ok).toBe(true);
+    expect(resumed.getSnapshot()).toMatchObject({ runRevenue: 50_000_000, money: 160 });
+  });
+
+  it('rewards combos and cleared contracts while keeping early automation out of reach', () => {
+    expect(getSupplyAward(1, false, 4, 3)).toBe(150);
+    expect(getSupplyAward(1, false, 5, 3)).toBe(180);
+    const night1 = getSupplyAward(1, true, 12, 0);
+    const night2 = getSupplyAward(2, true, 19, 3);
+    expect(night1).toBe(230);
+    expect(night2).toBe(290);
+    expect(50 + night1 + night2).toBeLessThan(UPGRADE_MAP.auto_fryer_arm.costs[0]);
+    expect(getSupplyAward(100, true, 50, 0)).toBe(getSupplyAward(16, true, 50, 0));
+  });
+});

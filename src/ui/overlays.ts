@@ -1,9 +1,11 @@
 import {
   ACHIEVEMENTS,
   BOSS_DEFINITIONS,
+  COINS_PER_CARD_LEVEL,
   FOODS,
   HEAT_LEVELS,
   HIDDEN_COMBOS,
+  MAX_CLIMAX_COINS,
   MAX_CORE_CARD_SLOTS,
   META_TALENTS,
   NIGHT_CONTRACTS,
@@ -13,14 +15,17 @@ import {
   SPECTACLE_DEFINITIONS,
   STARTERS,
   STARTER_MAP,
+  SUPPLY_BONUS,
   TACTICAL_ITEMS,
   TACTICAL_MAP,
   UPGRADES,
   UPGRADE_MAP,
+  getBaseSupply,
   getCardSellRefund,
+  getClimaxCoinCount,
   getDayConfig,
 } from '../config/gameData';
-import { formatCNDelta, formatCNMoney, formatMult } from '../config/format';
+import { formatCNDelta, formatCNMoney, formatCNNumber, formatMult } from '../config/format';
 import type {
   BossId,
   BossState,
@@ -41,7 +46,6 @@ import type {
   SaveData,
   ShiftRank,
   ShiftSummary,
-  SpectacleKind,
   StarterId,
   TacticalItemId,
   UpgradeDefinition,
@@ -99,6 +103,7 @@ export interface OverlayCallbacks {
 
   // Audio & Settings
   onToggleMute: () => void;
+  onSetAutoUltimate: (enabled: boolean) => void;
   onSetDifficulty: (difficulty: DifficultyMode) => void;
   onApplyCustomBgmUrl: (url: string) => Promise<boolean>;
   onApplyCustomBgmFile: (file: File) => Promise<boolean>;
@@ -109,6 +114,10 @@ export interface OverlayCallbacks {
   onCloseSettings?: () => void;
   onCloseBuild?: () => void;
   onCloseMeta?: () => void;
+}
+
+function supplyPrice(amount: number): string {
+  return `${formatCNNumber(amount)} 金`;
 }
 
 const RARITY_LABELS: Record<CardRarity, string> = {
@@ -256,8 +265,12 @@ function formatPriceBoostCompact(id: PriceBoostId, level: number): string {
   }
 }
 
-function renderSpectaclePreviewBadgeHtml(kind: SpectacleKind, compact = false): string {
-  const spec = SPECTACLE_DEFINITIONS[kind] ?? SPECTACLE_DEFINITIONS.golden_oil_tower;
+function renderSpectaclePreviewBadgeHtml(build: BuildSummary, compact = false): string {
+  const spec = SPECTACLE_DEFINITIONS[build.activeSpectacleKind];
+  const levels = build.cards.reduce((sum, card) => sum + (card.sealed ? 0 : card.stacks), 0);
+  const coins = getClimaxCoinCount(levels);
+  const coinHint = coins === MAX_CLIMAX_COINS ? '已满级' : `核心卡每升一级 +${COINS_PER_CARD_LEVEL} 枚`;
+  const coinPreview = `收尾金币雨 ${coins} 枚 · ${coinHint}`;
   const styleAttr = `--spec-accent:${spec.accentColor};--spec-secondary:${spec.secondaryColor};`;
   if (compact) {
     return `
@@ -268,7 +281,7 @@ function renderSpectaclePreviewBadgeHtml(kind: SpectacleKind, compact = false): 
       >
         <span class="spectacle-preview-kicker">🎆 当前绑定奇观：</span>
         <span class="spectacle-preview-name">${escapeHtml(spec.icon)} ${escapeHtml(spec.name)}</span>
-        <span class="spectacle-preview-tagline-inline">${escapeHtml(spec.tagline)}</span>
+        <span class="spectacle-preview-tagline-inline">${coinPreview}</span>
       </div>
     `;
   }
@@ -281,11 +294,11 @@ function renderSpectaclePreviewBadgeHtml(kind: SpectacleKind, compact = false): 
       <div class="spectacle-preview-icon" aria-hidden="true">${escapeHtml(spec.icon)}</div>
       <div class="spectacle-preview-body">
         <div class="spectacle-preview-head">
-          <span class="spectacle-preview-kicker">🎆 当前绑定全屏奇观大招 [X]</span>
+          <span class="spectacle-preview-kicker">🎆 当前绑定全屏奇观大招</span>
           <span class="px-tag gold">${escapeHtml(spec.shortName)}</span>
         </div>
         <div class="spectacle-preview-name">${escapeHtml(spec.icon)} ${escapeHtml(spec.name)}</div>
-        <div class="spectacle-preview-tagline">${escapeHtml(spec.tagline)}</div>
+        <div class="spectacle-preview-tagline">${coinPreview}</div>
       </div>
     </div>
   `;
@@ -553,6 +566,7 @@ export class UIOverlays {
       return [
         'settings',
         save.muted ? '1' : '0',
+        save.autoUltimate,
         save.meta.selectedHeat,
         save.difficulty,
         save.customBgmUrl,
@@ -618,6 +632,7 @@ export class UIOverlays {
         const hasRun = this.callbacks.hasActiveRun();
         return [
           'title',
+          save.autoUltimate,
           hasRun ? '1' : '0',
           save.activeRun?.day ?? 0,
           save.activeRun?.pendingStep ?? '',
@@ -633,6 +648,7 @@ export class UIOverlays {
       case 'paused':
         return [
           'paused',
+          snapshot.autoUltimate,
           snapshot.day,
           snapshot.mode,
           snapshot.heat,
@@ -826,7 +842,7 @@ export class UIOverlays {
     const statusLine =
       meta.runsCompleted > 0 || meta.defeatedBossesEver.length > 0
         ? `累计封神 ${meta.runsCompleted} 次 · 击破 Boss ${meta.defeatedBossesEver.length}/3 · 最高热度 热度 ${meta.highestHeatCleared}`
-        : '不限时客潮波次制 × 四大流派全屏奇观 [X]！狂热升温自动超频爆金，百→千→万→十万→百万阶梯破限，迎战规则改写 Boss！';
+        : `点「一键出餐」或按空格下锅，等按钮亮起「金脆起锅」再点。连击攒能量，${save.autoUltimate ? '满格自动放大招！' : '满格后点顶部大招或按 X！'}`;
 
     const starterChipsHtml = STARTERS.map((starter) => {
       const unlocked = meta.unlockedStarters.includes(starter.id);
@@ -912,16 +928,16 @@ export class UIOverlays {
                 <div class="guide-step-desc">越炸越爽无惩罚，满槽自动免糊 + 充能飙升</div>
               </div>
               <div class="guide-step">
-                <div class="guide-step-num">🎆 四大奇观大招 [X]</div>
+                <div class="guide-step-num">🎆 四大奇观 · ${save.autoUltimate ? '满格自动释放' : '手动释放 [X]'}</div>
                 <div class="guide-step-desc">冲天爆塔 / 魔鬼辣浪 / 百鸽掠金 / 芯片核爆</div>
               </div>
               <div class="guide-step">
-                <div class="guide-step-num">Q 下锅 · Space 爽键</div>
-                <div class="guide-step-desc">按需裹粉补锅，空格一键收全锅/收鸽/弹熊孩子</div>
+                <div class="guide-step-num">一键出餐 · 空格</div>
+                <div class="guide-step-desc">下锅、起锅、撒料、赶鸽子都能点</div>
               </div>
               <div class="guide-step">
-                <div class="guide-step-num">💰 百→万→百万破限</div>
-                <div class="guide-step-desc">6槽金卡连乘暴涨，迎战规则改写 Boss</div>
+                <div class="guide-step-num">💰 打烊领进货金</div>
+                <div class="guide-step-desc">营收用来达标，进货金买卡、升级设备</div>
               </div>
               <div class="guide-step">
                 <div class="guide-step-num">Tab 查Build卖卡</div>
@@ -1497,6 +1513,10 @@ export class UIOverlays {
                 </span>
               </div>
               <div class="stat-box">
+                <span class="stat-label">本夜进货金 / 余额</span>
+                <span class="stat-val" data-testid="settlement-total-money">+${formatCNNumber(summary.supplyAward)} / ${formatCNNumber(save.money)}</span>
+              </div>
+              <div class="stat-box">
                 <span class="stat-label">营业收入</span>
                 <span class="stat-val">${escapeHtml(formatCNMoney(summary.grossIncome))}</span>
               </div>
@@ -1538,12 +1558,11 @@ export class UIOverlays {
                 <span class="stat-label">接待 / 流失 · 口碑</span>
                 <span class="stat-val">${summary.customersServed} / ${summary.customersLost} · ${repSign}${summary.reputationDelta} (★${save.reputation})</span>
               </div>
-              <div class="stat-box">
-                <span class="stat-label">本局总资金</span>
-                <span class="stat-val" data-testid="settlement-total-money">${escapeHtml(formatCNMoney(save.money))}</span>
-              </div>
             </div>
 
+            <div class="diary-box">
+              基础进货金 ${getBaseSupply(summary.day)} · 达标 +${SUPPLY_BONUS.quota} · 5 连击 +${SUPPLY_BONUS.combo} · 每颗契约星徽 +${SUPPLY_BONUS.star}
+            </div>
             <div class="diary-box">
               <strong style="color:var(--zx-amber);">📔 深夜摊主日记：</strong>
               ${escapeHtml(summary.diaryLine)}
@@ -1610,7 +1629,6 @@ export class UIOverlays {
     equippedCards: Array<{ id: RogueCardId; stacks: number }>,
     usedSlots: number,
     maxSlots: number,
-    context: 'draft' | 'shop',
   ): string {
     const isFull = usedSlots >= maxSlots;
     const emptyCount = Math.max(0, maxSlots - equippedCards.length);
@@ -1619,8 +1637,8 @@ export class UIOverlays {
       .map(({ id, stacks }) => {
         const card = ROGUE_CARD_MAP[id];
         const refund = getCardSellRefund(id, stacks);
-        const refundMoney = formatCNMoney(refund);
-        const refundDelta = formatCNDelta(refund);
+        const refundMoney = supplyPrice(refund);
+        const refundDelta = '+' + refundMoney;
         return `
           <button
             type="button"
@@ -1644,10 +1662,8 @@ export class UIOverlays {
     ).join('');
 
     const hintText = isFull
-      ? context === 'draft'
-        ? `⚠️ 已装备 ${usedSlots}/${maxSlots} 槽已满！点击下方已装备卡出售腾位（返 60% 金币），或直接挑选已持有卡片升星（不占槽位）！`
-        : `⚠️ 已装备 ${usedSlots}/${maxSlots} 槽已满！点击下方已装备卡出售腾位（返 60% 金币），已持有卡片升星不占槽位！`
-      : '点击任意已装备卡片即可出售返还 60% 金币并腾出 1 个卡槽，随时精炼你的 6 槽核心流派与绑定奇观！';
+      ? '卡槽已满。选同名卡可升星，想换流派就点旧卡出售。'
+      : '点已装备的卡可以出售，按各级基础价的 60% 返还进货金。';
 
     return `
       <div
@@ -1655,7 +1671,7 @@ export class UIOverlays {
         data-testid="deck-slot-tray"
       >
         <div class="deck-slot-tray-head">
-          <span class="deck-slot-tray-title">🃏 已装备 ${usedSlots}/${maxSlots} 槽（点卡出售腾位返 60% 金币）</span>
+          <span class="deck-slot-tray-title">🃏 已装备 ${usedSlots}/${maxSlots} 槽（点卡出售）</span>
           <span class="px-tag slot-badge ${isFull ? 'slot-full' : ''}">已装备 ${usedSlots}/${maxSlots} 槽</span>
         </div>
         <div class="deck-slot-tray-hint">${escapeHtml(hintText)}</div>
@@ -1675,7 +1691,7 @@ export class UIOverlays {
         const res = this.callbacks.onSellCard(id);
         if (res.ok) {
           const refund = res.refund ?? expectedRefund;
-          this.showToast(`💰 出售「${card.name}」返还 ${formatCNDelta(refund)}，腾出 1 个卡槽！`);
+          this.showToast(`💰 出售「${card.name}」返还 ${supplyPrice(refund)}，腾出 1 个卡槽！`);
           this.forceRender();
         } else {
           this.showToast(res.reason ?? '当前无法出售该卡片！');
@@ -1693,10 +1709,7 @@ export class UIOverlays {
     const { used: usedSlots, max: maxSlots, isFull: isDeckFull } = getDeckSlotStats(snapshot);
     const equippedCards = getEquippedCardList(snapshot.cards);
     const buildSummary = this.callbacks.getBuildSummary();
-    const spectacleBadgeHtml = renderSpectaclePreviewBadgeHtml(
-      buildSummary.activeSpectacleKind ?? snapshot.activeSpectacleKind,
-      true,
-    );
+    const spectacleBadgeHtml = renderSpectaclePreviewBadgeHtml(buildSummary, true);
 
     const cardsHtml =
       options.length > 0
@@ -1778,12 +1791,12 @@ export class UIOverlays {
             .join('')
         : `
           <div class="diary-box" style="grid-column:1/-1;text-align:center;">
-            🎉 本局已集齐并升满卡池中全部流派金卡！可直接跳过领取 ${escapeHtml(formatCNDelta(20))} 进货金！
+            🎉 本局已集齐并升满卡池中全部流派金卡！可直接跳过领取 20 进货金！
           </div>
         `;
 
     const deckStripHtml = isDeckFull
-      ? this.buildDeckSlotStripHtml(equippedCards, usedSlots, maxSlots, 'draft')
+      ? this.buildDeckSlotStripHtml(equippedCards, usedSlots, maxSlots)
       : '';
 
     this.root.innerHTML = `
@@ -1792,7 +1805,7 @@ export class UIOverlays {
           <header class="px-panel-header">
             <h2 class="px-panel-title">🎴 深夜肉鸽强化 · 3 选 1</h2>
             <div class="px-header-right">
-              <span class="px-tag gold" data-testid="draft-money">${escapeHtml(formatCNMoney(snapshot.money))}</span>
+              <span class="px-tag gold" data-testid="draft-money">进货金 ${formatCNNumber(snapshot.money)}</span>
               ${renderSlotHeaderBadgeHtml(usedSlots, maxSlots, 'draft-card-slots')}
               <button
                 type="button"
@@ -1824,7 +1837,7 @@ export class UIOverlays {
               class="px-btn ${freeLeft > 0 ? '' : 'secondary'} sm"
               ${canReroll ? '' : 'disabled'}
             >
-              ${freeLeft > 0 ? `🔄 免费刷新 (剩余 ${freeLeft})` : `🔄 刷新选卡 (${escapeHtml(formatCNMoney(rerollCost))})`}
+              ${freeLeft > 0 ? `🔄 免费刷新 (剩余 ${freeLeft})` : `🔄 刷新选卡 (${escapeHtml(supplyPrice(rerollCost))})`}
             </button>
             <button
               type="button"
@@ -1832,7 +1845,7 @@ export class UIOverlays {
               data-testid="btn-draft-skip"
               class="px-btn secondary sm"
             >
-              跳过拿 ${escapeHtml(formatCNDelta(20))} 进货金
+              跳过拿 20 进货金
             </button>
           </footer>
         </section>
@@ -1874,14 +1887,14 @@ export class UIOverlays {
         this.showToast('🔄 已刷新 3 张新流派卡！');
         this.forceRender();
       } else {
-        this.showToast(res.reason ?? '资金不足，无法刷新！');
+        this.showToast(res.reason ?? '进货金不足，无法刷新！');
       }
     });
 
     this.bindClick('btn-draft-skip', () => {
       this.callbacks.onUiClick();
       this.callbacks.onSkipDraft();
-      this.showToast(`💰 跳过选卡，获得 ${formatCNDelta(20)} 进货金！`);
+      this.showToast(`💰 跳过选卡，获得 20 进货金！`);
     });
   }
 
@@ -1924,7 +1937,7 @@ export class UIOverlays {
           <header class="px-panel-header">
             <h2 class="px-panel-title">🏪 深夜肉鸽大市场</h2>
             <div class="px-header-right">
-              <span class="px-tag gold" data-testid="shop-money">${escapeHtml(formatCNMoney(liveMoney))}</span>
+              <span class="px-tag gold" data-testid="shop-money">进货金 ${formatCNNumber(liveMoney)}</span>
               ${renderSlotHeaderBadgeHtml(usedSlots, maxSlots, 'shop-card-slots')}
               <span class="px-tag hot" data-testid="shop-hearts">${formatHearts(snapshot.hearts, snapshot.maxHearts)}</span>
               <span class="px-tag" data-testid="shop-day">第 ${snapshot.day} 夜休整 · ★${save.reputation}</span>
@@ -2056,7 +2069,7 @@ export class UIOverlays {
           this.showToast('🔄 已刷新肉鸽大市场货架，4 张新强化卡上架！');
           this.forceRender();
         } else {
-          this.showToast(res.reason ?? '资金不足，无法刷新货架！');
+          this.showToast(res.reason ?? '进货金不足，无法刷新货架！');
         }
       });
 
@@ -2076,7 +2089,7 @@ export class UIOverlays {
             }
             this.forceRender();
           } else {
-            this.showToast(res.reason ?? '资金不足或卡槽已满！');
+            this.showToast(res.reason ?? '进货金不足或卡槽已满！');
           }
         });
       });
@@ -2088,7 +2101,7 @@ export class UIOverlays {
             this.showToast(`🎒 已购入战术道具「${item.name}」！`);
             this.forceRender();
           } else {
-            this.showToast(res.reason ?? '资金不足或本夜已备妥！');
+            this.showToast(res.reason ?? '进货金不足或本夜已备妥！');
           }
         });
       }
@@ -2105,7 +2118,7 @@ export class UIOverlays {
             );
             this.forceRender();
           } else {
-            this.showToast(res.reason ?? '资金不足，无法提价！');
+            this.showToast(res.reason ?? '进货金不足，无法提价！');
           }
         });
       }
@@ -2121,7 +2134,7 @@ export class UIOverlays {
             );
             this.forceRender();
           } else {
-            this.showToast(result.reason ?? '资金不足，多炸两锅再来吧！');
+            this.showToast(result.reason ?? '进货金不足，打烊后再来吧！');
           }
         });
       }
@@ -2142,14 +2155,11 @@ export class UIOverlays {
     const { used: usedSlots, max: maxSlots, isFull: isDeckFull } = getDeckSlotStats(snapshot);
     const equippedCards = getEquippedCardList(snapshot.cards);
 
-    const spectacleBadgeHtml = renderSpectaclePreviewBadgeHtml(
-      buildSummary.activeSpectacleKind ?? snapshot.activeSpectacleKind,
-      true,
-    );
+    const spectacleBadgeHtml = renderSpectaclePreviewBadgeHtml(buildSummary, true);
 
     const deckStripHtml =
       usedSlots > 0
-        ? this.buildDeckSlotStripHtml(equippedCards, usedSlots, maxSlots, 'shop')
+        ? this.buildDeckSlotStripHtml(equippedCards, usedSlots, maxSlots)
         : '';
 
     const shelfHtml =
@@ -2168,7 +2178,7 @@ export class UIOverlays {
               const canAfford =
                 !offer.sold && !isMaxedOwned && !isSlotBlocked && liveMoney >= offer.price;
               const displayDesc = getCardLevelDesc(card, offer.sold ? Math.max(1, owned) : nextLv);
-              const priceLabel = formatCNMoney(offer.price);
+              const priceLabel = supplyPrice(offer.price);
 
               const cardStateClass = offer.sold
                 ? 'is-sold'
@@ -2281,7 +2291,7 @@ export class UIOverlays {
             class="px-btn ${canReroll ? '' : 'secondary'} sm"
             ${canReroll ? '' : 'disabled'}
           >
-            🔄 刷新货架 (${escapeHtml(formatCNMoney(rerollCost))})
+            🔄 刷新货架 (${escapeHtml(supplyPrice(rerollCost))})
           </button>
         </div>
         ${deckStripHtml}
@@ -2326,7 +2336,7 @@ export class UIOverlays {
             class="px-btn sm ${isPrepared ? 'success' : canAfford ? 'primary' : 'secondary'}"
             ${isPrepared || !canAfford ? 'disabled' : ''}
           >
-            ${isPrepared ? '本夜已备妥 ✓' : `购买 ${escapeHtml(formatCNMoney(item.cost))}`}
+            ${isPrepared ? '本夜已备妥 ✓' : `购买 ${escapeHtml(supplyPrice(item.cost))}`}
           </button>
         </article>
       `;
@@ -2378,7 +2388,7 @@ export class UIOverlays {
             class="px-btn sm ${canAfford ? (isCritCore ? 'gold-evo-btn' : 'primary') : 'secondary'}"
             ${canAfford ? '' : 'disabled'}
           >
-            ${isCritCore ? '💎 核爆增幅' : '📈 提价'} ${escapeHtml(formatCNMoney(cost))}
+            ${isCritCore ? '💎 核爆增幅' : '📈 提价'} ${escapeHtml(supplyPrice(cost))}
           </button>
         </article>
       `;
@@ -2390,7 +2400,7 @@ export class UIOverlays {
           <div>
             <div class="market-shelf-title">📈 金牌单品提价 & 核爆乘区增幅（无限成长无上限）</div>
             <div class="market-shelf-sub">
-              中后期手持 ¥万 / ¥十万 资金的终极提款机！抬高底价配合 <strong style="color:var(--zx-yellow);">💎 全流派核爆增幅 (×1.22 连乘)</strong>，一发冲击十万与百万破限！
+              用进货金抬高底价，配合 <strong style="color:var(--zx-yellow);">💎 全流派核爆增幅 (×1.22 连乘)</strong>，一发冲击十万与百万破限！
             </div>
           </div>
         </div>
@@ -2424,7 +2434,7 @@ export class UIOverlays {
             ? 'px-btn gold-evo-btn sm'
             : 'px-btn primary sm'
           : 'px-btn secondary sm';
-      const btnText = isMaxed || cost === null ? '✓ 已满级' : `升级 ${formatCNMoney(cost)}`;
+      const btnText = isMaxed || cost === null ? '✓ 已满级' : `升级 ${supplyPrice(cost)}`;
 
       return `
         <article class="shop-card ${isGodGear ? 'god-gear' : ''} ${isMaxed ? 'maxed' : ''}">
@@ -2541,9 +2551,11 @@ export class UIOverlays {
           chips.push(`<span class="px-tag hot">目标 ${escapeHtml(overdriveQuotaText)}</span>`);
         }
         if (c.flatClearBonus > 0) {
-          chips.push(`<span class="px-tag gold">过夜 ${escapeHtml(formatCNDelta(c.flatClearBonus))}</span>`);
+          chips.push(`<span class="px-tag gold">营收 ${escapeHtml(formatCNDelta(c.flatClearBonus))}</span>`);
         }
-        if (c.starEmblemBonus > 0) chips.push(`<span class="px-tag emblem">+⭐${c.starEmblemBonus} 星徽</span>`);
+        if (c.starEmblemBonus > 0) {
+          chips.push(`<span class="px-tag emblem">+⭐${c.starEmblemBonus} · 进货金 +${c.starEmblemBonus * SUPPLY_BONUS.star}</span>`);
+        }
         if (c.rareChanceBonus > 0) {
           chips.push(`<span class="px-tag violet">稀有卡 +${Math.round(c.rareChanceBonus * 100)}%</span>`);
         }
@@ -2586,7 +2598,7 @@ export class UIOverlays {
           <header class="px-panel-header">
             <h2 class="px-panel-title">📜 第 ${offer.nextDay} 夜街区契约 · 2 选 1</h2>
             <div class="px-header-right">
-              <span class="px-tag gold">${escapeHtml(formatCNMoney(snapshot.money))}</span>
+              <span class="px-tag gold">进货金 ${formatCNNumber(snapshot.money)}</span>
               ${renderSlotHeaderBadgeHtml(usedSlots, maxSlots, 'contract-card-slots')}
               <span class="px-tag hot">${formatHearts(snapshot.hearts, snapshot.maxHearts)}</span>
             </div>
@@ -2653,7 +2665,7 @@ export class UIOverlays {
           <header class="px-panel-header">
             <h2 class="px-panel-title">🃏 当前流派 Build 面板</h2>
             <div class="px-header-right">
-              <span class="px-tag gold" data-testid="build-money">${escapeHtml(formatCNMoney(snapshot.money))}</span>
+              <span class="px-tag gold" data-testid="build-money">进货金 ${formatCNNumber(snapshot.money)}</span>
               ${renderSlotHeaderBadgeHtml(usedSlots, maxSlots, 'build-card-slots')}
               <button
                 type="button"
@@ -2672,7 +2684,7 @@ export class UIOverlays {
 
           <footer class="px-panel-footer">
             <span style="font-size:11px;color:var(--text-muted);">
-              快捷键 Tab / I 可随时开关 Build 面板 · 核心上限 ${maxSlots} 卡槽，可随时出售卡片返 60% 金币腾位
+              快捷键 Tab / I 可随时开关 Build 面板 · 核心上限 ${maxSlots} 卡槽，可出售卡片换进货金
             </span>
             <button
               type="button"
@@ -2712,7 +2724,7 @@ export class UIOverlays {
     const domInfo = build.dominantArchetype ? ARCHETYPE_INFO[build.dominantArchetype] : null;
     const { used: usedSlots, max: maxSlots, isFull: isDeckFull } = getDeckSlotStats(build);
 
-    const spectacleCardHtml = renderSpectaclePreviewBadgeHtml(build.activeSpectacleKind, false);
+    const spectacleCardHtml = renderSpectaclePreviewBadgeHtml(build);
 
     const activeBossRuleHtml =
       boss && !boss.defeated
@@ -2823,14 +2835,14 @@ export class UIOverlays {
                       allowSell
                         ? `
                           <div class="build-card-footer">
-                            <span class="build-card-refund-hint">返 60% 金币并腾出 1 槽</span>
+                            <span class="build-card-refund-hint">返还基础价的 60%</span>
                             <button
                               type="button"
                               id="btn-sell-card-${id}"
                               data-testid="btn-sell-card-${id}"
                               class="px-btn sell-card-btn sm"
                             >
-                              💰 出售 ${escapeHtml(formatCNDelta(refund))}
+                              💰 出售 ${escapeHtml(supplyPrice(refund))}
                             </button>
                           </div>
                         `
@@ -2910,7 +2922,7 @@ export class UIOverlays {
 
         <div>
           <div class="section-subhead">
-            <span>🎴 已装备 ${usedSlots}/${maxSlots} 槽（点卡出售腾位返 60% 金币）</span>
+            <span>🎴 已装备 ${usedSlots}/${maxSlots} 槽（点卡出售）</span>
             <span class="px-tag slot-badge ${isDeckFull ? 'slot-full' : ''}">已装备 ${usedSlots}/${maxSlots} 槽 · 共 ${build.totalCards} 星</span>
           </div>
           ${cardsHtml}
@@ -3190,8 +3202,8 @@ export class UIOverlays {
             <div class="diary-box" aria-label="键盘快捷键速查">
               <strong style="color:var(--zx-yellow);">⌨ 核心爽玩快捷键（不限时波次 · 狂热超频无惩罚）：</strong><br />
               <strong style="color:var(--zx-cyan);">Q</strong> 智能按需下锅 ·
-              <strong style="color:var(--zx-yellow);">Space</strong> 终极一键爽键（弹熊孩子/收鸽/收全锅/飞袋）·
-              <strong style="color:var(--zx-amber);">X</strong> 全屏奇观大招（${escapeHtml(activeSpec.icon)} ${escapeHtml(activeSpec.shortName)}）·
+              <strong style="color:var(--zx-yellow);">Space</strong> 或点「一键出餐」下锅、起锅、撒料、护摊·
+              <strong style="color:var(--zx-amber);">${snapshot.autoUltimate ? '满格自动释放' : '按 X 或点大招'}</strong>（${escapeHtml(activeSpec.icon)} ${escapeHtml(activeSpec.shortName)}）·
               <strong style="color:#ffd952;">Enter</strong> 清场打烊结算 ·
               <strong style="color:#66e8ff;">Z</strong> 切换 1x/1.5x 倍速 ·
               <strong style="color:var(--zx-green);">Tab / I</strong> 查看/卖卡 Build<br />
@@ -3261,6 +3273,18 @@ export class UIOverlays {
           </header>
 
           <div class="px-panel-body">
+            <div class="setting-row">
+              <span>🎆 奇观大招</span>
+              <button
+                type="button"
+                id="btn-toggle-auto-ult"
+                data-testid="btn-toggle-auto-ult"
+                aria-pressed="${save.autoUltimate}"
+                class="px-btn sm ${save.autoUltimate ? 'success' : 'secondary'}"
+              >
+                ${save.autoUltimate ? '满格自动释放' : '手动 · 点击或按 X'}
+              </button>
+            </div>
             <div class="setting-row">
               <span>声音与 16-bit 音效</span>
               <button
@@ -3375,6 +3399,11 @@ export class UIOverlays {
     this.bindClick('btn-settings-done', () => {
       this.callbacks.onUiClick();
       this.closeSettings(true);
+    });
+    this.bindClick('btn-toggle-auto-ult', () => {
+      this.callbacks.onUiClick();
+      this.callbacks.onSetAutoUltimate(!save.autoUltimate);
+      this.forceRender();
     });
     this.bindClick('btn-toggle-mute-modal', () => {
       this.callbacks.onToggleMute();

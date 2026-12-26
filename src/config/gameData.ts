@@ -52,10 +52,37 @@ export const ECONOMY_CAPS = {
   maxMoneyCap: MAX_SAFE_GAME_MONEY, // ¥9999.99亿 hard wallet cap
 } as const;
 
+export const SUPPLY_BONUS = { quota: 50, combo: 30, star: 10 } as const;
+export const PIGEON_WORK_SECONDS = 8;
+
+export function getBaseSupply(day: number): number {
+  return 140 + 10 * Math.min(day, 16) ** 2;
+}
+
+// Shop progression is independent of revenue. A strong opening can fund
+// a second fryer or a rare card. Saving for the whole line takes several nights.
+export function getSupplyAward(
+  day: number,
+  quotaMet: boolean,
+  maxCombo: number,
+  contractStars: number,
+): number {
+  const clearBonus = quotaMet ? SUPPLY_BONUS.quota + contractStars * SUPPLY_BONUS.star : 0;
+  return getBaseSupply(day) + clearBonus + (maxCombo >= 5 ? SUPPLY_BONUS.combo : 0);
+}
+
 export function getCardSellRefund(cardId: RogueCardId, stacks: number): number {
   const def = ROGUE_CARD_MAP[cardId];
   if (!def || stacks <= 0) return 0;
   return Math.max(30, Math.round(def.shopPrice * stacks * 0.6));
+}
+
+// This only sets the number of particles, never the actual revenue or shop balance.
+export const MAX_CLIMAX_COINS = 168;
+export const COINS_PER_CARD_LEVEL = 12;
+
+export function getClimaxCoinCount(activeLevels: number): number {
+  return Math.min(MAX_CLIMAX_COINS, 48 + COINS_PER_CARD_LEVEL * Math.max(0, activeLevels - 1));
 }
 
 /** Four Signature Full-Screen Pixel Spectacle Ultimates (2.8–3.4s!) */
@@ -638,11 +665,11 @@ export const ROGUE_CARDS: RogueCardDef[] = [
     icon: '🕊️',
     shortTag: '鸽王打工·核心',
     shopPrice: 130,
-    desc: '拍打肥鸽收编为「打工鸽」定时空投烤肠/鸡块，满 3 只进化「👑金冠鸽王」赋予巨额乘区与金币雨！',
+    desc: `开摊和每次下锅后，鸽群打工 ${PIGEON_WORK_SECONDS} 秒，空投烤肠或鸡块。集齐 3 只进化金冠鸽王！`,
     levelDescs: [
-      'Lv.1：拍鸽收编为打工鸽（每只全局 ×1.35）；满 3 只进化「👑金冠鸽王」(链乘区 ×3.2 + 金币雨)！',
-      'Lv.2：自带 1 只打工鸽且肥鸽翻倍；进化金冠鸽王后链乘区跃至 ×5.0 + 每次出餐爆金币瀑布！',
-      'Lv.3 ★金卡质变：立刻进化「金冠鸽王」(链乘区 ×8.0！)，每 3s 主动俯冲飞袋送餐狂掠金街！',
+      `Lv.1：拍鸽收编（每只 ×1.35）。下锅后打工 ${PIGEON_WORK_SECONDS} 秒，集齐 3 只进化金冠鸽王（×3.2 + 金币雨）！`,
+      `Lv.2：自带 1 只打工鸽，肥鸽翻倍。每次下锅续工 ${PIGEON_WORK_SECONDS} 秒，鸽王 ×5.0，出餐爆金币！`,
+      'Lv.3 ★金卡质变：立刻进化金冠鸽王（×8.0），每 3 秒自动送出一份备齐的订单，额外爆金！',
     ],
     maxStacks: 3,
   },
@@ -816,11 +843,11 @@ export const ROGUE_CARDS: RogueCardDef[] = [
     icon: '🔔',
     shortTag: '诅咒遗物',
     shopPrice: 200,
-    desc: '立刻领现金 + 稀有率飙升 + 稳健存款复利乘区（封顶 ×2.5，杜绝数值失控）！',
+    desc: '立刻领进货金 + 稀有率飙升 + 稳健存款复利乘区（封顶 ×2.5，杜绝数值失控）！',
     levelDescs: [
-      'Lv.1：立即获 +¥180 现金，选卡稀有/传奇率 +25%，核心乘区 ×1.45（流失扣钱）。',
-      'Lv.2：再获 +¥380 现金，商店刷新费减半，核心乘区 ×1.95！',
-      'Lv.3 ★金卡质变：再获 +¥800 现金，按存款享稳健复利乘区（最高封顶 ×2.5，绝不溢出）！',
+      'Lv.1：立即获 进货金 +180，选卡稀有/传奇率 +25%，核心乘区 ×1.45（流失扣钱）。',
+      'Lv.2：再获 进货金 +380，商店刷新费减半，核心乘区 ×1.95！',
+      'Lv.3 ★金卡质变：再获 进货金 +800，按存款享稳健复利乘区（最高封顶 ×2.5，绝不溢出）！',
     ],
     riskNote: '诅咒：每流失 1 位顾客扣除本夜目标 2% 违约金',
     maxStacks: 3,
@@ -1103,7 +1130,7 @@ export const NIGHT_CONTRACTS: Record<NightContractId, NightContractDef> = {
     id: 'rider_blitz',
     name: '外卖爆单夜',
     icon: '🛵',
-    riskLabel: '赶单骑手潮涌而至（额外 +5 名急单骑手）',
+    riskLabel: '客流 +4，赶单骑手更常出现',
     rewardLabel: '营收 ×1.30 + 丰厚冲单补贴',
     tipBonus: 0.3,
     rareChanceBonus: 0.15,
@@ -1189,7 +1216,7 @@ export const STARTERS: StarterDef[] = [
     icon: '🐉',
     archetypeHint: '奇观：黄金油龙 · 冲天爆塔',
     desc: '继承老街坊黄金油温秘诀，开局自带爆油溅射核心，直冲黄金鸡排巨塔！',
-    perks: ['开局自带「恒温金脆炸篮 Lv.1」', '开局自带核心卡「爆油溅射芯 Lv.1」', '初始资金 ¥50'],
+    perks: ['开局自带「恒温金脆炸篮 Lv.1」', '开局自带核心卡「爆油溅射芯 Lv.1」', '初始进货金 50'],
     unlockCost: 0,
   },
   {
@@ -1199,7 +1226,7 @@ export const STARTERS: StarterDef[] = [
     icon: '🌶️',
     archetypeHint: '奇观：魔鬼辣浪 · 整街沦陷',
     desc: '深夜嗜辣党最爱的红油辣椒罐，紫红辣雾蔓延全街，免费鸡块连环轰炸！',
-    perks: ['开局自带「飘香传染波 Lv.1」+「香气自动炸块 Lv.1」', '撒料小费强化', '初始资金 ¥65'],
+    perks: ['开局自带「飘香传染波 Lv.1」+「香气自动炸块 Lv.1」', '撒料小费强化', '初始进货金 65'],
     unlockCost: 55,
   },
   {
@@ -1209,7 +1236,7 @@ export const STARTERS: StarterDef[] = [
     icon: '🦅',
     archetypeHint: '奇观：百鸽朝凤 · 狂掠金街',
     desc: '挂上鸡王金铃，自带烤肠自动打包与打工鸽收编令，直奔金冠鸽王编队！',
-    perks: ['开局自带「正新烤肠滚轮机」+「鸽子收编令 Lv.1」', '开局自带 1 只盘旋打工鸽', '初始资金 ¥75'],
+    perks: ['开局自带「正新烤肠滚轮机」+「鸽子收编令 Lv.1」', '开局自带 1 只盘旋打工鸽', '初始进货金 75'],
     unlockCost: 85,
   },
   {
@@ -1243,7 +1270,7 @@ export const META_TALENTS: MetaTalentDef[] = [
     icon: '💰',
     maxLevel: 3,
     costs: [30, 65, 110],
-    descPerLevel: ['每局初始资金 +¥45', '每局初始资金 +¥100', '每局初始资金 +¥180'],
+    descPerLevel: ['每局初始进货金 +45', '每局初始进货金 +100', '每局初始进货金 +180'],
   },
   {
     id: 'rarity_luck',

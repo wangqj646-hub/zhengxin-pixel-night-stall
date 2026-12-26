@@ -55,7 +55,7 @@ export interface StallZoneBoxes {
   inspectionBadge: Rect;
   closeShiftRect: Rect;
   chainBar: Rect;
-  smartSpaceCue: Rect;
+  smartSpaceButton: Rect;
   prepZone: Rect;
   flourRect: Rect;
   rawCutletRect: Rect;
@@ -116,7 +116,7 @@ export function getStallZones(
       inspectionBadge: { x: 112, y: 74, w: 416, h: 16 },
       closeShiftRect: { x: 175, y: 112, w: 290, h: 48 },
       chainBar: { x: 6, y: 180, w: 510, h: 16 },
-      smartSpaceCue: { x: 520, y: 180, w: 114, h: 16 },
+      smartSpaceButton: { x: 522, y: 180, w: 112, h: 40 },
       prepZone: { x: 6, y: 197, w: 120, h: 159 },
       flourRect: { x: 10, y: 210, w: 112, h: 36 },
       rawCutletRect,
@@ -133,10 +133,10 @@ export function getStallZones(
         { x: 470, y: 291, w: 43, h: 29 },
       ],
       burgerRect: { x: 335, y: 323, w: 178, h: 30 },
-      sidesZone: { x: 522, y: 197, w: 112, h: 159 },
-      sausageRect: { x: 525, y: 210, w: 106, h: 55 },
-      plumRect: { x: 525, y: 269, w: 51, h: 84 },
-      lemonRect: { x: 580, y: 269, w: 51, h: 84 },
+      sidesZone: { x: 522, y: 222, w: 112, h: 134 },
+      sausageRect: { x: 525, y: 235, w: 106, h: 48 },
+      plumRect: { x: 525, y: 286, w: 51, h: 67 },
+      lemonRect: { x: 580, y: 286, w: 51, h: 67 },
     };
   }
 
@@ -166,7 +166,7 @@ export function getStallZones(
     inspectionBadge: { x: 6, y: 93, w: 348, h: 16 },
     closeShiftRect: { x: 35, y: 142, w: 290, h: 48 },
     chainBar: { x: 4, y: 218, w: 352, h: 14 },
-    smartSpaceCue: { x: 232, y: 465, w: 120, h: 11 },
+    smartSpaceButton: { x: 158, y: 585, w: 196, h: 47 },
     prepZone: { x: 4, y: 234, w: 179, h: 99 },
     flourRect: { x: 8, y: 247, w: 54, h: 82 },
     rawCutletRect,
@@ -177,12 +177,12 @@ export function getStallZones(
     frenzyGaugeRect: { x: 7, y: 349, w: 346, h: 21 },
     platingZone: { x: 4, y: 464, w: 352, h: 172 },
     seasonRects: [
-      { x: 6, y: 554, w: 84, h: 40 },
-      { x: 94, y: 554, w: 84, h: 40 },
-      { x: 182, y: 554, w: 84, h: 40 },
-      { x: 270, y: 554, w: 84, h: 40 },
+      { x: 6, y: 542, w: 84, h: 39 },
+      { x: 94, y: 542, w: 84, h: 39 },
+      { x: 182, y: 542, w: 84, h: 39 },
+      { x: 270, y: 542, w: 84, h: 39 },
     ],
-    burgerRect: { x: 6, y: 598, w: 348, h: 34 },
+    burgerRect: { x: 6, y: 585, w: 148, h: 47 },
     sidesZone: { x: 187, y: 234, w: 169, h: 99 },
     sausageRect: { x: 190, y: 247, w: 54, h: 82 },
     plumRect: { x: 247, y: 247, w: 51, h: 82 },
@@ -366,10 +366,10 @@ export function computeLayout(
           { x: 426, y: 250, w: 88, h: 37 },
         ]
       : [
-          { x: 6, y: 478, w: 84, h: 68 },
-          { x: 94, y: 478, w: 84, h: 68 },
-          { x: 182, y: 478, w: 84, h: 68 },
-          { x: 270, y: 478, w: 84, h: 68 },
+          { x: 6, y: 478, w: 84, h: 60 },
+          { x: 94, y: 478, w: 84, h: 60 },
+          { x: 182, y: 478, w: 84, h: 60 },
+          { x: 270, y: 478, w: 84, h: 60 },
         ];
 
   const hitboxes: HitboxRect[] = [];
@@ -389,7 +389,7 @@ export function computeLayout(
       id: 'hud_ult',
       ...zones.hudUlt,
       action: { type: 'activate_ult' },
-      label: `${specDef.icon} ${specDef.name} [X]`,
+      label: `${specDef.icon} ${specDef.name} ${snapshot.autoUltimate ? '自动释放' : '[X]'}`,
     },
     {
       id: 'hud_build',
@@ -545,6 +545,15 @@ export function computeLayout(
         label: FOODS.lemon_tea.shortName,
       },
     );
+  }
+
+  if (!showCloseShift && !snapshot.spectacle?.active) {
+    hitboxes.push({
+      id: 'smart_space',
+      ...zones.smartSpaceButton,
+      action: { type: 'smart_space' },
+      label: '一键出餐 · 下锅、起锅、撒料、驱赶 [Space]',
+    });
   }
 
   // 9. Pigeon Thief — top-priority interactive threat

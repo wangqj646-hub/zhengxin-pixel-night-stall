@@ -392,6 +392,10 @@ function bootstrap(): void {
     onToggleMute: () => {
       toggleMute(false);
     },
+    onSetAutoUltimate: (enabled) => {
+      engine.setAutoUltimate(enabled);
+      syncNow();
+    },
     onSetDifficulty: (difficulty: DifficultyMode) => {
       sound.unlock();
       engine.setDifficulty(difficulty);
@@ -513,21 +517,12 @@ function bootstrap(): void {
         sound.playCue({ type: 'ui_click' });
         openBuildModal();
         return true;
-      case 'smart_prep': {
-        const handled = engine.smartPrepFried();
-        flushEffectsAndAudio();
-        return handled;
-      }
-      case 'smart_space': {
-        const handled = engine.smartSpaceAction();
-        flushEffectsAndAudio();
-        return handled;
-      }
-      case 'activate_ult': {
-        const handled = engine.activateUltimate();
-        flushEffectsAndAudio();
-        return handled;
-      }
+      case 'activate_ult':
+        if (engine.getSnapshot().autoUltimate) {
+          overlays.showToast('大招已托管，满能量自动释放。可在设置切换为手动。');
+          return true;
+        }
+        break;
       case 'close_shift': {
         const summary = engine.closeShift();
         syncNow(true);
@@ -538,12 +533,10 @@ function bootstrap(): void {
         syncNow(true);
         return true;
       }
-      default: {
-        const handled = engine.handleAction(action);
-        flushEffectsAndAudio();
-        return handled;
-      }
     }
+    const handled = engine.handleAction(action);
+    flushEffectsAndAudio();
+    return handled;
   };
 
   canvas.addEventListener('pointerdown', (e: PointerEvent) => {

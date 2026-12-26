@@ -8,14 +8,18 @@ import {
   FOODS,
   getBossForDay,
   getCardSellRefund,
+  getClimaxCoinCount,
   getDayConfig,
   getPriceBoostCost as calcPriceBoostCost,
+  getSupplyAward,
   HEAT_LEVELS,
   HIDDEN_COMBOS,
+  MAX_CLIMAX_COINS,
   MAX_CORE_CARD_SLOTS,
   META_TALENT_MAP,
   NIGHT_CONTRACTS,
   NORMAL_CONTRACT_POOL,
+  PIGEON_WORK_SECONDS,
   PRICE_BOOST_MAP,
   ROGUE_CARD_MAP,
   ROGUE_CARDS,
@@ -47,6 +51,7 @@ import type {
   FriedFoodKind,
   FryerQuality,
   FryerSlot,
+  FryWindow,
   GameMode,
   GamePhase,
   HeatLevel,
@@ -88,14 +93,6 @@ export interface ServeReadiness {
   readyAll: boolean;
   readyPartial: boolean;
   matchCount: number;
-}
-
-export interface FryWindow {
-  goodStart: number;
-  perfectStart: number;
-  perfectEnd: number;
-  goodEnd: number;
-  burnAt: number;
 }
 
 interface CustomerOrderMetrics {
@@ -304,7 +301,6 @@ export class GameEngine {
   private revenueFireTier: 0 | 1 | 2 | 3 = 0;
   private spectaclesFired = 0;
 
-  private moneyAtShiftStart = 0;
   private shiftGrossIncome = 0;
   private shiftTipIncome = 0;
   private shiftEventBonus = 0;
@@ -359,6 +355,7 @@ export class GameEngine {
 
   // Pigeon Squad runtime
   private pigeonWorkProgress = 0;
+  private pigeonWorkTimer = 0;
   private pigeonLastActionText = '';
   private pigeonActionFlashTimer = 0;
   private pigeonKingDeliveryTimer = PIGEON_KING_DELIVERY_SEC;
@@ -491,7 +488,6 @@ export class GameEngine {
     this.effectiveNightQuota = this.dayConfig.nightQuota;
     this.queueTotal = this.dayConfig.waveCount;
     this.queueRemaining = this.dayConfig.waveCount;
-    this.moneyAtShiftStart = this.save.money;
     this.initStationsFromUpgrades(false);
   }
 
@@ -523,6 +519,10 @@ export class GameEngine {
       simSpeed: this.simSpeed,
       shiftElapsed: Number(this.shiftElapsed.toFixed(2)),
       money: this.save.money,
+      runRevenue: Math.min(
+        ECONOMY_CAPS.maxMoneyCap,
+        this.runTotalEarned + (this.phase === 'playing' || this.phase === 'paused' ? this.shiftEarnings : 0),
+      ),
       shiftEarnings: this.shiftEarnings,
       nightQuota: this.getEffectiveNightQuota(),
       revenueFireTier: this.revenueFireTier,
@@ -533,6 +533,7 @@ export class GameEngine {
       maxCombo: this.maxCombo,
       feverTimer: this.feverTimer,
       ultCharge: this.ultCharge,
+      autoUltimate: this.save.autoUltimate,
       ultActiveTimer: this.ultActiveTimer,
       activeSpectacleKind: this.getActiveSpectacleKind(),
       spectacle: this.spectacle
@@ -577,6 +578,7 @@ export class GameEngine {
       cards: { ...this.cards },
       totalCardCount,
       starEmblems: this.save.meta.starEmblems,
+      fryWindow: this.getFryWindow(),
       fryers: this.fryers.map((f) => ({ ...f })),
       plating: this.plating.map((p) => ({ ...p })),
       selectedPlatingIndex: this.selectedPlatingIndex,
@@ -743,13 +745,7 @@ export class GameEngine {
       this.boss.sealedServesRemaining = 0;
     }
 
-    if (this.phase === 'playing' || this.phase === 'paused') {
-      this.moneyAtShiftStart = Math.min(ECONOMY_CAPS.maxMoneyCap, this.moneyAtShiftStart + refund);
-      this.recomputeEarnings();
-    } else {
-      this.save.money = Math.min(ECONOMY_CAPS.maxMoneyCap, this.save.money + refund);
-      this.moneyAtShiftStart = this.save.money;
-    }
+    this.save.money = Math.min(ECONOMY_CAPS.maxMoneyCap, this.save.money + refund);
 
     this.emitAudio({ type: 'card_sell' });
     if (this.runActive) {
@@ -1092,7 +1088,6 @@ export class GameEngine {
     this.save.reputation = active.reputation;
     this.save.day = active.day;
     this.save.upgrades = { ...active.upgrades };
-    this.moneyAtShiftStart = this.save.money;
     this.dayConfig = getDayConfig(
       this.day,
       this.mode === 'endless',
@@ -1219,10 +1214,9 @@ export class GameEngine {
       this.draftState.freeRerollsLeft -= 1;
     } else {
       if (this.save.money < this.draftState.rerollCost) {
-        return { ok: false, reason: '金币不足' };
+        return { ok: false, reason: '进货金不足' };
       }
       this.save.money -= this.draftState.rerollCost;
-      this.moneyAtShiftStart = this.save.money;
       this.draftState.rerollCost += Math.round(15 * this.getShopActPriceMult());
     }
 
@@ -1240,8 +1234,6 @@ export class GameEngine {
   skipDraft(): void {
     if (this.phase !== 'draft') return;
     this.save.money = Math.min(ECONOMY_CAPS.maxMoneyCap, this.save.money + 20);
-    this.moneyAtShiftStart = this.save.money;
-    this.runTotalEarned = Math.min(ECONOMY_CAPS.maxMoneyCap, this.runTotalEarned + 20);
     this.draftState = null;
     this.shopMarket = this.generateShopMarket();
     this.phase = 'shop';
@@ -1324,18 +1316,17 @@ export class GameEngine {
       }
       const potentialRefund = getCardSellRefund(replaceCardId, this.cards[replaceCardId] ?? 0);
       if (this.save.money + potentialRefund < offer.price) {
-        return { ok: false, reason: '金币不足' };
+        return { ok: false, reason: '进货金不足' };
       }
       const sold = this.sellCard(replaceCardId);
       if (!sold.ok) {
         return { ok: false, reason: sold.reason ?? '出售旧卡失败' };
       }
     } else if (this.save.money < offer.price) {
-      return { ok: false, reason: '金币不足' };
+      return { ok: false, reason: '进货金不足' };
     }
 
     this.save.money -= offer.price;
-    this.moneyAtShiftStart = this.save.money;
     const newLevel = Math.min(def.maxStacks, cur + 1);
     this.cards[offer.cardId] = newLevel;
     offer.sold = true;
@@ -1363,11 +1354,10 @@ export class GameEngine {
     }
     const market = this.ensureShopMarket();
     if (this.save.money < market.rerollCost) {
-      return { ok: false, reason: '金币不足' };
+      return { ok: false, reason: '进货金不足' };
     }
 
     this.save.money -= market.rerollCost;
-    this.moneyAtShiftStart = this.save.money;
     market.rerollCount += 1;
     const baseStep = this.getRawCardStacks('curse_greed_bell') >= 2 ? 10 : 20;
     market.rerollCost = Math.round(market.rerollCost + baseStep * this.getShopActPriceMult());
@@ -1396,11 +1386,10 @@ export class GameEngine {
       return { ok: false, reason: '本夜已备妥' };
     }
     if (this.save.money < def.cost) {
-      return { ok: false, reason: '金币不足' };
+      return { ok: false, reason: '进货金不足' };
     }
 
     this.save.money -= def.cost;
-    this.moneyAtShiftStart = this.save.money;
     market.boughtTacticals.push(id);
 
     if (id === 'emergency_soda') {
@@ -1432,15 +1421,10 @@ export class GameEngine {
     }
     const cost = this.getPriceBoostCost(id);
     if (this.save.money < cost) {
-      return { ok: false, reason: '金币不足' };
+      return { ok: false, reason: '进货金不足' };
     }
 
     this.save.money -= cost;
-    if (this.phase === 'playing' || this.phase === 'paused') {
-      this.moneyAtShiftStart -= cost;
-    } else {
-      this.moneyAtShiftStart = this.save.money;
-    }
     const newLevel = (this.priceBoosts[id] ?? 0) + 1;
     this.priceBoosts[id] = newLevel;
 
@@ -1496,7 +1480,6 @@ export class GameEngine {
     this.revenueFireTier = 0;
     this.spectaclesFired = 0;
 
-    this.moneyAtShiftStart = this.save.money;
     this.shiftGrossIncome = 0;
     this.shiftTipIncome = 0;
     this.shiftEventBonus = 0;
@@ -1561,6 +1544,7 @@ export class GameEngine {
       this.pigeonWorkers = Math.max(1, this.pigeonWorkers);
     }
     this.pigeonWorkProgress = 0;
+    this.pigeonWorkTimer = PIGEON_WORK_SECONDS;
     this.pigeonLastActionText = '';
     this.pigeonActionFlashTimer = 0;
     this.pigeonKingDeliveryTimer = PIGEON_KING_DELIVERY_SEC;
@@ -1732,6 +1716,11 @@ export class GameEngine {
     saveGame(this.save);
   }
 
+  setAutoUltimate(enabled: boolean): void {
+    this.save.autoUltimate = enabled;
+    saveGame(this.save);
+  }
+
   setCustomBgmUrl(url: string): void {
     this.save.customBgmUrl = url.trim();
     saveGame(this.save);
@@ -1777,7 +1766,6 @@ export class GameEngine {
     this.shiftElapsed = 0;
     this.revenueFireTier = 0;
     this.spectaclesFired = 0;
-    this.moneyAtShiftStart = this.save.money;
     this.shiftGrossIncome = 0;
     this.shiftTipIncome = 0;
     this.shiftEventBonus = 0;
@@ -1809,6 +1797,7 @@ export class GameEngine {
     this.chainStepDecayTimer = 0;
     this.cardGlowTimers = {};
     this.pigeonWorkProgress = 0;
+    this.pigeonWorkTimer = 0;
     this.pigeonLastActionText = '';
     this.pigeonActionFlashTimer = 0;
     this.autoArmAnimTimer = 0;
@@ -1894,6 +1883,17 @@ export class GameEngine {
       const simDt = realStep * this.simSpeed * timeScale;
       if (simDt > 0) {
         this.stepSimulation(simDt);
+        // Resolve the whole serve/chain before starting a show. Between groups,
+        // keep the charge for the next customer so the climax has a target.
+        if (
+          this.save.autoUltimate &&
+          this.ultCharge >= 100 &&
+          this.ultActiveTimer <= 0 &&
+          !this.shiftReadyToClose &&
+          this.customers.some((c) => c && !c.satisfied && !c.leaving)
+        ) {
+          this.activateUltimate();
+        }
       }
     }
   }
@@ -2070,7 +2070,8 @@ export class GameEngine {
     // Update Helper King Lv.3 / temp_delivery_pass auto-serve flying bag (~0.65s cadence)
     this.updateHelperAutoServe(dt);
 
-    // Update Worker Pigeon Squad & Golden Crown Pigeon King
+    // The first work period is free. Frying by hand or conveyor keeps drops
+    // and extra recruits going without letting idle drops fund more ultimates.
     this.updatePigeonSquad(dt);
 
     // Once wave cleared & ready to close, halt random events, pigeons & rascals!
@@ -2079,6 +2080,7 @@ export class GameEngine {
       this.updatePigeon(dt);
       this.updateRascal(dt);
     }
+    this.pigeonWorkTimer = Math.max(0, this.pigeonWorkTimer - dt);
 
     // Update customers & Wave-Queue spawning
     this.updateCustomers(dt);
@@ -2401,7 +2403,7 @@ export class GameEngine {
     const speedMult = turboLv >= 2 ? 1.75 : turboLv === 1 ? 1.45 : 1.0;
     const cycleSec = PIGEON_WORK_CYCLE_SEC / speedMult;
 
-    this.pigeonWorkProgress += dt / cycleSec;
+    this.pigeonWorkProgress += Math.min(dt, this.pigeonWorkTimer) / cycleSec;
     if (this.pigeonWorkProgress >= 1) {
       this.pigeonWorkProgress -= 1;
       const workerCount = Math.max(1, this.pigeonWorkers);
@@ -2442,11 +2444,9 @@ export class GameEngine {
       this.pigeonKingDeliveryTimer -= dt;
       if (this.pigeonKingDeliveryTimer <= 0) {
         const waiting = this.getWaitingCustomersSortedByUrgency();
-        const ready = waiting.find((c) => {
-          const r = this.canServeCustomer(c.slotIndex);
-          return r.readyAll || r.readyPartial;
-        });
-        if (ready) {
+        // A free side by itself is not a completed delivery.
+        const ready = waiting.find((c) => this.canServeCustomer(c.slotIndex).readyAll);
+        if (ready && this.serveCustomer(ready.slotIndex)) {
           this.pigeonKingDeliveryTimer = PIGEON_KING_DELIVERY_SEC;
           const swoopBonus = Math.min(
             ECONOMY_CAPS.maxPigeonRainBonus,
@@ -2477,7 +2477,6 @@ export class GameEngine {
             '#ffe41e',
             '鸽王俯冲!',
           );
-          this.serveCustomer(ready.slotIndex);
         } else {
           this.pigeonKingDeliveryTimer = 0.35;
         }
@@ -2606,7 +2605,7 @@ export class GameEngine {
       !this.pigeon.active &&
       this.queueRemaining > 2
     ) {
-      this.extraPigeonTimer -= dt;
+      this.extraPigeonTimer -= Math.min(dt, this.pigeonWorkTimer);
       if (this.extraPigeonTimer <= 0) {
         this.extraPigeonTimer = this.computeExtraPigeonInterval();
         this.triggerEventInternal('pigeon_thief');
@@ -3138,6 +3137,26 @@ export class GameEngine {
 
   handleAction(action: HitboxAction): boolean {
     switch (action.type) {
+      case 'close_shift':
+        return this.closeShift() !== null;
+      case 'toggle_speed':
+        this.toggleSimSpeed();
+        return true;
+      case 'toggle_mute':
+        this.setMuted(!this.save.muted);
+        this.emitAudio({ type: 'ui_click' });
+        return true;
+      case 'toggle_pause':
+        this.togglePause();
+        return true;
+      case 'open_settings':
+      case 'open_build':
+        this.emitAudio({ type: 'ui_click' });
+        return true;
+    }
+    // Repeated taps must not change orders or fryer contents behind a cut-in.
+    if (this.spectacle?.active || this.shiftReadyToClose) return false;
+    switch (action.type) {
       case 'prep_fried':
         return this.prepFried(action.food);
       case 'smart_prep':
@@ -3146,11 +3165,6 @@ export class GameEngine {
         return this.smartSpaceAction();
       case 'activate_ult':
         return this.activateUltimate();
-      case 'close_shift':
-        return this.closeShift() !== null;
-      case 'toggle_speed':
-        this.toggleSimSpeed();
-        return true;
       case 'refill_flour':
         return this.refillFlour();
       case 'pull_fryer':
@@ -3173,19 +3187,6 @@ export class GameEngine {
         return this.shooPigeon();
       case 'flick_rascal':
         return this.flickRascal(action.index);
-      case 'toggle_mute':
-        this.setMuted(!this.save.muted);
-        this.emitAudio({ type: 'ui_click' });
-        return true;
-      case 'toggle_pause':
-        this.togglePause();
-        return true;
-      case 'open_settings':
-        this.emitAudio({ type: 'ui_click' });
-        return true;
-      case 'open_build':
-        this.emitAudio({ type: 'ui_click' });
-        return true;
     }
   }
 
@@ -3221,7 +3222,7 @@ export class GameEngine {
   }
 
   smartSpaceAction(): boolean {
-    if (this.phase !== 'playing') return false;
+    if (this.phase !== 'playing' || this.spectacle?.active || this.shiftReadyToClose) return false;
 
     // 1. Intercept active Rascal mischief (supports dual simultaneous Phase-2 rascals!)
     for (let idx = 0; idx < 2; idx++) {
@@ -3306,8 +3307,8 @@ export class GameEngine {
   // ==================== Four Archetype Full-Screen Pixel Spectacle Ultimates ====================
 
   activateUltimate(): boolean {
-    if (this.phase !== 'playing') return false;
-    if (this.ultCharge < 100 || this.spectacle?.active) {
+    if (this.phase !== 'playing' || this.shiftReadyToClose || this.spectacle?.active) return false;
+    if (this.ultCharge < 100 || this.ultActiveTimer > 0) {
       this.emitAudio({ type: 'error_buzz' });
       return false;
     }
@@ -3364,6 +3365,7 @@ export class GameEngine {
       maxSteps,
       currentMult: 2,
       accumulatedPayout: 0,
+      climaxCoins: getClimaxCoinCount(trimmedCards.reduce((sum, c) => sum + c.level, 0)),
       climaxFired: false,
       featuredCards: trimmedCards,
       streetRedness: 0,
@@ -3463,7 +3465,8 @@ export class GameEngine {
     const stepLanes = [0.25, 0.5, 0.75] as const;
     const stepXNorm = stepLanes[(step - 1) % 3];
     const stepProgress = spec.maxSteps > 1 ? (step - 1) / (spec.maxSteps - 1) : 1;
-    const stepCoinCount = Math.min(26, Math.max(18, Math.round(18 + stepProgress * 8)));
+    const density = 0.3 + 0.7 * (spec.climaxCoins / MAX_CLIMAX_COINS);
+    const stepCoinCount = Math.round((18 + stepProgress * 8) * density);
 
     this.emitAudio({ type: 'spectacle_tick', step, kind: spec.kind });
     this.emitAudio({ type: 'coin_vacuum_ping', step });
@@ -3602,18 +3605,17 @@ export class GameEngine {
 
     this.emitAudio({ type: 'spectacle_climax', kind: spec.kind });
     this.emitAudio({ type: 'bullet_time_boom' });
-    // Cascading ascending jackpot chimes synced with the 120+ coin flood!
+    // Cascading chimes and three coin fountains, with a stronger central burst.
     for (let k = 0; k < 6; k++) {
       this.emitAudio({ type: 'coin_vacuum_ping', step: spec.maxSteps + k });
     }
-    // 3 spread full-screen coin tsunami bursts across left/center/right (40 + 44 + 40 = 124 coins!)
+    const sideCount = Math.floor(spec.climaxCoins * 0.3);
     const climaxCoinBursts: ReadonlyArray<{ xNorm: number; yNorm: number; count: number }> = [
-      { xNorm: 0.24, yNorm: 0.3, count: 40 },
-      { xNorm: 0.5, yNorm: 0.26, count: 44 },
-      { xNorm: 0.76, yNorm: 0.3, count: 40 },
+      { xNorm: 0.24, yNorm: 0.3, count: sideCount },
+      { xNorm: 0.5, yNorm: 0.26, count: spec.climaxCoins - sideCount * 2 },
+      { xNorm: 0.76, yNorm: 0.3, count: sideCount },
     ];
-    const totalClimaxCoins = 124;
-    const climaxCoinValue = Math.max(1, Math.round(climaxPayout / totalClimaxCoins));
+    const climaxCoinValue = Math.max(1, Math.round(climaxPayout / spec.climaxCoins));
     for (const burst of climaxCoinBursts) {
       this.emitFx({
         type: 'coin_waterfall',
@@ -4655,15 +4657,10 @@ export class GameEngine {
     }
     const cost = def.costs[lv];
     if (this.save.money < cost) {
-      return { ok: false, reason: '金币不足' };
+      return { ok: false, reason: '进货金不足' };
     }
 
     this.save.money -= cost;
-    if (this.phase === 'playing' || this.phase === 'paused') {
-      this.moneyAtShiftStart -= cost;
-    } else {
-      this.moneyAtShiftStart = this.save.money;
-    }
     this.save.upgrades[id] = lv + 1;
     this.syncEquipmentUnlockState();
     this.emitAudio({ type: 'upgrade_buy' });
@@ -4723,13 +4720,7 @@ export class GameEngine {
   setDebugMoney(amount: number): void {
     if (!Number.isFinite(amount)) return;
     const clamped = Math.min(ECONOMY_CAPS.maxMoneyCap, Math.max(0, Math.floor(amount)));
-    if (this.phase === 'playing' || this.phase === 'paused') {
-      this.moneyAtShiftStart = Math.max(0, clamped - this.shiftEarnings);
-      this.save.money = clamped;
-    } else {
-      this.save.money = clamped;
-      this.moneyAtShiftStart = clamped;
-    }
+    this.save.money = clamped;
     if (this.runActive) {
       this.syncActiveRunSave(
         this.phase === 'draft' || this.phase === 'shop' || this.phase === 'contract'
@@ -4752,13 +4743,7 @@ export class GameEngine {
   addDebugMoney(amount: number): void {
     const delta = Math.floor(amount);
     if (!Number.isFinite(delta)) return;
-    if (this.phase === 'playing' || this.phase === 'paused') {
-      this.moneyAtShiftStart = Math.min(ECONOMY_CAPS.maxMoneyCap, this.moneyAtShiftStart + delta);
-      this.recomputeEarnings();
-    } else {
-      this.save.money = Math.min(ECONOMY_CAPS.maxMoneyCap, Math.max(0, this.save.money + delta));
-      this.moneyAtShiftStart = this.save.money;
-    }
+    this.save.money = Math.min(ECONOMY_CAPS.maxMoneyCap, Math.max(0, this.save.money + delta));
     if (this.runActive) {
       this.syncActiveRunSave(
         this.phase === 'draft' || this.phase === 'shop' || this.phase === 'contract'
@@ -6292,10 +6277,6 @@ export class GameEngine {
     this.shiftEarnings = Number.isFinite(rawShift)
       ? Math.min(ECONOMY_CAPS.maxMoneyCap, Math.max(0, Math.round(rawShift)))
       : ECONOMY_CAPS.maxMoneyCap;
-    const rawMoney = this.moneyAtShiftStart + this.shiftEarnings;
-    this.save.money = Number.isFinite(rawMoney)
-      ? Math.min(ECONOMY_CAPS.maxMoneyCap, Math.max(0, Math.round(rawMoney)))
-      : ECONOMY_CAPS.maxMoneyCap;
 
     if (this.phase === 'playing') {
       this.updateRevenueFireTier();
@@ -7479,8 +7460,6 @@ export class GameEngine {
       case 'curse_greed_bell': {
         const cashGrant = newLevel >= 3 ? 800 : newLevel === 2 ? 380 : 180;
         this.save.money = Math.min(ECONOMY_CAPS.maxMoneyCap, this.save.money + cashGrant);
-        this.moneyAtShiftStart = this.save.money;
-        this.runTotalEarned = Math.min(ECONOMY_CAPS.maxMoneyCap, this.runTotalEarned + cashGrant);
         if (newLevel >= 2 && this.shopMarket) {
           this.shopMarket.rerollCost = Math.max(15, Math.floor(this.shopMarket.rerollCost / 2));
         }
@@ -7569,6 +7548,7 @@ export class GameEngine {
       this.ultReadyAnnounced = true;
       const specDef = SPECTACLE_DEFINITIONS[this.getActiveSpectacleKind()];
       this.emitAudio({ type: 'ult_ready' });
+      if (this.save.autoUltimate) return;
       this.emitFx({
         type: 'floating_text',
         xNorm: 0.5,
@@ -7637,6 +7617,7 @@ export class GameEngine {
       workers: this.pigeonWorkers,
       kingEvolved: this.pigeonKingTier > 0,
       kingTier: this.pigeonKingTier,
+      working: this.pigeonWorkTimer > 0,
       workProgress: this.pigeonWorkProgress,
       lastActionText: this.pigeonLastActionText,
       actionFlashTimer: this.pigeonActionFlashTimer,
@@ -7663,6 +7644,7 @@ export class GameEngine {
       this.flourStock = Math.max(0, this.flourStock - 1);
     }
     const initProg = Math.max(0, Math.min(0.5, opts.initialProgress));
+    this.pigeonWorkTimer = PIGEON_WORK_SECONDS;
     slot.food = food;
     slot.progress = initProg;
     slot.elapsed = foodDef.fryDuration * initProg;
@@ -7977,6 +7959,7 @@ export class GameEngine {
 
     if (this.ultCharge >= 100) {
       const def = SPECTACLE_DEFINITIONS[this.getActiveSpectacleKind()];
+      if (this.save.autoUltimate) return `${def.icon} ${def.shortName}蓄力完成，有顾客就自动释放！`;
       return `${def.icon} ${def.name}已就绪！按 [X] 或点顶部奇观按钮释放满屏爆金！`;
     }
 
@@ -8010,7 +7993,7 @@ export class GameEngine {
     for (let i = 0; i < this.customers.length; i++) {
       const readiness = this.canServeCustomer(i);
       if (readiness.readyAll || readiness.readyPartial) {
-        return '④ 点亮绿框的顾客头像或按 [Space]，一键装袋收钱！';
+        return '④ 点亮框顾客或【一键出餐】装袋收钱！';
       }
     }
 
@@ -8020,7 +8003,7 @@ export class GameEngine {
     if (unseasoned) {
       const wanted = this.findAutoSeasoningFor(unseasoned.food as FriedFoodKind);
       if (wanted) {
-        return `③ 点下方【${SEASONINGS[wanted].shortName}】或按 [Space] 自动撒料出餐！`;
+        return `③ 再点【一键出餐】自动撒${SEASONINGS[wanted].shortName}、装袋收钱！`;
       }
       return '③ 点下方粉罐或按 [Space] 撒上顾客要的口味！';
     }
@@ -8030,17 +8013,20 @@ export class GameEngine {
       if (activeFryer.quality === 'burnt') {
         return '⚠️ 炸糊啦！点油锅或按 [Space] 清理重新下锅';
       }
-      if (activeFryer.quality === 'perfect' || activeFryer.quality === 'good') {
-        return '② 就是现在！点油锅或按 [Space] 咔嚓起锅！';
+      if (activeFryer.quality === 'perfect') {
+        return '② 就是现在！点【一键出餐】或按空格起锅！';
       }
-      return '② 等进度条进金黄区，点油锅或按 [Space] 咔嚓起锅！';
+      if (activeFryer.progress > this.getFryWindow().perfectEnd) {
+        return '② 过了金黄区，快点【一键出餐】起锅！';
+      }
+      return '② 等白线进入金黄区，再点【一键出餐】起锅！';
     }
 
     if (this.flourStock <= 0) {
       return '裹粉用完啦！点【裹粉盆】或直接按 [Q] 自动补粉下锅';
     }
 
-    return '① 点左下【大鸡排】或按 [Q] 智能裹粉下油锅！';
+    return '① 点【一键出餐】或按空格，自动裹粉下锅！';
   }
 
   // ==================== Settlement & Run Over ====================
@@ -8176,6 +8162,12 @@ export class GameEngine {
       }
     }
 
+    // 'money' is the saved shop balance. Only cash out once, after scoring
+    // the shift, so huge multipliers cannot also buy out the whole market.
+    const award = getSupplyAward(this.day, quotaMet, this.maxCombo, contractDef?.starEmblemBonus ?? 0);
+    const supplyAward = Math.min(award, ECONOMY_CAPS.maxMoneyCap - this.save.money);
+    this.save.money += supplyAward;
+
     const summary: ShiftSummary = {
       day: this.day,
       act: this.dayConfig.act,
@@ -8188,6 +8180,7 @@ export class GameEngine {
       contractBonus: this.shiftContractBonus,
       wastePenalty: this.wastePenalty,
       netProfit,
+      supplyAward,
       nightQuota,
       revenueRatio,
       quotaMet,
@@ -8456,7 +8449,7 @@ export class GameEngine {
     if (act <= 1) return 1.0;
     if (act === 2) return 2.2;
     if (act === 3) return 5.0;
-    return Math.min(500, Math.round(5.0 * Math.pow(1.6, Math.min(12, Math.max(1, this.day - 12)))));
+    return 8; // Supply income also plateaus in endless mode.
   }
 
   private getActBonusScale(): number {
